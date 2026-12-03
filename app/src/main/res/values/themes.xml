@@ -1,0 +1,44 @@
+<resources>
+    <style name="HexApp" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">@font/inter_variable</item>
+        <item name="android:windowBackground">@color/page</item>
+        <item name="android:colorAccent">@color/ink</item>
+        <item name="android:windowLightStatusBar">@bool/light_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/light_bars</item>
+        <item name="android:statusBarColor">@color/page</item>
+        <item name="android:navigationBarColor">@color/page</item>
+    </style>
+    <style name="HexIme" parent="android:style/Theme.InputMethod">
+        <item name="android:fontFamily">@font/inter_variable</item>
+        <item name="android:windowLightNavigationBar">@bool/light_bars</item>
+        <item name="android:navigationBarColor">@color/keyboard</item>
+        <item name="android:windowBackground">@color/keyboard</item>
+    </style>
+    <!-- The emoji picker's colours in Hex's flat keyboard look: ink for the chosen category, quiet icons and labels. -->
+    <style name="HexEmoji" parent="HexIme">
+        <item name="android:colorAccent">@color/ink</item>
+        <item name="android:colorControlNormal">@color/quiet</item>
+        <item name="android:colorControlActivated">@color/ink</item>
+        <item name="android:colorControlHighlight">@color/emoji_pressed</item>
+        <item name="android:textColorPrimary">@color/quiet</item>
+        <item name="android:colorButtonNormal">@color/sheet</item>
+    </style>
+    <!-- The same picker on the flat themes, which ignore the system's light or dark: light glyphs for the
+         dark ones (Black OLED, Transparent over a dark picture), dark glyphs for White. -->
+    <style name="HexEmojiLight" parent="HexIme">
+        <item name="android:colorAccent">#FFFFFFFF</item>
+        <item name="android:colorControlNormal">#FF8A8A8A</item>
+        <item name="android:colorControlActivated">#FFFFFFFF</item>
+        <item name="android:colorControlHighlight">#33FFFFFF</item>
+        <item name="android:textColorPrimary">#FF8A8A8A</item>
+        <item name="android:colorButtonNormal">#FF161616</item>
+    </style>
+    <style name="HexEmojiDark" parent="HexIme">
+        <item name="android:colorAccent">#FF000000</item>
+        <item name="android:colorControlNormal">#FF5A5A5A</item>
+        <item name="android:colorControlActivated">#FF000000</item>
+        <item name="android:colorControlHighlight">#33000000</item>
+        <item name="android:textColorPrimary">#FF5A5A5A</item>
+        <item name="android:colorButtonNormal">#FFF4F4F4</item>
+    </style>
+</resources>

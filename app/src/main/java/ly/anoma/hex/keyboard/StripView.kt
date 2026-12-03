@@ -1,0 +1,405 @@
+package ly.anoma.hex.keyboard
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.Choreographer
+import android.view.MotionEvent
+import android.view.View
+import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import ly.anoma.hex.R
+import ly.anoma.hex.speech.SpeechPhase
+import ly.anoma.hex.typing.Suggestion
+import ly.anoma.hex.useInter
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+/** The strip above the keys, with the Hex mark at its trailing end where Gboard has its mic.
+ * Idle it shows three suggestions (the likeliest, or the autocorrection in a small chip, in the
+ * middle) or a hint and the Hex menu button. Dictating, the mark becomes ✓ and the strip becomes
+ * the recording bar: the dot waveform's well grows out of it, with ✕ beside ✓. */
+internal class StripView(context: Context, private val ime: HexKeyboard, private val host: KeyboardView,
+                         private val look: KeyboardLook) : FrameLayout(context) {
+    /** A view that fades while pressed: the flat themes' pressed state, with no box to darken. */
+    private inner class FadeFrame(private val fades: Boolean = true) : FrameLayout(context) {
+        var onPress: ((Boolean) -> Unit)? = null
+        override fun setPressed(pressed: Boolean) {
+            val changed = pressed != isPressed
+            super.setPressed(pressed)
+            if (changed) onPress?.invoke(pressed)
+            if (look.flat && fades && changed) animate().alpha(if (pressed) 0.55f else 1f).setDuration(if (pressed) 100L else 150L).start()
+        }
+    }
+    private val density = resources.displayMetrics.density
+    private fun dp(value: Int) = (value * density).roundToInt()
+    private fun px(value: Float) = (value * density).roundToInt()
+    private fun color(id: Int) = context.getColor(id)
+    private val ink = look.letter
+    private val quiet = look.quiet
+    private val key = look.key
+    private val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    /** The height setting: the strip and what sits in it scale by [HeightFit.strip] (never under a 40 dp touch target), glyphs by its square root; widths stay. */
+    private val fit = look.fit(context)
+    private val glyphScale = fit.stripGlyph
+    val stripHeight = px((if (landscape) KeyboardMetrics.STRIP_LANDSCAPE else KeyboardMetrics.STRIP) * fit.strip)
+    private val centre = px((if (landscape) KeyboardMetrics.STRIP_CENTER_LANDSCAPE else KeyboardMetrics.STRIP_CENTER) * fit.strip)
+    private val side = px(KeyboardMetrics.SIDE)
+    private val hexWidth = px(KeyboardMetrics.HEX_KEY)
+    private val pill = px(KeyboardMetrics.PILL * fit.strip)
+    private val cancelWidth = dp(40)
+
+    private val idleRow = LinearLayout(context)
+    private val statusText = TextView(context)
+    private val slotRow = LinearLayout(context)
+    private val slotViews = List(3) { FadeFrame() }
+    private val fixLines = List(3) { View(context) }
+    private val words = List(3) { TextView(context) }
+    private val dividers = List(2) { View(context) }
+    private var offered = arrayOfNulls<String>(3)
+    private val menuKey = TextView(context)
+    private val menuDotsKey = FadeFrame()
+    private val menuDotsIcon = icon(R.drawable.ic_menu_dots)
+
+    private val well = FrameLayout(context)
+    private val scope = DotScopeView(context, look)
+    private val cancelKey = FadeFrame()
+    private val cancelIcon = icon(R.drawable.ic_cancel)
+    private val hexKey = FadeFrame(fades = !look.flat)
+    private val hexFace = View(context)
+    private val mark = GlyphImage(context, look.shadow)
+    private val check = GlyphImage(context, look.shadow)
+    private val spinner = ProgressBar(context, null, 0, android.R.style.Widget_Material_ProgressBar_Small)
+
+    // The flat themes' dictation: one motion model drives the mic, the ring and the check on the key,
+    // the wave in the well and the strip's cross-fade; a Choreographer loop runs only while it moves.
+    private var motion = DictationMotion(reduced = !ValueAnimator.areAnimatorsEnabled())
+    private val glyph = HexGlyphView(context, look) { motion }
+    private val waveView = WaveView(context, look) { motion }
+    private val busy = TextView(context)
+    private var lastFrame = 0L
+    private var running = false
+    private val frame = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            val dt = if (lastFrame == 0L) 16.667f else ((frameTimeNanos - lastFrame) / 1_000_000f).coerceIn(0f, 100f)
+            lastFrame = frameTimeNanos
+            val more = motion.advance(dt)
+            applyMotion()
+            if (more) Choreographer.getInstance().postFrameCallback(this) else { running = false; lastFrame = 0L }
+        }
+    }
+
+    private var idle = true
+    private var reveal: ValueAnimator? = null
+    var hint = context.getString(R.string.keyboard_hint_hold)
+        private set
+    /** The Hex menu replaces the keys. */
+    var choosing = false
+    val recording get() = !idle
+
+    // The Hex key: a tap dictates (✓ then finishes), a still hold of 350 ms is push to talk, and
+    // a slide of 10 dp opens the menu, as on iPhone. It stays mounted while it turns into ✓, so
+    // a hold's own finger-up finishes the dictation it started.
+    private var held = false
+    private var tracking = false
+    private var originX = 0f
+    private var originY = 0f
+    private val slide = 10 * density
+    private val hold = Runnable { if (tracking) held = ime.beginSpeech() }
+
+    init {
+        // Everything centres on the line Gboard's toolbar icons sit on, a little above the middle.
+        setPadding(0, 0, 0, (stripHeight - 2 * centre).coerceAtLeast(0))
+        clipChildren = false
+
+        statusText.apply {
+            useInter(500); setTextColor(quiet); textSize = 14f * glyphScale; maxLines = 1; ellipsize = TextUtils.TruncateAt.END; look.shadowed(this)
+            gravity = Gravity.CENTER_VERTICAL; setPadding(dp(10), 0, dp(4), 0)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setOnClickListener { if (choosing) host.backInMenu() }
+        }
+        idleRow.addView(statusText, LinearLayout.LayoutParams(0, -1, 1f))
+        for (i in 0..2) {
+            if (i > 0) slotRow.addView(dividers[i - 1].apply { setBackgroundColor(look.rule); visibility = if (look.flat) GONE else VISIBLE },
+                LinearLayout.LayoutParams(maxOf(1, dp(1) / 2 + 1), px(20f * fit.strip)).apply { gravity = Gravity.CENTER_VERTICAL })
+            words[i].apply {
+                useInter(if (look.flat) 350 else 450); gravity = Gravity.CENTER; setTextColor(ink); textSize = 16f * glyphScale; look.shadowed(this)
+                maxLines = 1; ellipsize = TextUtils.TruncateAt.END; includeFontPadding = false
+                setPadding(dp(10), 0, dp(10), 0); importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            slotViews[i].apply {
+                isFocusable = true
+                setOnClickListener { offered[i]?.let(ime.engine::pickSuggestion) }
+                addView(words[i], LayoutParams(LayoutParams.WRAP_CONTENT, px(30f * fit.strip), Gravity.CENTER))
+                // The flat themes mark the autocorrection with a thin accent line, not a chip.
+                addView(fixLines[i].apply { setBackgroundColor(look.accent); visibility = GONE },
+                    LayoutParams(dp(18), maxOf(1, dp(2)), Gravity.CENTER).apply { topMargin = px(15f * fit.strip) })
+            }
+            slotRow.addView(slotViews[i], LinearLayout.LayoutParams(0, -1, 1f))
+        }
+        idleRow.addView(slotRow, LinearLayout.LayoutParams(0, -1, 1f))
+        menuKey.apply {
+            useInter(550); gravity = Gravity.CENTER; textSize = 14f * glyphScale; setTextColor(ink); look.shadowed(this)
+            setOnClickListener { if (choosing) host.closeMenu() else host.openMenu() }
+            setPadding(dp(8), 0, dp(8), 0); isFocusable = true; minimumWidth = dp(40)
+        }
+        idleRow.addView(menuKey, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, -1))
+        menuDotsKey.apply {
+            contentDescription = context.getString(R.string.keyboard_menu); isFocusable = true
+            setOnClickListener { host.openMenu() }
+            addView(menuDotsIcon, LayoutParams(px(20f * glyphScale), px(20f * glyphScale), Gravity.CENTER))
+        }
+        idleRow.addView(menuDotsKey, LinearLayout.LayoutParams(dp(40), -1))
+        addView(idleRow, LayoutParams(-1, -1).apply { marginStart = side; marginEnd = side + hexWidth })
+
+        if (!look.flat) well.background = shape(look.well, pill / 2f)
+        well.clipToOutline = true
+        if (look.flat) {
+            well.addView(waveView, LayoutParams(-1, -1).apply { marginStart = dp(14); marginEnd = dp(14) })
+            busy.apply {
+                useInter(500); setTextColor(quiet); textSize = 14f * glyphScale; maxLines = 1; gravity = Gravity.CENTER; alpha = 0f
+                text = context.getString(R.string.keyboard_transcribing) + "\u2026"; look.shadowed(this)
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            well.addView(busy, LayoutParams(-1, -1))
+        } else well.addView(scope, LayoutParams(-1, -1).apply { marginStart = dp(10); marginEnd = dp(10) })
+        val wellStart = side + px(KeyboardMetrics.GAP / 2)
+        addView(well, LayoutParams(-1, pill, Gravity.CENTER_VERTICAL).apply {
+            marginStart = wellStart; marginEnd = side + hexWidth + cancelWidth - (cancelWidth - pill) / 2 + dp(6)
+        })
+
+        cancelKey.apply {
+            contentDescription = context.getString(R.string.keyboard_cancel_dictation); isFocusable = true
+            setOnClickListener { ime.cancelSpeech() }
+            if (!look.flat) addView(View(context).apply { isDuplicateParentStateEnabled = true; background = pressable(look.modifier) },
+                LayoutParams(pill, pill, Gravity.CENTER))
+            addView(cancelIcon, LayoutParams(px(19f * glyphScale), px(19f * glyphScale), Gravity.CENTER))
+        }
+        addView(cancelKey, LayoutParams(cancelWidth, -1, Gravity.END).apply { marginEnd = side + hexWidth })
+
+        hexKey.apply {
+            isFocusable = true
+            hexFace.isDuplicateParentStateEnabled = true
+            addView(hexFace, LayoutParams(pill, pill, Gravity.CENTER))
+            if (look.flat) {
+                onPress = glyph::setPress
+                addView(glyph, LayoutParams(pill, pill, Gravity.CENTER))
+            } else {
+                mark.setImageResource(R.drawable.hex_mark); mark.imageTintList = ColorStateList.valueOf(ink)
+                addView(mark, LayoutParams(px(KeyboardMetrics.MARK * glyphScale), px(KeyboardMetrics.MARK * glyphScale), Gravity.CENTER))
+                check.setImageResource(R.drawable.ic_check); check.imageTintList = ColorStateList.valueOf(ink)
+                addView(check, LayoutParams(px(19f * glyphScale), px(19f * glyphScale), Gravity.CENTER))
+                spinner.indeterminateTintList = ColorStateList.valueOf(ink)
+                spinner.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                addView(spinner, LayoutParams(px(18f * glyphScale), px(18f * glyphScale), Gravity.CENTER))
+            }
+            setOnClickListener { ime.toggleSpeech() }
+            setOnTouchListener { v, e -> hexTouch(v, e) }
+        }
+        addView(hexKey, LayoutParams(hexWidth, -1, Gravity.END).apply { marginEnd = side })
+        showIdle(true)
+    }
+
+    private fun hexTouch(v: View, e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                held = false; tracking = true; originX = e.x; originY = e.y; v.isPressed = true
+                postDelayed(hold, 350)
+            }
+            MotionEvent.ACTION_MOVE -> if (!held && tracking && hypot(originX - e.x, originY - e.y) > slide) {
+                removeCallbacks(hold); host.openMenu()
+                tracking = false; v.isPressed = false
+            }
+            MotionEvent.ACTION_UP -> {
+                removeCallbacks(hold); v.isPressed = false
+                if (held) ime.finishSpeech() else if (tracking) v.performClick()
+                held = false; tracking = false
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(hold); if (held) ime.cancelSpeech()
+                held = false; tracking = false; v.isPressed = false
+            }
+        }
+        return true
+    }
+
+    /** The typing model's slots in its order. With what was typed among them they show as given: typed
+     * in quotes on the left, then the fix (in a chip) or the likeliest word in the middle. Without it,
+     * the likeliest word takes the middle, the next the left, as Gboard and iPhone place them. */
+    fun suggestions(slots: List<Suggestion>) {
+        val shown = arrayOfNulls<Suggestion>(3)
+        if (slots.any { it.kind == Suggestion.Kind.Typed }) slots.take(3).forEachIndexed { i, slot -> shown[i] = slot }
+        else { shown[1] = slots.getOrNull(0); shown[0] = slots.getOrNull(1); shown[2] = slots.getOrNull(2) }
+        offered = Array(3) { shown[it]?.text }
+        var chip = -1
+        val needsWidth = shown.any { (it?.text?.length ?: 0) > 14 }
+        for (i in 0..2) {
+            val slot = shown[i]
+            val s = slot?.text.orEmpty()
+            val typed = slot?.kind == Suggestion.Kind.Typed
+            val fix = slot?.kind == Suggestion.Kind.Fix
+            if (fix) chip = i
+            this.words[i].ellipsize = if (s.length > 14) TextUtils.TruncateAt.MIDDLE else TextUtils.TruncateAt.END
+            this.words[i].text = if (typed) context.getString(R.string.keyboard_literal, s) else s
+            this.words[i].background = if (fix && !look.flat) fixChip() else null
+            slotViews[i].visibility = if (needsWidth && s.isEmpty()) GONE else VISIBLE
+            // On the flat themes the middle word, the one a space or a tap puts in, is the active one.
+            this.words[i].setTextColor(if (look.flat && i == 1 && !typed) look.active else ink)
+            fixLines[i].visibility = if (look.flat && fix) VISIBLE else GONE
+            slotViews[i].contentDescription = when {
+                s.isEmpty() -> null
+                typed -> context.getString(R.string.keyboard_keep, s)
+                fix -> context.getString(R.string.keyboard_correction, s)
+                else -> context.getString(R.string.keyboard_suggest, s)
+            }
+            slotViews[i].isEnabled = s.isNotEmpty()
+        }
+        dividers[0].visibility = if (look.flat || chip == 0 || chip == 1) INVISIBLE else VISIBLE
+        dividers[1].visibility = if (look.flat || chip == 1 || chip == 2) INVISIBLE else VISIBLE
+        update()
+    }
+    fun update() {
+        val show = (idle || look.flat) && !choosing && offered.any { it != null }
+        slotRow.visibility = if (show) VISIBLE else GONE
+        val showHint = idle && !show && FlatChrome.showIdleHint(look.flat, choosing)
+        // Keep statusText INVISIBLE (rather than GONE) on flat idle so menuDotsKey stays beside the mic.
+        statusText.visibility = when {
+            showHint -> VISIBLE
+            idle && !show && look.flat -> INVISIBLE
+            else -> GONE
+        }
+        val useDots = look.flat && !choosing
+        menuKey.visibility = if (useDots) GONE else VISIBLE
+        menuDotsKey.visibility = if (useDots) VISIBLE else GONE
+        menuKey.text = context.getString(when { choosing -> R.string.keyboard_menu_done; show -> R.string.keyboard_menu_more; else -> R.string.keyboard_menu_open })
+        menuKey.contentDescription = context.getString(if (choosing) R.string.keyboard_menu_done else R.string.keyboard_menu)
+    }
+    /** The menu opened: the hint line shows its page's title and goes back a page when tapped. */
+    fun menuOpened() { statusText.isClickable = true }
+    fun menuClosed() { statusText.isClickable = false; menuKey.text = context.getString(R.string.keyboard_menu_open); statusText.text = hint }
+    fun title(text: String) { statusText.text = text }
+
+    /** Shows [phase]'s strip. The caller has already closed the menu if dictation is running. */
+    fun status(phase: SpeechPhase, hint: String, menuVisible: Boolean) {
+        this.hint = hint
+        val wasIdle = idleRow.visibility == VISIBLE
+        idle = phase == SpeechPhase.Idle
+        val processing = phase == SpeechPhase.Transcribing || phase == SpeechPhase.Structuring
+        if (!menuVisible) { statusText.isClickable = false; menuKey.text = context.getString(R.string.keyboard_menu_open); statusText.text = hint }
+        if (idle != wasIdle) showIdle(idle)
+        if (look.flat) {
+            busy.text = context.getString(if (phase == SpeechPhase.Structuring) R.string.keyboard_structuring else R.string.keyboard_transcribing) + "\u2026"
+            dictation(phase)
+        } else {
+            spinner.visibility = if (processing) VISIBLE else GONE
+            check.visibility = if (!idle && !processing) VISIBLE else GONE
+        }
+        hexKey.contentDescription = context.getString(when {
+            idle -> R.string.keyboard_hex
+            phase == SpeechPhase.Structuring -> R.string.keyboard_structuring
+            processing -> R.string.keyboard_transcribing
+            else -> R.string.keyboard_finish_dictation
+        })
+        scope.contentDescription = context.getString(when {
+            phase == SpeechPhase.Structuring -> R.string.keyboard_structuring
+            processing -> R.string.keyboard_transcribing
+            else -> R.string.keyboard_recording
+        })
+        if (idle || phase == SpeechPhase.Opening) scope.clear()
+    }
+
+    /** The flat themes: the motion model takes the phase and the loop starts if anything has to move. */
+    private fun dictation(phase: SpeechPhase) {
+        val reduced = !ValueAnimator.areAnimatorsEnabled()
+        if (reduced != motion.reduced && motion.stage == DictationStage.Mic && !running) motion = DictationMotion(reduced)
+        motion.phase(phase)
+        kick()
+    }
+
+    /** The text was inserted: the key draws its check. */
+    fun dictationDone() { if (look.flat) { motion.done(); kick() } }
+
+    private fun kick() {
+        if (!isAttachedToWindow) { applyMotion(); return }
+        if (running) return
+        running = true; lastFrame = 0L
+        Choreographer.getInstance().postFrameCallback(frame)
+    }
+
+    override fun onDetachedFromWindow() {
+        Choreographer.getInstance().removeFrameCallback(frame); running = false; lastFrame = 0L
+        super.onDetachedFromWindow()
+    }
+
+    /** Puts the model's numbers on the views: the strip cross-fades to the recording bar and back. */
+    private fun applyMotion() {
+        val strip = motion.strip.coerceIn(0f, 1.08f)
+        val shown = strip.coerceIn(0f, 1f)
+        idleRow.alpha = 1f - shown
+        val idleVisibility = if (shown >= 0.99f) INVISIBLE else VISIBLE
+        if (idleRow.visibility != idleVisibility) idleRow.visibility = idleVisibility
+        // GONE only at the ends of the cross-fade; while it moves the fixed strip layout does not thrash.
+        val cancelVisibility = if (shown <= 0.01f) GONE else VISIBLE
+        if (cancelKey.visibility != cancelVisibility) cancelKey.visibility = cancelVisibility
+        cancelIcon.alpha = shown
+        val grow = if (motion.reduced) 1f else 0.78f + 0.22f * strip
+        cancelIcon.scaleX = grow; cancelIcon.scaleY = grow
+        busy.alpha = (shown - motion.wave.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+        waveView.invalidate(); glyph.invalidate()
+    }
+    /** Before [status]: this phase's hint and whether it is idle, so the caller can close the menu first. */
+    fun prepare(phase: SpeechPhase, hint: String) { this.hint = hint; idle = phase == SpeechPhase.Idle }
+    fun setLevel(value: Float) { if (look.flat) { motion.level(value); kick() } else scope.push(value) }
+
+    /** Idle: suggestions and the Hex mark. Dictating: the mark is ✓ and the well grows leftwards out of it. */
+    private fun showIdle(idle: Boolean) {
+        reveal?.cancel(); reveal = null
+        if (look.flat) { well.visibility = VISIBLE; hexFace.background = null; applyMotion(); return }
+        idleRow.visibility = if (idle) VISIBLE else GONE
+        well.visibility = if (idle) GONE else VISIBLE
+        cancelKey.visibility = if (idle) GONE else VISIBLE
+        mark.visibility = if (idle) VISIBLE else GONE
+        hexFace.background = if (look.flat) null else if (idle) pressable(android.graphics.Color.TRANSPARENT) else pressable(key)
+        well.clipBounds = null
+        if (idle || !ValueAnimator.areAnimatorsEnabled()) return
+        cancelKey.alpha = 0f
+        reveal = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 240; interpolator = KeyCap.DECELERATE
+            addUpdateListener {
+                val f = it.animatedValue as Float
+                val w = well.width
+                if (w > 0) well.clipBounds = Rect((w * (1 - f)).roundToInt(), 0, w, well.height)
+                cancelKey.alpha = f
+            }
+            start()
+        }
+    }
+
+    fun cancelGestures() {
+        removeCallbacks(hold)
+        held = false; tracking = false
+        hexKey.isPressed = false
+    }
+
+    private fun icon(res: Int) = GlyphImage(context, look.shadow).apply { setImageResource(res); imageTintList = ColorStateList.valueOf(ink) }
+    private fun shape(fill: Int, radius: Float) = GradientDrawable().apply { setColor(fill); cornerRadius = radius }
+    private var pooledFixChip: GradientDrawable? = null
+    private fun fixChip(): GradientDrawable {
+        val radius = px(15f * fit.strip).toFloat()
+        return pooledFixChip?.takeIf { it.cornerRadius == radius }?.apply { setColor(key) }
+            ?: shape(key, radius).also { pooledFixChip = it }
+    }
+    private fun pressable(fill: Int) = android.graphics.drawable.StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_pressed), GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(look.pressed) })
+        addState(intArrayOf(), GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(fill) })
+    }
+}

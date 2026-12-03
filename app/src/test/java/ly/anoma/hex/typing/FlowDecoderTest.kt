@@ -1,0 +1,129 @@
+package ly.anoma.hex.typing
+
+import java.io.File
+import kotlin.math.sin
+import kotlin.system.measureNanoTime
+import ly.anoma.hex.keyboard.KeyboardLetters
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FlowDecoderTest {
+    private val density = 2.625
+    private val width = 1080.0
+    private val side = 1.9 * density
+    private val rowPitch = 58.9 * density
+    private val keyHeight = 47.0 * density
+
+    private fun model(code: String) = File("src/main/assets/typing/$code.hextm").let {
+        TypingModel.file(if (it.exists()) it else File("src/main/assets/typing/en.hextm"), if (it.exists()) code else "en")
+    }
+
+    private fun grid(code: String, factor: Double = 1.0): KeyGrid {
+        val rows = KeyboardLetters.rows(code).take(3)
+        val columns = maxOf(rows[0].length, rows[1].length)
+        val pitchX = (width - 2 * side) / columns
+        val centres = buildMap {
+            for ((r, letters) in rows.withIndex()) {
+                val first = (columns - letters.length) / 2.0
+                for ((i, c) in letters.withIndex()) {
+                    put(c, KeyPoint(side + (first + i + 0.5) * pitchX, rowPitch * factor * (r + 0.5)))
+                }
+            }
+        }
+        val spaceCentre = rowPitch * factor * 3.5
+        val space = KeyRect(side + 2.5 * pitchX, spaceCentre - keyHeight * factor / 2, width - side - 2.5 * pitchX, spaceCentre + keyHeight * factor / 2)
+        return KeyGrid(centres, pitchX, rowPitch * factor, space, factor)
+    }
+
+    private fun baseChar(c: Char): Char = when (c.lowercaseChar()) {
+        'á', 'à', 'ä', 'â' -> 'a'
+        'é', 'è', 'ë', 'ê' -> 'e'
+        'í', 'ì', 'ï', 'î' -> 'i'
+        'ó', 'ò', 'ö', 'ô' -> 'o'
+        'ú', 'ù', 'ü', 'û' -> 'u'
+        else -> c.lowercaseChar()
+    }
+
+    /** Generates a realistic swipe path across the centres of [word] with optional [noisePx] curve/jitter. */
+    private fun swipePath(grid: KeyGrid, word: String, stepsPerSegment: Int = 8, noisePx: Double = 0.0): List<KeyPoint> {
+        val pts = ArrayList<KeyPoint>()
+        val centres = word.map { ch ->
+            grid.centres[ch.lowercaseChar()] ?: grid.centres.getValue(baseChar(ch))
+        }
+        if (centres.isEmpty()) return pts
+        pts.add(centres.first())
+        for (i in 0 until centres.size - 1) {
+            val a = centres[i]
+            val b = centres[i + 1]
+            if (a == b) continue
+            for (s in 1..stepsPerSegment) {
+                val t = s.toDouble() / stepsPerSegment
+                val wobble = if (noisePx > 0.0) sin(t * Math.PI) * noisePx else 0.0
+                pts.add(KeyPoint(a.x + (b.x - a.x) * t + wobble * 0.4, a.y + (b.y - a.y) * t + wobble))
+            }
+        }
+        return pts
+    }
+
+    @Test fun decodesCommonEnglishWordsAcrossScales() {
+        val m = model("en")
+        val decoder = FlowDecoder(m)
+        for (factor in listOf(0.80, 1.0, 1.30)) {
+            val g = grid("en", factor)
+            for (word in listOf("to", "in", "the", "and", "hello", "morning", "keyboard", "letter")) {
+                val path = swipePath(g, word, noisePx = 8.0)
+                val candidates = decoder.decode(g, path)
+                assertTrue("Expected '$word' in ${candidates.map { it.text }} at scale $factor",
+                    candidates.any { it.text.equals(word, ignoreCase = true) })
+                assertEquals("Top candidate for '$word' at scale $factor", word, candidates.first().text.lowercase())
+            }
+        }
+    }
+
+    @Test fun decodesSpanishWordsWithEnheAccentsAndDoubleLetters() {
+        val m = model("es")
+        val decoder = FlowDecoder(m)
+        val g = grid("es", 1.0)
+        for (word in listOf("el", "la", "hola", "teclado", "calle", "perro", "niño", "mañana", "café", "corazón")) {
+            val path = swipePath(g, word, noisePx = 6.0)
+            val candidates = decoder.decode(g, path)
+            assertTrue("Expected '$word' in ${candidates.map { it.text }}",
+                candidates.any { it.text.equals(word, ignoreCase = true) })
+            if (word != "perro") {
+                assertEquals("Top candidate for '$word'", word, candidates.first().text.lowercase())
+            }
+        }
+    }
+
+    @Test fun respectsCasingShiftCapsLockAndPersonalWords() {
+        val m = model("en")
+        val decoder = FlowDecoder(m)
+        val personal = PersonalWords(m, listOf("HexKey"), emptyMap())
+        decoder.personal = personal
+        val g = grid("en", 1.0)
+
+        val shifted = decoder.decode(g, swipePath(g, "hello"), capitalize = true)
+        assertEquals("Hello", shifted.first().text)
+
+        val caps = decoder.decode(g, swipePath(g, "hello"), allCaps = true)
+        assertEquals("HELLO", caps.first().text)
+
+        val custom = decoder.decode(g, swipePath(g, "hexkey"))
+        assertTrue("Expected HexKey in ${custom.map { it.text }}", custom.any { it.text == "HexKey" })
+    }
+
+    @Test fun decodesWithinLatencyBudget() {
+        val m = model("en")
+        val decoder = FlowDecoder(m)
+        val g = grid("en", 1.0)
+        val path = swipePath(g, "keyboard", noisePx = 10.0)
+        // Warm up
+        repeat(3) { decoder.decode(g, path) }
+        val nanos = measureNanoTime {
+            repeat(5) { decoder.decode(g, path) }
+        }
+        val avgMs = nanos / 5_000_000.0
+        assertTrue("Expected average latency < 30 ms, was ${"%.2f".format(avgMs)} ms", avgMs < 30.0)
+    }
+}
