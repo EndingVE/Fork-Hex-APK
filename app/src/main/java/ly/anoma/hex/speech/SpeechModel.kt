@@ -1,0 +1,70 @@
+package ly.anoma.hex.speech
+
+internal enum class SpeechModel(
+    val id: String,
+    val label: String,
+    val sizeLabel: String,
+    val downloadable: Boolean,
+) {
+    WhisperTiny("whisper_tiny", "Whisper tiny", "32 MB", downloadable = false),
+    WhisperSmall("whisper_small", "Whisper small", "190 MB", downloadable = true),
+    Orukeet("orukeet_v0_1_0_int8", "Orukeet v0.1.0", "671 MB", downloadable = true);
+
+    companion object {
+        fun fromId(id: String?): SpeechModel? = entries.firstOrNull { it.id == id }
+    }
+}
+
+internal object SpeechModelRouter {
+    fun resolveForDecode(
+        selected: SpeechModel,
+        language: String,
+        translate: Boolean,
+        whisperSmallInstalled: Boolean,
+        orukeetInstalled: Boolean,
+    ): SpeechModel {
+        if (selected == SpeechModel.Orukeet && orukeetInstalled && !translate && language != "no") {
+            return SpeechModel.Orukeet
+        }
+        if (selected == SpeechModel.WhisperTiny) return SpeechModel.WhisperTiny
+        return if (whisperSmallInstalled) SpeechModel.WhisperSmall else SpeechModel.WhisperTiny
+    }
+
+    fun resolveForPrewarm(
+        selected: SpeechModel,
+        language: String,
+        translate: Boolean,
+        whisperSmallInstalled: Boolean,
+        orukeetInstalled: Boolean,
+    ): SpeechModel = resolveForDecode(selected, language, translate, whisperSmallInstalled, orukeetInstalled)
+
+    fun fallbackAfterDelete(
+        deleted: SpeechModel,
+        active: SpeechModel,
+        whisperSmallInstalled: Boolean,
+        orukeetInstalled: Boolean,
+    ): SpeechModel {
+        if (active != deleted) return active
+        if (deleted != SpeechModel.WhisperSmall && whisperSmallInstalled) return SpeechModel.WhisperSmall
+        if (deleted != SpeechModel.Orukeet && orukeetInstalled) return SpeechModel.Orukeet
+        return SpeechModel.WhisperTiny
+    }
+
+    fun defaultSelected(
+        stored: SpeechModel?,
+        whisperSmallInstalled: Boolean,
+        orukeetInstalled: Boolean,
+    ): SpeechModel {
+        val storedInstalled = when (stored) {
+            null -> false
+            SpeechModel.WhisperTiny -> true
+            SpeechModel.WhisperSmall -> whisperSmallInstalled
+            SpeechModel.Orukeet -> orukeetInstalled
+        }
+        return when {
+            stored != null && storedInstalled -> stored
+            whisperSmallInstalled -> SpeechModel.WhisperSmall
+            else -> SpeechModel.WhisperTiny
+        }
+    }
+}

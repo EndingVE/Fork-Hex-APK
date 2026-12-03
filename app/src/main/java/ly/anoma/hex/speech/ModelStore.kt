@@ -5,16 +5,66 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.net.URL
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 
-/** The only network operation in Hex: an explicit, fixed model GET from setup or Dictation settings. */
+internal data class ModelFileSpec(
+    val name: String,
+    val url: String,
+    val size: Long,
+    val sha256: String,
+)
+
+/** Explicit, fixed HTTPS downloads from Hugging Face for optional speech models. */
 internal object ModelStore {
-    private const val size = 190085487L
-    private const val hash = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"
-    private const val url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin"
+    private const val WHISPER_SMALL_SIZE = 190_085_487L
+    private const val WHISPER_SMALL_HASH = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"
+    private const val WHISPER_SMALL_FILE_NAME = "whisper-small-$WHISPER_SMALL_HASH.bin"
+    private const val ORUKEET_REV = "1fb87865d4f49b9b8b805e8c70d38200a229a07d"
+    private const val ORUKEET_BASE_URL = "https://huggingface.co/oruk/orukeet/resolve/$ORUKEET_REV/onnx/sherpa-v0.1.0-int8"
+    private const val ORUKEET_DIR_NAME = "orukeet-v0.1.0-int8"
+    private const val FREE_SPACE_MARGIN_BYTES = 32_000_000L
+
+    internal val WHISPER_SMALL_FILES = listOf(
+        ModelFileSpec(
+            name = WHISPER_SMALL_FILE_NAME,
+            url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin",
+            size = WHISPER_SMALL_SIZE,
+            sha256 = WHISPER_SMALL_HASH,
+        ),
+    )
+
+    internal val ORUKEET_FILES = listOf(
+        ModelFileSpec(
+            name = "encoder.int8.onnx",
+            url = "$ORUKEET_BASE_URL/encoder.int8.onnx",
+            size = 653_182_378L,
+            sha256 = "7b55f2a504a20a8e462899f5befd45f4a1784948d76ed0127902d9cf39405487",
+        ),
+        ModelFileSpec(
+            name = "decoder.int8.onnx",
+            url = "$ORUKEET_BASE_URL/decoder.int8.onnx",
+            size = 11_845_332L,
+            sha256 = "c185c2afb4c77c94bb1314807ecb3dc1623057a3dc540b83e10301af9bf4cfca",
+        ),
+        ModelFileSpec(
+            name = "joiner.int8.onnx",
+            url = "$ORUKEET_BASE_URL/joiner.int8.onnx",
+            size = 6_355_335L,
+            sha256 = "1a7e90abf7172d926dd7e2edac2a5d5035c24dfb641a15e131d57b6a5f63cdd3",
+        ),
+        ModelFileSpec(
+            name = "tokens.txt",
+            url = "$ORUKEET_BASE_URL/tokens.txt",
+            size = 93_939L,
+            sha256 = "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+        ),
+    )
 
     sealed interface State {
         data object Available : State
@@ -22,59 +72,288 @@ internal object ModelStore {
         data object Retry : State
         data class Loading(val percent: Int) : State
     }
-    private val progress = MutableStateFlow<State>(State.Available)
-    val state = progress.asStateFlow()
-    private fun path(context: Context) = File(context.noBackupFilesDir, "whisper-small-$hash.bin")
-    fun installed(context: Context) = path(context).takeIf { it.isFile && it.length() == size }
-    fun refresh(context: Context) { if (installed(context) != null) progress.value = State.Ready }
 
-    @Synchronized fun download(context: Context) {
+    private class DownloadJob(
+        val cancelled: AtomicBoolean = AtomicBoolean(false),
+        @Volatile var connection: HttpsURLConnection? = null,
+        @Volatile var thread: Thread? = null,
+    )
+
+    private val stateLock = Any()
+    private val modelLocks = SpeechModel.entries.associateWith { Any() }
+    private val activeJobs = ConcurrentHashMap<SpeechModel, DownloadJob>()
+
+    private fun initialStates(): Map<SpeechModel, State> = SpeechModel.entries.associateWith {
+        if (it.downloadable) State.Available else State.Ready
+    }
+
+    private val progress = MutableStateFlow(initialStates())
+    val states = progress.asStateFlow()
+
+    fun stateFor(model: SpeechModel): State = progress.value[model] ?: State.Available
+
+    internal fun specsFor(model: SpeechModel): List<ModelFileSpec> = when (model) {
+        SpeechModel.WhisperTiny -> emptyList()
+        SpeechModel.WhisperSmall -> WHISPER_SMALL_FILES
+        SpeechModel.Orukeet -> ORUKEET_FILES
+    }
+
+    internal fun modelDir(baseDir: File, model: SpeechModel): File = when (model) {
+        SpeechModel.WhisperTiny, SpeechModel.WhisperSmall -> baseDir
+        SpeechModel.Orukeet -> File(baseDir, ORUKEET_DIR_NAME)
+    }
+
+    internal fun whisperSmallFile(baseDir: File): File? =
+        File(baseDir, WHISPER_SMALL_FILE_NAME).takeIf { filesPresent(baseDir, WHISPER_SMALL_FILES) }
+
+    internal fun orukeetDir(baseDir: File): File? =
+        File(baseDir, ORUKEET_DIR_NAME).takeIf { filesPresent(it, ORUKEET_FILES) }
+
+    internal fun filesPresent(dir: File, specs: List<ModelFileSpec>, verifyHash: Boolean = false): Boolean {
+        if (!dir.isDirectory) return false
+        return specs.all { spec ->
+            val file = File(dir, spec.name)
+            file.isFile && file.length() == spec.size && (!verifyHash || sha256File(file) == spec.sha256)
+        }
+    }
+
+    internal fun isInstalled(baseDir: File, model: SpeechModel): Boolean = when (model) {
+        SpeechModel.WhisperTiny -> true
+        SpeechModel.WhisperSmall -> whisperSmallFile(baseDir) != null
+        SpeechModel.Orukeet -> orukeetDir(baseDir) != null
+    }
+
+    internal fun deleteFiles(baseDir: File, model: SpeechModel) {
+        when (model) {
+            SpeechModel.WhisperTiny -> Unit
+            SpeechModel.WhisperSmall -> {
+                File(baseDir, WHISPER_SMALL_FILE_NAME).delete()
+                File(baseDir, "$WHISPER_SMALL_FILE_NAME.part").delete()
+                File(baseDir, "whisper-small.part").delete()
+            }
+            SpeechModel.Orukeet -> {
+                File(baseDir, ORUKEET_DIR_NAME).deleteRecursively()
+            }
+        }
+    }
+
+    fun installed(context: Context): File? = whisperSmallFile(context.noBackupFilesDir)
+    fun whisperSmallFile(context: Context): File? = whisperSmallFile(context.noBackupFilesDir)
+    fun orukeetDir(context: Context): File? = orukeetDir(context.noBackupFilesDir)
+    fun isInstalled(context: Context, model: SpeechModel): Boolean = isInstalled(context.noBackupFilesDir, model)
+
+    fun refresh(context: Context) {
+        val baseDir = context.noBackupFilesDir
+        synchronized(stateLock) {
+            val next = progress.value.toMutableMap()
+            for (model in SpeechModel.entries) {
+                if (!model.downloadable) {
+                    next[model] = State.Ready
+                } else if (!activeJobs.containsKey(model)) {
+                    next[model] = when {
+                        isInstalled(baseDir, model) -> State.Ready
+                        next[model] == State.Retry -> State.Retry
+                        else -> State.Available
+                    }
+                }
+            }
+            progress.value = next
+        }
+    }
+
+    fun download(context: Context, model: SpeechModel = SpeechModel.WhisperSmall) {
+        if (!model.downloadable) return
         val app = context.applicationContext
-        if (installed(app) != null) { progress.value = State.Ready; return }
-        if (progress.value is State.Loading) return
-        progress.value = State.Loading(0)
+        val job = DownloadJob()
+        synchronized(stateLock) {
+            if (isInstalled(app, model)) {
+                progress.value = progress.value.toMutableMap().apply { put(model, State.Ready) }
+                return
+            }
+            if (activeJobs.putIfAbsent(model, job) != null) return
+            progress.value = progress.value.toMutableMap().apply { put(model, State.Loading(0)) }
+        }
         Thread({
-            val part = File(app.noBackupFilesDir, "whisper-small.part")
-            val result = try {
-                check(app.noBackupFilesDir.usableSpace > size - part.length() + 8_000_000)
-                val connection = connect()
+            job.thread = Thread.currentThread()
+            var result: State = State.Retry
+            try {
+                synchronized(modelLocks.getValue(model)) {
+                    result = runDownload(app.noBackupFilesDir, model, job)
+                }
+            } finally {
+                activeJobs.remove(model, job)
+                updateState(model, result)
+            }
+        }, "Hex model download (${model.id})").start()
+    }
+
+    fun cancelDownload(model: SpeechModel) {
+        val job = activeJobs[model] ?: return
+        job.cancelled.set(true)
+        runCatching { job.connection?.disconnect() }
+    }
+
+    fun delete(
+        context: Context,
+        model: SpeechModel,
+        onReleaseModel: (SpeechModel) -> Unit = ::releaseEngine,
+    ) {
+        if (!model.downloadable) return
+        val app = context.applicationContext
+        activeJobs[model]?.let { job ->
+            job.cancelled.set(true)
+            runCatching { job.connection?.disconnect() }
+            runCatching { job.thread?.join(5_000) }
+        }
+        synchronized(modelLocks.getValue(model)) {
+            onReleaseModel(model)
+            val prefs = SpeechPreferences(app)
+            val activeBefore = prefs.effectiveSpeechModel(app)
+            val explicitBefore = prefs.speechModel
+            deleteFiles(app.noBackupFilesDir, model)
+            val whisperInstalled = isInstalled(app, SpeechModel.WhisperSmall)
+            val orukeetInstalled = isInstalled(app, SpeechModel.Orukeet)
+            if (activeBefore == model || explicitBefore == model) {
+                prefs.speechModel = SpeechModelRouter.fallbackAfterDelete(
+                    deleted = model,
+                    active = model,
+                    whisperSmallInstalled = whisperInstalled,
+                    orukeetInstalled = orukeetInstalled,
+                )
+            }
+            updateState(model, State.Available)
+        }
+    }
+
+    private fun releaseEngine(model: SpeechModel) {
+        when (model) {
+            SpeechModel.WhisperTiny, SpeechModel.WhisperSmall -> Whisper.release()
+            SpeechModel.Orukeet -> OrukeetEngine.release()
+        }
+    }
+
+    private fun runDownload(baseDir: File, model: SpeechModel, job: DownloadJob): State {
+        val specs = specsFor(model)
+        val targetDir = modelDir(baseDir, model)
+        if (!targetDir.exists() && !targetDir.mkdirs()) return State.Retry
+        val totalBytes = specs.sumOf { it.size }
+        var completedBytes = 0L
+        val toDownload = ArrayList<ModelFileSpec>(specs.size)
+        for (spec in specs) {
+            if (job.cancelled.get()) return if (isInstalled(baseDir, model)) State.Ready else State.Available
+            val file = File(targetDir, spec.name)
+            if (file.isFile && file.length() == spec.size && sha256File(file) == spec.sha256) {
+                completedBytes += spec.size
+            } else {
+                if (file.exists()) file.delete()
+                toDownload += spec
+            }
+        }
+        if (toDownload.isEmpty()) return State.Ready
+        val remainingBytes = totalBytes - completedBytes
+        if (targetDir.usableSpace <= remainingBytes + FREE_SPACE_MARGIN_BYTES) return State.Retry
+
+        var lastPercent = ((completedBytes * 100L) / totalBytes).toInt().coerceIn(0, 99)
+        updateState(model, State.Loading(lastPercent))
+
+        for (spec in toDownload) {
+            if (job.cancelled.get()) return if (isInstalled(baseDir, model)) State.Ready else State.Available
+            val dest = File(targetDir, spec.name)
+            val part = File(targetDir, "${spec.name}.part")
+            part.delete()
+            try {
+                val connection = connect(spec.url)
+                job.connection = connection
                 try {
                     val digest = MessageDigest.getInstance("SHA-256")
-                    var total = 0L
+                    var fileTotal = 0L
                     connection.inputStream.use { input ->
                         part.outputStream().use { output ->
                             val buffer = ByteArray(128 * 1024)
                             while (true) {
+                                if (job.cancelled.get()) {
+                                    return if (isInstalled(baseDir, model)) State.Ready else State.Available
+                                }
                                 val count = input.read(buffer)
                                 if (count == -1) break
-                                total += count
-                                check(total <= size)
-                                digest.update(buffer, 0, count); output.write(buffer, 0, count)
-                                progress.value = State.Loading((total * 100 / size).toInt().coerceAtMost(99))
+                                fileTotal += count
+                                check(fileTotal <= spec.size)
+                                digest.update(buffer, 0, count)
+                                output.write(buffer, 0, count)
+                                val pct = (((completedBytes + fileTotal) * 100L) / totalBytes).toInt().coerceIn(0, 99)
+                                if (pct != lastPercent) {
+                                    lastPercent = pct
+                                    updateState(model, State.Loading(pct))
+                                }
                             }
                             output.fd.sync()
                         }
                     }
-                    check(total == size && digest.digest().joinToString("") { "%02x".format(it) } == hash)
-                    Files.move(part.toPath(), path(app).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-                    State.Ready
-                } finally { connection.disconnect() }
-            } catch (_: Exception) { State.Retry }
-            finally { part.delete() }
-            progress.value = result
-        }, "Hex model download").start()
+                    if (job.cancelled.get()) return if (isInstalled(baseDir, model)) State.Ready else State.Available
+                    check(fileTotal == spec.size && digestHex(digest.digest()) == spec.sha256)
+                    moveReplacing(part, dest)
+                    completedBytes += spec.size
+                } finally {
+                    job.connection = null
+                    connection.disconnect()
+                }
+            } catch (_: Exception) {
+                return if (job.cancelled.get()) {
+                    if (isInstalled(baseDir, model)) State.Ready else State.Available
+                } else {
+                    State.Retry
+                }
+            } finally {
+                part.delete()
+            }
+        }
+        return if (isInstalled(baseDir, model)) State.Ready else State.Retry
     }
 
-    private fun connect(): HttpsURLConnection {
-        var target = URL(url)
+    private fun updateState(model: SpeechModel, state: State) {
+        synchronized(stateLock) {
+            progress.value = progress.value.toMutableMap().apply { put(model, state) }
+        }
+    }
+
+    private fun moveReplacing(part: File, dest: File) {
+        try {
+            Files.move(part.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(part.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+
+    private fun sha256File(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(128 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read == -1) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digestHex(digest.digest())
+    }
+
+    private fun digestHex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+
+    private fun connect(initialUrl: String): HttpsURLConnection {
+        var target = URL(initialUrl)
         repeat(6) {
             val host = target.host.lowercase()
-            check(target.protocol == "https" && target.userInfo == null && target.port in listOf(-1, 443) &&
-                (host == "huggingface.co" || host.endsWith(".cdn.hf.co") || host == "cas-bridge.xethub.hf.co"))
+            check(
+                target.protocol == "https" &&
+                    target.userInfo == null &&
+                    target.port in listOf(-1, 443) &&
+                    (host == "huggingface.co" || host.endsWith(".cdn.hf.co") || host == "cas-bridge.xethub.hf.co"),
+            )
             val http = target.openConnection() as HttpsURLConnection
             try {
                 http.instanceFollowRedirects = false
-                http.connectTimeout = 15_000; http.readTimeout = 45_000
+                http.connectTimeout = 15_000
+                http.readTimeout = 45_000
                 // Android's default user agent includes the phone model and OS build.
                 http.setRequestProperty("User-Agent", "HexModelDownloader/1")
                 http.setRequestProperty("Accept-Encoding", "identity")
@@ -83,7 +362,10 @@ internal object ModelStore {
                     301, 302, 303, 307, 308 -> target = URL(target, checkNotNull(http.getHeaderField("Location")))
                     else -> error("Model host unavailable")
                 }
-            } catch (e: Exception) { http.disconnect(); throw e }
+            } catch (e: Exception) {
+                http.disconnect()
+                throw e
+            }
             http.disconnect()
         }
         error("Unexpected model redirect")

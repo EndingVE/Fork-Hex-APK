@@ -17,6 +17,7 @@ import ly.anoma.hex.R
 import ly.anoma.hex.speech.LocalSpeech
 import ly.anoma.hex.speech.MicCapture
 import ly.anoma.hex.speech.OpenCodeGoRewriter
+import ly.anoma.hex.speech.SpeechModel
 import ly.anoma.hex.speech.SpeechPhase
 import ly.anoma.hex.speech.SpeechOptions
 import ly.anoma.hex.speech.SpeechPreferences
@@ -144,7 +145,12 @@ class HexKeyboard : InputMethodService() {
     override fun onWindowHidden() { leaveEditor(); super.onWindowHidden() }
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_RUNNING_LOW) capture.trimMemory()
+        val threshold = if (preferences.effectiveSpeechModel(applicationContext) == SpeechModel.Orukeet) {
+            TRIM_MEMORY_RUNNING_MODERATE
+        } else {
+            TRIM_MEMORY_RUNNING_LOW
+        }
+        if (level >= threshold) capture.trimMemory()
     }
     override fun onDestroy() {
         learned.flushAsync()

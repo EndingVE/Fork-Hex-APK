@@ -77,14 +77,28 @@ class MainActivity : ComponentActivity() {
         setContent {
             HexTheme {
                 BackHandler(page in 1..2) { go(page - 1) }
-                val model = ModelStore.state.collectAsState().value
-                if (page == 3) HexSettings(setup, speech, typing, model, { ModelStore.download(this) },
-                    phase, transcript, notice, ::dictate, capture::cancel, { go(it) },
-                    { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) })
+                val modelStates = ModelStore.states.collectAsState().value
+                if (page == 3) HexSettings(
+                    setup = setup,
+                    speech = speech,
+                    typing = typing,
+                    modelStates = modelStates,
+                    downloadModel = { ModelStore.download(this, it) },
+                    cancelDownload = { ModelStore.cancelDownload(it) },
+                    deleteModel = { ModelStore.delete(this, it) },
+                    phase = phase,
+                    transcript = transcript,
+                    notice = notice,
+                    dictate = ::dictate,
+                    cancel = capture::cancel,
+                    setupPage = { go(it) },
+                    systemSettings = { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
+                )
                 else SetupScreen(page, setup, ::go, ::askForMic,
                     enable = { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
-                    choose = { imm.showInputMethodPicker() }, model = model,
-                    download = { ModelStore.download(this) })
+                    choose = { imm.showInputMethodPicker() },
+                    model = modelStates[SpeechModel.WhisperSmall] ?: ModelStore.State.Available,
+                    download = { ModelStore.download(this, SpeechModel.WhisperSmall) })
             }
         }
     }
@@ -118,7 +132,7 @@ class MainActivity : ComponentActivity() {
             permission.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
-    override fun onResume() { super.onResume(); refresh() }
+    override fun onResume() { super.onResume(); refresh(); ModelStore.refresh(this) }
     override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus) refresh() }
     override fun onStop() { capture.cancel(); super.onStop() }
     override fun onDestroy() { capture.close(); contentResolver.unregisterContentObserver(changed); super.onDestroy() }

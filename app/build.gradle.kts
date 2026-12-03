@@ -142,7 +142,61 @@ val verifyTypingModels by tasks.registering {
 }
 tasks.named("preBuild").configure { dependsOn(prepareSpeechModel, verifyInter, verifyTypingModels) }
 
+fun sha256File(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { stream ->
+        val buffer = ByteArray(128 * 1024)
+        while (true) {
+            val read = stream.read(buffer)
+            if (read == -1) break
+            digest.update(buffer, 0, read)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+fun ensureSherpaOnnxAar(): File {
+    val aarUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-static-link-onnxruntime-2.0.3.aar"
+    val expectedSize = 39_999_115L
+    val expectedSha256 = "7744a3a8f08f017d59c2d8ed8d9b700345561f5abe9f4e06dc6eaef3a0b977b4"
+    val destination = rootProject.file(".gradle/hex-deps/sherpa-onnx-static-link-onnxruntime-2.0.3.aar")
+    if (destination.isFile && destination.length() == expectedSize && sha256File(destination) == expectedSha256) {
+        return destination
+    }
+    destination.parentFile.mkdirs()
+    val part = Files.createTempFile(destination.parentFile.toPath(), "sherpa-onnx", ".part")
+    try {
+        val digest = MessageDigest.getInstance("SHA-256")
+        var total = 0L
+        URI(aarUrl).toURL().openConnection().apply {
+            connectTimeout = 30_000
+            readTimeout = 180_000
+        }.getInputStream().use { stream ->
+            DigestInputStream(stream, digest).use { input ->
+                Files.newOutputStream(part).use { output ->
+                    val buffer = ByteArray(128 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        total += read
+                        check(total <= expectedSize) { "sherpa-onnx AAR size exceeded $expectedSize bytes" }
+                        output.write(buffer, 0, read)
+                    }
+                }
+            }
+        }
+        check(total == expectedSize && digest.digest().joinToString("") { "%02x".format(it) } == expectedSha256) {
+            "sherpa-onnx AAR checksum or size mismatch"
+        }
+        Files.move(part, destination.toPath(), StandardCopyOption.REPLACE_EXISTING)
+    } finally {
+        Files.deleteIfExists(part)
+    }
+    return destination
+}
+
 dependencies {
+    implementation(files(ensureSherpaOnnxAar()))
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation(platform("androidx.compose:compose-bom:2025.05.01"))
     implementation("androidx.compose.material3:material3")

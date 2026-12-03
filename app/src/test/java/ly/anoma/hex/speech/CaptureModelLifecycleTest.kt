@@ -81,6 +81,8 @@ class CaptureModelLifecycleTest {
         assertTrue(recognizer.prewarm())
         recognizer.cancel(1)
         recognizer.release()
+        assertEquals(180_000L, recognizer.idleUnloadMs())
+        assertEquals(45_000L, MicCapture.ORUKEET_IDLE_UNLOAD_MS)
         assertEquals("ok", recognizer.decode(ShortArray(1), 1, "en", false, null, 99L))
     }
 }
