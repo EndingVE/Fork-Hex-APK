@@ -3,6 +3,9 @@
     native <methods>;
 }
 
+# sherpa-onnx JNI resolves Kotlin config/result classes, fields and constructors by name.
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+
 # Drop diagnostic calls from managed release code, including dependencies.
 -assumenosideeffects class android.util.Log {
     public static boolean isLoggable(java.lang.String, int) return false;

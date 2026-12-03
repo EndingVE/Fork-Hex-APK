@@ -68,6 +68,15 @@ internal class SpeechPreferences(context: Context) {
     var clean: Boolean
         get() = prefs.getBoolean("clean", false)
         set(value) { prefs.edit().putBoolean("clean", value).apply() }
+    var speechModel: SpeechModel?
+        get() = SpeechModel.fromId(prefs.getString("speechModel", null))
+        set(value) { prefs.edit().putString("speechModel", value?.id).apply() }
+
+    fun effectiveSpeechModel(context: Context): SpeechModel = SpeechModelRouter.defaultSelected(
+        speechModel,
+        ModelStore.isInstalled(context, SpeechModel.WhisperSmall),
+        ModelStore.isInstalled(context, SpeechModel.Orukeet),
+    )
     var translation: Boolean
         get() = prefs.getBoolean("translation", false)
         set(value) { prefs.edit().putBoolean("translation", value).apply() }

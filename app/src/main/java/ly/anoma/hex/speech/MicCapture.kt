@@ -103,7 +103,7 @@ internal class MicCapture(
 
     private fun scheduleIdleUnload() {
         main.removeCallbacks(idleUnload)
-        main.postDelayed(idleUnload, IDLE_UNLOAD_MS)
+        main.postDelayed(idleUnload, recognizer.idleUnloadMs())
     }
 
     private fun cancelIdleUnload() {
@@ -201,5 +201,6 @@ internal class MicCapture(
 
     companion object {
         internal const val IDLE_UNLOAD_MS = 180_000L
+        internal const val ORUKEET_IDLE_UNLOAD_MS = 45_000L
     }
 }

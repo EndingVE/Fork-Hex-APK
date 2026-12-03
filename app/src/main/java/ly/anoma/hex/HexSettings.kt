@@ -67,10 +67,10 @@ import ly.anoma.hex.typing.TypingPreferences
 
 private enum class Page(val title: String) {
     Home("Hex"), Dictation("Dictation"), Keyboard("Keyboard"), Privacy("Privacy"), Experiments("Experiments"),
-    Language("Dictation language"), Layout("Keyboard layout"), Styles("Style"), Theme("Theme"),
+    Language("Dictation language"), Layout("Keyboard layout"), Styles("Style"), Models("Speech models"), Theme("Theme"),
     AiStructuring("AI structuring"), AiPresets("AI preset"), Policy("Privacy policy"), Licences("Open-source licences");
     val parent get() = when (this) {
-        Language, Styles, AiStructuring, AiPresets -> Dictation
+        Language, Styles, Models, AiStructuring, AiPresets -> Dictation
         Layout, Theme -> Keyboard
         Policy, Licences -> Privacy
         else -> Home
@@ -79,7 +79,11 @@ private enum class Page(val title: String) {
 
 @Composable
 internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: TypingPreferences,
-                         model: ModelStore.State, download: () -> Unit, phase: SpeechPhase, transcript: String,
+                         modelStates: Map<SpeechModel, ModelStore.State>,
+                         downloadModel: (SpeechModel) -> Unit,
+                         cancelDownload: (SpeechModel) -> Unit,
+                         deleteModel: (SpeechModel) -> Unit,
+                         phase: SpeechPhase, transcript: String,
                          notice: String?, dictate: () -> Unit, cancel: () -> Unit, setupPage: (Int) -> Unit,
                          systemSettings: () -> Unit) {
     var page by rememberSaveable { mutableStateOf(Page.Home) }
@@ -95,6 +99,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
         onDispose { stores.forEach { it.unregisterOnSharedPreferenceChangeListener(changed) } }
     }
     val automatic = remember(revision, LocalConfiguration.current) { speech.spoken }
+    val activeModel = remember(revision, modelStates) { speech.effectiveSpeechModel(context) }
+    var confirmDeleteModel by remember(page) { mutableStateOf<SpeechModel?>(null) }
     val selectedLanguage = remember(revision) { speech.language }
     val selectedLayout = remember(revision) { typing.layout }
     val style = remember(revision) { speech.style }
@@ -245,15 +251,12 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             }
                         }
                         Card {
-                            val detail = when (model) {
-                                ModelStore.State.Ready -> "Whisper small is ready"
-                                ModelStore.State.Available -> "Tiny works offline"
-                                ModelStore.State.Retry -> "Download interrupted; tiny is available"
-                                is ModelStore.State.Loading -> "Downloading · ${model.percent}%"
+                            val loadingEntry = modelStates.entries.firstOrNull { it.value is ModelStore.State.Loading }
+                            val detail = when (val loading = loadingEntry?.value) {
+                                is ModelStore.State.Loading -> "Downloading ${loadingEntry.key.label} · ${loading.percent}%"
+                                else -> "${activeModel.label} · ${activeModel.sizeLabel}"
                             }
-                            val action = model == ModelStore.State.Available || model == ModelStore.State.Retry
-                            Entry("Speech model", detail, if (action) "Download" else "",
-                                if (action) download else null)
+                            Entry("Speech model", detail, "›") { open(Page.Models) }
                         }
                         Card {
                             Entry(
@@ -447,6 +450,161 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             if (i != 0) Rule()
                             Entry(it.name, value = if (it == style) "✓" else "", action = { speech.style = it; open(Page.Dictation) })
                         }
+                    }
+                    Page.Models -> {
+                        val ink = colorResource(R.color.ink)
+                        val track = colorResource(R.color.modifier)
+                        listOf(SpeechModel.Orukeet, SpeechModel.WhisperSmall, SpeechModel.WhisperTiny).forEach { candidate ->
+                            val state = modelStates[candidate]
+                                ?: if (candidate.downloadable) ModelStore.State.Available else ModelStore.State.Ready
+                            val isActive = candidate == activeModel
+                            val note = when (candidate) {
+                                SpeechModel.Orukeet ->
+                                    "Highest accuracy & speed · 25 languages · 671 MB (~1.4 GB RAM). Translation & Norwegian fall back to Whisper."
+                                SpeechModel.WhisperSmall ->
+                                    "Balanced accuracy · 4 languages + Spanish-to-English translation · 190 MB (~344 MB RAM)."
+                                SpeechModel.WhisperTiny ->
+                                    "Built-in offline fallback · 32 MB · lowest RAM."
+                            }
+                            val statusText = when {
+                                isActive -> "In use"
+                                state is ModelStore.State.Loading -> "${state.percent}%"
+                                state == ModelStore.State.Ready -> if (candidate.downloadable) "Ready" else "Bundled"
+                                else -> candidate.sizeLabel
+                            }
+                            Card {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Label(candidate.label, weight = FontWeight.Medium, mod = Modifier.weight(1f))
+                                        if (isActive) {
+                                            Box(
+                                                Modifier.clip(RoundedCornerShape(50)).background(ink)
+                                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Label(statusText, size = 12, inverted = true, weight = FontWeight.Medium)
+                                            }
+                                        } else {
+                                            Label(statusText, size = 13, muted = true)
+                                        }
+                                    }
+                                    Label(note, size = 13, muted = true, lines = 4)
+
+                                    when (state) {
+                                        ModelStore.State.Available, ModelStore.State.Retry -> {
+                                            if (state == ModelStore.State.Retry) {
+                                                Label("Download interrupted or low storage.", size = 13, muted = true, lines = 2)
+                                            }
+                                            Box(
+                                                Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(10.dp))
+                                                    .background(ink)
+                                                    .clickable(role = Role.Button) { downloadModel(candidate) },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Label(
+                                                    if (state == ModelStore.State.Retry) "Retry download"
+                                                    else "Download (${candidate.sizeLabel})",
+                                                    size = 15,
+                                                    inverted = true,
+                                                    weight = FontWeight.Medium,
+                                                )
+                                            }
+                                        }
+                                        is ModelStore.State.Loading -> {
+                                            Box(
+                                                Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                                                    .background(track),
+                                            ) {
+                                                Box(
+                                                    Modifier.fillMaxHeight()
+                                                        .fillMaxWidth(state.percent.coerceIn(0, 100) / 100f)
+                                                        .background(ink),
+                                                )
+                                            }
+                                            Box(
+                                                Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(10.dp))
+                                                    .background(track)
+                                                    .clickable(role = Role.Button) { cancelDownload(candidate) },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Label("Cancel download", size = 15)
+                                            }
+                                        }
+                                        ModelStore.State.Ready -> {
+                                            if (confirmDeleteModel == candidate) {
+                                                Label("Delete ${candidate.label} (${candidate.sizeLabel})?", weight = FontWeight.Medium)
+                                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Box(
+                                                        Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
+                                                            .background(track)
+                                                            .clickable(role = Role.Button) { confirmDeleteModel = null },
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Label("Cancel", size = 15)
+                                                    }
+                                                    Box(
+                                                        Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
+                                                            .background(ink)
+                                                            .clickable(role = Role.Button) {
+                                                                confirmDeleteModel = null
+                                                                scope.launch {
+                                                                    withContext(Dispatchers.IO) { deleteModel(candidate) }
+                                                                }
+                                                            },
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Label("Delete", size = 15, inverted = true, weight = FontWeight.Medium)
+                                                    }
+                                                }
+                                            } else {
+                                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Box(
+                                                        Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
+                                                            .background(if (isActive) track else ink)
+                                                            .clickable(enabled = !isActive, role = Role.Button) {
+                                                                speech.speechModel = candidate
+                                                                scope.launch(Dispatchers.IO) {
+                                                                    if (candidate == SpeechModel.Orukeet) Whisper.release()
+                                                                    else OrukeetEngine.release()
+                                                                }
+                                                            },
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Label(
+                                                            if (isActive) "✓ In use" else "Use",
+                                                            size = 15,
+                                                            inverted = !isActive,
+                                                            muted = isActive,
+                                                            weight = FontWeight.Medium,
+                                                        )
+                                                    }
+                                                    if (candidate.downloadable) {
+                                                        Box(
+                                                            Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
+                                                                .background(track)
+                                                                .clickable(role = Role.Button) { confirmDeleteModel = candidate },
+                                                            contentAlignment = Alignment.Center,
+                                                        ) {
+                                                            Label("Delete", size = 15)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Label(
+                            "All speech models run locally on this device. When Orukeet is selected, Spanish-to-English translation and Norwegian automatically use Whisper.",
+                            size = 13,
+                            muted = true,
+                            lines = 4,
+                        )
                     }
                     Page.AiStructuring -> {
                         val ink = colorResource(R.color.ink)
