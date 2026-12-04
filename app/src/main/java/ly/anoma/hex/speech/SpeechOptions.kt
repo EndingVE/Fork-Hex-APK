@@ -48,7 +48,12 @@ internal data class SpeechOptions(val style: Style, val spoken: DictationLanguag
                                    val aiInstructions: String = "",
                                    val allowCloudRewrite: Boolean = true,
                                    val aiPreset: AiPreset = AiPreset.Auto,
-                                   val editorContext: AiEditorContext = AiEditorContext.General)
+                                   val editorContext: AiEditorContext = AiEditorContext.General,
+                                   val localBeforeCursor: String? = null,
+                                   val shareEditorContext: Boolean = false,
+                                   val cloudBeforeCursor: String? = null,
+                                   val fieldHint: String? = null,
+                                   val fieldLabel: String? = null)
 internal class SpeechPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("speech", Context.MODE_PRIVATE)
     private val keyStore: ApiKeyStore = AndroidApiKeyStore(context.applicationContext)
@@ -106,6 +111,10 @@ internal class SpeechPreferences(context: Context) {
     var aiRewrite: Boolean
         get() = prefs.getBoolean("aiRewrite", false)
         set(value) { prefs.edit().putBoolean("aiRewrite", value).apply() }
+    // Off by default: editor text and field metadata stay on the device unless explicitly shared.
+    var aiShareEditorContext: Boolean
+        get() = prefs.getBoolean("aiShareEditorContext", false)
+        set(value) { prefs.edit().putBoolean("aiShareEditorContext", value).apply() }
     var aiPreset: AiPreset
         get() = AiPreset.entries.firstOrNull { it.name == prefs.getString("aiPreset", null) } ?: AiPreset.Auto
         set(value) { prefs.edit().putString("aiPreset", value.name).apply() }
@@ -142,16 +151,37 @@ internal class SpeechPreferences(context: Context) {
     fun hasApiKey(): Boolean = keyStore.hasKey()
     fun apiKeyPreview(): String? = keyStore.maskedPreview()
 
-    fun options(nextEnglish: Boolean?, allowCloudRewrite: Boolean = true, editorContext: AiEditorContext = AiEditorContext.General) = SpeechOptions(
-        style, spoken, clean,
-        translation && spoken == DictationLanguage.Spanish && (nextEnglish ?: true),
-        lowercase, endWithPeriod, formatLists, spokenPunctuation,
-        if (customVocabulary) vocabularyTerms else emptyList(),
-        aiRewrite && hasApiKey() && allowCloudRewrite,
-        aiModel,
-        aiInstructions,
-        allowCloudRewrite,
-        aiPreset,
-        editorContext,
-    )
+    fun options(
+        nextEnglish: Boolean?,
+        allowCloudRewrite: Boolean = true,
+        editorContext: AiEditorContext = AiEditorContext.General,
+        localBeforeCursor: String? = null,
+        fieldHint: String? = null,
+        fieldLabel: String? = null,
+    ): SpeechOptions {
+        val cloudContextAllowed = aiRewrite && hasApiKey() && allowCloudRewrite && aiShareEditorContext
+        val cloudBefore = if (cloudContextAllowed) EditorContextSanitizer.sanitizeBeforeCursor(localBeforeCursor) else null
+        val fieldMeta = if (cloudContextAllowed) {
+            EditorContextSanitizer.sanitizeFieldMeta(fieldHint, fieldLabel)
+        } else {
+            null to null
+        }
+        return SpeechOptions(
+            style, spoken, clean,
+            translation && spoken == DictationLanguage.Spanish && (nextEnglish ?: true),
+            lowercase, endWithPeriod, formatLists, spokenPunctuation,
+            if (customVocabulary) vocabularyTerms else emptyList(),
+            aiRewrite && hasApiKey() && allowCloudRewrite,
+            aiModel,
+            aiInstructions,
+            allowCloudRewrite,
+            aiPreset,
+            editorContext,
+            localBeforeCursor,
+            aiShareEditorContext,
+            cloudBefore,
+            fieldMeta.first,
+            fieldMeta.second,
+        )
+    }
 }

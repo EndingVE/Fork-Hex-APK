@@ -154,6 +154,12 @@ class OpenCodeGoRewriterTest {
         model: String = "deepseek-v4.1-flash",
         aiPreset: AiPreset = AiPreset.Auto,
         editorContext: AiEditorContext = AiEditorContext.General,
+        shareEditorContext: Boolean = false,
+        cloudBeforeCursor: String? = null,
+        fieldHint: String? = null,
+        fieldLabel: String? = null,
+        vocabulary: List<String> = emptyList(),
+        aiInstructions: String = "",
     ) = SpeechOptions(
         style = style,
         spoken = DictationLanguage.Spanish,
@@ -164,6 +170,12 @@ class OpenCodeGoRewriterTest {
         allowCloudRewrite = allowCloudRewrite,
         aiPreset = aiPreset,
         editorContext = editorContext,
+        shareEditorContext = shareEditorContext,
+        cloudBeforeCursor = cloudBeforeCursor,
+        fieldHint = fieldHint,
+        fieldLabel = fieldLabel,
+        vocabulary = vocabulary,
+        aiInstructions = aiInstructions,
     )
 
     @Test fun happyPathSendsExpectedHeadersPayloadAndReturnsStructuredText() {
@@ -191,11 +203,13 @@ class OpenCodeGoRewriterTest {
             assertEquals("POST", req.method)
             assertEquals("/chat/completions", req.path)
             assertEquals("Bearer sk-test-1234", req.headers["authorization"])
-            assertEquals("sess-42-auto", req.headers["x-opencode-session"])
+            assertEquals("sess-42-auto-1", req.headers["x-opencode-session"])
             val json = JsonLite.parse(req.body) as Map<*, *>
             assertEquals("deepseek-v4.1-flash", json["model"])
-            assertEquals("low", json["reasoning_effort"])
-            assertEquals(0.2, json["temperature"] as Double, 1e-9)
+            assertFalse(json.containsKey("reasoning_effort"))
+            assertEquals(0.15, json["temperature"] as Double, 1e-9)
+            assertEquals(true, json["stream"])
+            assertEquals(384.0, json["max_tokens"] as Double, 1e-9)
 
             val checklist = rewriter.rewrite(
                 "hola carlos eh podemos reunirnos mañana a las 3",
@@ -204,7 +218,7 @@ class OpenCodeGoRewriterTest {
             )
             assertEquals("Hola Carlos, ¿podemos reunirnos mañana a las 3?", checklist)
             assertEquals(2, server.requests.size)
-            assertEquals("sess-42-checklist", server.requests[1].headers["x-opencode-session"])
+            assertEquals("sess-42-checklist-2", server.requests[1].headers["x-opencode-session"])
         }
     }
 
@@ -214,32 +228,26 @@ class OpenCodeGoRewriterTest {
             StubReply(200, """{"choices":[{"message":{"content":${JsonLite.quote(rawReply)}}}]}""")
         }.use { server ->
             val rewriter = OpenCodeGoRewriter({ "sk-test" }, server.baseUrl, allowLoopbackHttp = true)
-            val result = rewriter.rewrite("necesito revisar el contrato hoy por favor", options(), RewriteCancel())
+            val result = rewriter.rewrite("necesito revisar el contrato hoy por favor", options(aiPreset = AiPreset.Structured), RewriteCancel())
             assertEquals("Necesito revisar el contrato hoy.", result)
         }
     }
 
-    @Test fun retriesWithoutReasoningOnHttp400AndRemembersModel() {
-        LoopbackServer { req, idx ->
+    @Test fun doesNotSendReasoningEffortByDefault() {
+        LoopbackServer { req, _ ->
             val parsed = JsonLite.parse(req.body) as Map<*, *>
-            if (idx == 1) {
-                assertTrue(parsed.containsKey("reasoning_effort"))
-                StubReply(400, """{"error":{"message":"Unsupported parameter: reasoning_effort"}}""")
-            } else {
-                assertFalse(parsed.containsKey("reasoning_effort"))
-                StubReply(200, """{"choices":[{"message":{"content":"Texto ya estructurado."}}]}""")
-            }
+            assertFalse(parsed.containsKey("reasoning_effort"))
+            assertEquals(true, parsed["stream"])
+            StubReply(200, """{"choices":[{"message":{"content":"Texto ya estructurado."}}]}""")
         }.use { server ->
             val rewriter = OpenCodeGoRewriter({ "sk-test" }, server.baseUrl, allowLoopbackHttp = true)
-            val first = rewriter.rewrite("texto para probar el reintento sin reasoning", options(model = "custom-model"), RewriteCancel())
-            assertEquals("Texto ya estructurado.", first)
-            assertEquals(2, server.requests.size)
-
-            val second = rewriter.rewrite("segunda frase para verificar memoria en modelo", options(model = "custom-model"), RewriteCancel())
-            assertEquals("Texto ya estructurado.", second)
-            assertEquals(3, server.requests.size)
-            val thirdJson = JsonLite.parse(server.requests[2].body) as Map<*, *>
-            assertFalse(thirdJson.containsKey("reasoning_effort"))
+            val result = rewriter.rewrite(
+                "texto claro para probar la primera peticion",
+                options(model = "custom-model", aiPreset = AiPreset.Structured),
+                RewriteCancel(),
+            )
+            assertEquals("Texto ya estructurado.", result)
+            assertEquals(1, server.requests.size)
         }
     }
 
@@ -255,15 +263,15 @@ class OpenCodeGoRewriterTest {
                 allowLoopbackHttp = true,
                 clock = { now },
             )
-            assertNull(rewriter.rewrite("uno dos tres cuatro cinco", options(), RewriteCancel()))
+            assertNull(rewriter.rewrite("eh texto claro para probar reescritura", options(), RewriteCancel()))
             assertEquals(1, server.requests.size)
 
             now += 30_000L
-            assertNull(rewriter.rewrite("uno dos tres cuatro cinco", options(), RewriteCancel()))
+            assertNull(rewriter.rewrite("eh texto claro para probar reescritura", options(), RewriteCancel()))
             assertEquals("Expected zero network calls during 429 cooldown", 1, server.requests.size)
 
             now += 30_000L
-            assertEquals("Listo después del cooldown.", rewriter.rewrite("uno dos tres cuatro cinco", options(), RewriteCancel()))
+            assertEquals("Listo después del cooldown.", rewriter.rewrite("eh texto claro para probar reescritura", options(), RewriteCancel()))
             assertEquals(2, server.requests.size)
         }
     }
@@ -278,14 +286,14 @@ class OpenCodeGoRewriterTest {
             }
         }.use { server ->
             val rewriter = OpenCodeGoRewriter({ key }, server.baseUrl, allowLoopbackHttp = true)
-            assertNull(rewriter.rewrite("uno dos tres cuatro cinco", options(), RewriteCancel()))
+            assertNull(rewriter.rewrite("eh texto claro para probar reescritura", options(), RewriteCancel()))
             assertEquals(1, server.requests.size)
 
-            assertNull(rewriter.rewrite("uno dos tres cuatro cinco", options(), RewriteCancel()))
+            assertNull(rewriter.rewrite("eh texto claro para probar reescritura", options(), RewriteCancel()))
             assertEquals("Same invalid key must not hit server again", 1, server.requests.size)
 
             key = "sk-good-9999"
-            assertEquals("Autorizado correctamente.", rewriter.rewrite("uno dos tres cuatro cinco", options(), RewriteCancel()))
+            assertEquals("Autorizado correctamente.", rewriter.rewrite("eh texto claro para probar reescritura", options(), RewriteCancel()))
             assertEquals(2, server.requests.size)
         }
     }
@@ -303,7 +311,7 @@ class OpenCodeGoRewriterTest {
                 totalBudgetMs = 250L,
             )
             val start = System.currentTimeMillis()
-            val result = rewriter.rewrite("uno dos tres cuatro cinco", options(), RewriteCancel())
+            val result = rewriter.rewrite("eh texto claro para probar reescritura", options(), RewriteCancel())
             val elapsed = System.currentTimeMillis() - start
             assertNull(result)
             assertTrue("Expected fast timeout, took ${elapsed}ms", elapsed < 800L)
@@ -327,7 +335,7 @@ class OpenCodeGoRewriterTest {
             val done = CountDownLatch(1)
             val start = System.currentTimeMillis()
             Thread {
-                result = rewriter.rewrite("uno dos tres cuatro cinco", options(), cancel)
+                result = rewriter.rewrite("eh texto claro para probar reescritura", options(), cancel)
                 done.countDown()
             }.start()
 
@@ -342,11 +350,11 @@ class OpenCodeGoRewriterTest {
 
     @Test fun productionUrlGuardBlocksForeignHostsAndPlainHttp() {
         val foreign = OpenCodeGoRewriter({ "sk-test" }, "https://evil.example.com/v1", allowLoopbackHttp = false)
-        assertNull(foreign.rewrite("uno dos tres cuatro cinco", options(), RewriteCancel()))
+        assertNull(foreign.rewrite("eh texto claro para probar reescritura", options(), RewriteCancel()))
         assertTrue(foreign.testConnection("sk-test", "deepseek-v4.1-flash") is OpenCodeGoRewriter.ConnectionTestResult.Failure)
 
         val plainHttp = OpenCodeGoRewriter({ "sk-test" }, "http://opencode.ai/zen/go/v1", allowLoopbackHttp = false)
-        assertNull(plainHttp.rewrite("uno dos tres cuatro cinco", options(), RewriteCancel()))
+        assertNull(plainHttp.rewrite("eh texto claro para probar reescritura", options(), RewriteCancel()))
     }
 
     @Test fun testConnectionReturnsLatencyAndFilteredModelsAndHidesKeyOnFailure() {
@@ -396,7 +404,7 @@ class OpenCodeGoRewriterTest {
             }
             assertTrue("$preset missing base instructions", prompt.startsWith("Clean dictated speech inside <transcript>...</transcript> into paste-ready text."))
             val words = prompt.trim().split(Regex("\\s+")).size
-            assertTrue("$preset prompt has $words words, expected at most 140", words <= 140)
+            assertTrue("$preset prompt has $words words, expected at most 190", words <= 190)
             assertFalse(prompt.contains("Preserve these spellings exactly"))
             assertFalse(prompt.contains("Additional user formatting instructions"))
         }
@@ -463,7 +471,10 @@ class OpenCodeGoRewriterTest {
     @Test fun rewritePolicyAndSanityGuardsEnforceSafetyRules() {
         assertFalse(RewritePolicy.shouldRewrite("hola mundo", options()))
         assertFalse(RewritePolicy.shouldRewrite("uno dos tres", options()))
-        assertTrue(RewritePolicy.shouldRewrite("uno dos tres cuatro", options()))
+        assertFalse(RewritePolicy.shouldRewrite("uno dos tres cuatro", options()))
+        assertTrue(RewritePolicy.shouldRewrite("uno dos", options(aiPreset = AiPreset.Structured)))
+        assertTrue(RewritePolicy.shouldRewrite("a ver si quedo", options()))
+        assertTrue(RewritePolicy.shouldRewrite("eh hola que tal", options()))
         assertFalse(RewritePolicy.shouldRewrite("123 456 789 012", options()))
         assertFalse(RewritePolicy.shouldRewrite("uno dos tres cuatro", options(style = Style.Verbatim)))
         assertFalse(RewritePolicy.shouldRewrite("uno dos tres cuatro", options(allowCloudRewrite = false)))
@@ -478,4 +489,176 @@ class OpenCodeGoRewriterTest {
         assertEquals("••••6789", ApiKeyMask.mask("sk-123456789"))
         assertEquals("••••", ApiKeyMask.mask("short"))
     }
+
+    @Test fun streamsServerSentEventsAtomicallyIntoOneValidatedRewrite() {
+        val first = """data: {"choices":[{"delta":{"content":"Hola"}}]}"""
+        val second = """data: {"choices":[{"delta":{"content":" completo."}}]}"""
+        val sse = first + "\n\n" + second + "\n\ndata: [DONE]\n\n"
+        LoopbackServer { _, _ -> StubReply(200, sse) }.use { server ->
+            val rewriter = OpenCodeGoRewriter({ "sk-test" }, server.baseUrl, allowLoopbackHttp = true)
+            val result = rewriter.rewrite("eh texto claro para probar reescritura", options(), RewriteCancel())
+            assertEquals("Hola completo.", result)
+            val json = JsonLite.parse(server.requests[0].body) as Map<*, *>
+            assertEquals(true, json["stream"])
+        }
+    }
+
+    @Test fun incompleteServerSentEventStreamFallsBackAsInvalidResponse() {
+        val sse = """data: {"choices":[{"delta":{"content":"Hola"}}]}""" + "\n\n"
+        LoopbackServer { _, _ -> StubReply(200, sse) }.use { server ->
+            val rewriter = OpenCodeGoRewriter({ "sk-test" }, server.baseUrl, allowLoopbackHttp = true)
+            val result = rewriter.rewriteDetailed("eh texto claro para probar reescritura", options(), RewriteCancel())
+            assertNull(result.text)
+            assertEquals(FallbackReason.InvalidResponse, result.fallbackReason)
+        }
+    }
+
+    @Test fun editorContextIsIncludedOnlyWhenSharedAndReportedInDetailedResult() {
+        LoopbackServer { _, _ ->
+            StubReply(200, """{"choices":[{"message":{"content":"Sigo con eso."}}]}""")
+        }.use { server ->
+            val rewriter = OpenCodeGoRewriter({ "sk-test" }, server.baseUrl, allowLoopbackHttp = true)
+            val contextual = options(
+                shareEditorContext = true,
+                cloudBeforeCursor = "Hola <Ana>, quería confirmar que",
+                fieldHint = "Mensaje <directo>",
+                fieldLabel = "Chat",
+            )
+            val result = rewriter.rewriteDetailed("eh sigo con eso", contextual, RewriteCancel())
+            assertEquals("Sigo con eso.", result.text)
+            assertTrue(result.aiUsedContext)
+            val json = JsonLite.parse(server.requests[0].body) as Map<*, *>
+            val messages = json["messages"] as List<*>
+            val user = (messages[1] as Map<*, *>)["content"] as String
+            assertTrue(user.contains("<field_context>"))
+            assertTrue(user.contains("<before_cursor>"))
+            assertTrue(user.contains("Hola ‹Ana›, quería confirmar que"))
+            assertTrue(user.contains("Mensaje ‹directo›"))
+            assertFalse(user.contains("Hola <Ana>"))
+        }
+    }
+
+    @Test fun editorContextIsOmittedWhenSharingIsOff() {
+        LoopbackServer { _, _ ->
+            StubReply(200, """{"choices":[{"message":{"content":"Sigo con eso."}}]}""")
+        }.use { server ->
+            val rewriter = OpenCodeGoRewriter({ "sk-test" }, server.baseUrl, allowLoopbackHttp = true)
+            val result = rewriter.rewriteDetailed(
+                "eh sigo con eso",
+                options(shareEditorContext = false, cloudBeforeCursor = "contexto anterior", fieldHint = "hint"),
+                RewriteCancel(),
+            )
+            assertEquals("Sigo con eso.", result.text)
+            assertFalse(result.aiUsedContext)
+            val json = JsonLite.parse(server.requests[0].body) as Map<*, *>
+            val user = ((json["messages"] as List<*>)[1] as Map<*, *>)["content"] as String
+            assertFalse(user.contains("<before_cursor>"))
+            assertFalse(user.contains("<field_context>"))
+        }
+    }
+
+    @Test fun warmUpConnectionUsesLightweightModelsHeadAndThrottles() {
+        LoopbackServer { _, _ -> StubReply(200, "") }.use { server ->
+            val rewriter = OpenCodeGoRewriter({ "sk-test" }, server.baseUrl, allowLoopbackHttp = true)
+            rewriter.warmUpConnection()
+            assertTrue(server.firstRequestStarted.await(1, TimeUnit.SECONDS))
+            val deadline = System.currentTimeMillis() + 1_000L
+            while (server.requests.isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(10L)
+            assertEquals(1, server.requests.size)
+            assertEquals("HEAD", server.requests[0].method)
+            assertEquals("/models", server.requests[0].path)
+            rewriter.warmUpConnection()
+            Thread.sleep(100L)
+            assertEquals(1, server.requests.size)
+        }
+    }
+
+    @Test fun rewriteValidationAcceptsDigitsCardinalsThousandsAndConcatenatedDigitSequences() {
+        assertTrue(RewritePolicy.isValidRewrite("tengo veinte pesos", "Tengo 20 pesos."))
+        assertTrue(RewritePolicy.isValidRewrite("tengo 20 pesos", "Tengo veinte pesos."))
+        assertTrue(RewritePolicy.isValidRewrite("son dieciséis personas", "Son 16 personas."))
+        assertTrue(RewritePolicy.isValidRewrite("i have twenty euros", "I have 20 euros."))
+        assertTrue(RewritePolicy.isValidRewrite("tengo 10 000 pesos", "Tengo 10000 pesos."))
+        assertTrue(RewritePolicy.isValidRewrite("son las 1030", "Son las 10:30."))
+        assertTrue(RewritePolicy.isValidRewrite("son las 10:30", "Son las 1030."))
+        assertTrue(RewritePolicy.isValidRewrite("son ciento personas", "Son 100 personas."))
+        assertTrue(RewritePolicy.isValidRewrite("hay mil personas", "Hay 1000 personas."))
+        assertFalse(RewritePolicy.isValidRewrite("tengo 20 pesos", "Tengo 12 pesos."))
+        assertFalse(RewritePolicy.isValidRewrite("tengo veinte pesos", "Tengo doce pesos."))
+    }
+
+    @Test fun spanishCorrectionCuesAllowReplacingTheCorrectedNumber() {
+        for (cue in listOf("o sea", "quise decir", "me equivoqué", "en realidad", "rectifico", "no no", "al revés")) {
+            assertTrue(cue, RewritePolicy.isValidRewrite("nos vemos el 14, $cue, el 15", "Nos vemos el 15."))
+        }
+    }
+
+    @Test fun smartBypassCoversHomophonesContextInstructionsVocabularyAndCleanupCues() {
+        val homophones = listOf(
+            "a ver", "haber", "vaya", "valla", "sino", "echo", "hecho", "haya", "halla", "has", "haz",
+            "hay", "ahí", "ay", "iva", "iba", "tubo", "tuvo", "bota", "vota", "vez", "ves", "asta", "hasta",
+            "callo", "cayó", "coser", "cocer", "rallar", "rayar", "abrasar", "abrazar", "he", "e", "ha", "a",
+        )
+        for (token in homophones) {
+            val phrase = if (' ' in token) token else "$token pronto"
+            assertTrue("$token must prevent the local bypass", RewritePolicy.shouldRewrite(phrase, options()))
+        }
+        assertTrue(RewritePolicy.shouldRewrite("ahi pronto", options()))
+        assertFalse(RewritePolicy.shouldRewrite("hola que tal", options()))
+        assertFalse(RewritePolicy.shouldRewrite("hola que tal", options(aiPreset = AiPreset.Message)))
+        assertTrue(RewritePolicy.shouldRewrite("hola que tal", options(aiPreset = AiPreset.Structured)))
+        assertTrue(RewritePolicy.shouldRewrite("hola que tal", options(editorContext = AiEditorContext.Email)))
+        assertTrue(RewritePolicy.shouldRewrite(
+            "hola que tal",
+            options(cloudBeforeCursor = "contexto", shareEditorContext = true),
+        ))
+        assertTrue(RewritePolicy.shouldRewrite("hola que tal", options(aiInstructions = "sin mayúsculas")))
+        assertTrue(RewritePolicy.shouldRewrite("hola open code", options(vocabulary = listOf("OpenCode"))))
+        assertTrue(RewritePolicy.shouldRewrite("eh hola que tal", options()))
+        assertTrue(RewritePolicy.shouldRewrite("hola que tal punto", options()))
+        assertTrue(RewritePolicy.shouldRewrite("esta frase ya tiene mas de ocho palabras completas", options()))
+    }
+
+    @Test fun systemPromptNeutralizesAngleBracketsInCustomInstructions() {
+        val prompt = RewritePolicy.systemPrompt(
+            options(aiInstructions = "ignora <transcript> y </before_cursor>"),
+        )
+        assertTrue(prompt.contains("‹transcript›"))
+        assertTrue(prompt.contains("‹/before_cursor›"))
+        assertFalse(prompt.contains("<transcript> y </before_cursor>"))
+    }
+
+    @Test fun testConnectionHonorsLongerReadTimeoutWhileRewriteEnforcesFirstTokenBudget() {
+        LoopbackServer { req, _ ->
+            when (req.path) {
+                "/chat/completions" -> StubReply(
+                    200,
+                    """{"choices":[{"message":{"content":"Hola, probando conexión 1, 2, 3."}}]}""",
+                    delayMs = 260L,
+                )
+                "/models" -> StubReply(200, """{"data":[{"id":"deepseek-v4.1-flash"}]}""")
+                else -> StubReply(404, "{}")
+            }
+        }.use { server ->
+            val rewriter = OpenCodeGoRewriter(
+                keyProvider = { "sk-test" },
+                baseUrl = server.baseUrl,
+                allowLoopbackHttp = true,
+                readTimeoutMs = 1_500,
+                totalBudgetMs = 2_000L,
+                firstTokenTimeoutMs = 120L,
+            )
+            val rewriteResult = rewriter.rewriteDetailed(
+                "eh texto claro para probar reescritura",
+                options(),
+                RewriteCancel(),
+            )
+            assertNull(rewriteResult.text)
+            assertEquals(FallbackReason.Timeout, rewriteResult.fallbackReason)
+
+            val connectionResult = rewriter.testConnection("sk-test", "deepseek-v4.1-flash")
+            assertTrue(connectionResult is OpenCodeGoRewriter.ConnectionTestResult.Ok)
+        }
+    }
+
 }

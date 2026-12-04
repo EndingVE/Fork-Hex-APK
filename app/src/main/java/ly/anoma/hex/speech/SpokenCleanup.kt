@@ -23,7 +23,7 @@ internal object SpokenCleanup {
                 "today tomorrow yesterday tonight", "black white red yellow green blue purple orange gray grey brown",
                 "first second third fourth fifth sixth seventh eighth ninth tenth"),
             "a an the to of for with at in on from by about into onto my your his her our their its i we you he she they can could would will should shall may might must do does did is are was were be been am have has had and or but if that because than just gonna wanna want need think thinking guess get got let's i'm we're you're they're it's there's i'll we'll you'll i'd we'd i've we've really very so like isn't don't can't won't didn't this these those some any every what where when how which who also go going then s"),
-        "es" to Rules("este|o sea", "digo|perdón|perdon|no|no espera|no mejor|mejor dicho", "mejor dicho|no mejor",
+        "es" to Rules("este|o sea|pues|digamos|bueno", "digo|perdón|perdon|no|no espera|no mejor|mejor dicho", "mejor dicho|no mejor",
             listOf("dos tres cuatro cinco seis siete ocho nueve diez once doce", "lunes martes miércoles jueves viernes sábado domingo",
                 "enero febrero marzo abril mayo junio julio agosto septiembre setiembre octubre noviembre diciembre", "hoy mañana ayer anoche"),
             "y o pero que a de en con para por el la los las un una mi tu su porque si"),
