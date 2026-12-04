@@ -68,6 +68,26 @@
     <string name="keyboard_menu_chosen" translatable="false">✓</string>
     <string name="keyboard_menu_arrow" translatable="false">›</string>
     <string name="keyboard_menu_more_value">"%1$s  ›"</string>
+    <string name="keyboard_menu_section_dictation">Dictation</string>
+    <string name="keyboard_menu_section_keyboard">Keyboard</string>
+    <string name="keyboard_ai_key_rejected">AI key rejected · local</string>
+    <string name="keyboard_ai_rate_limited">AI rate limited · local</string>
+    <string name="keyboard_ai_timed_out">AI timed out · local</string>
+    <string name="keyboard_ai_unavailable">AI unavailable · local</string>
+    <!-- Media panel (Emojis & GIFs). -->
+    <string name="media_tab_emojis">Emojis</string>
+    <string name="media_tab_gifs">GIFs</string>
+    <string name="media_search">Search</string>
+    <string name="media_search_emojis_hint">Search emojis</string>
+    <string name="media_search_gifs_hint">Search GIFs</string>
+    <string name="media_clear_search">Clear search</string>
+    <string name="media_gif_link_copied">GIF link copied</string>
+    <string name="media_gif_private">GIFs are disabled in private or sensitive fields</string>
+    <string name="media_gif_no_key">Add a KLIPY or GIPHY API key in Hex Settings</string>
+    <string name="media_gif_unavailable">Could not load GIFs</string>
+    <string name="media_gif_empty">No GIFs found</string>
+    <string name="media_emoji_empty">No emojis found</string>
+    <string name="media_gif_loading">Loading GIFs…</string>
     <!-- Hex's settings › Keyboard. -->
     <string name="settings_auto_capitalisation">Auto-capitalisation</string>
     <string name="settings_auto_capitalisation_detail">Capitalise the start of sentences</string>

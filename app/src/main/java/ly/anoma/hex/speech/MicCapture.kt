@@ -22,10 +22,14 @@ internal class MicCapture(
     private val meter: (Float) -> Unit,
     private val insert: (String) -> Unit,
     private val rewriter: TranscriptRewriter? = null,
+    private val onResult: (RewriteResult) -> Unit = { result -> result.text?.let(insert) },
+    private val isCommonWord: (String?, String) -> Boolean = { _, _ -> false },
+    private val onWarmupCloud: (() -> Unit)? = null,
 ) {
     private class Ticket(val options: SpeechOptions, val generation: Long) {
         @Volatile var finish = false
         @Volatile var cancelled = false
+        @Volatile var cloudWarmed = false
         val rewriteCancel = RewriteCancel()
     }
     private val main = Handler(Looper.getMainLooper())
@@ -67,7 +71,14 @@ internal class MicCapture(
     fun finish() {
         val ticket = active ?: return
         ticket.finish = true
-        publish(SpeechPhase.Transcribing)
+        enterTranscribing(ticket)
+    }
+
+    fun prewarm() {
+        if (closed || active != null) return
+        cancelIdleUnload()
+        modelLifecycle.start()
+        scheduleIdleUnload()
     }
 
     fun cancel() {
@@ -118,11 +129,20 @@ internal class MicCapture(
         update(value, note)
     }
 
-    private fun complete(ticket: Ticket, note: String? = null, text: String? = null) = main.post {
+    private fun enterTranscribing(ticket: Ticket) {
+        if (active !== ticket || ticket.cancelled) return
+        if (phase != SpeechPhase.Transcribing) publish(SpeechPhase.Transcribing)
+        if (!ticket.cloudWarmed && ticket.options.aiRewrite && ticket.options.allowCloudRewrite) {
+            ticket.cloudWarmed = true
+            onWarmupCloud?.invoke()
+        }
+    }
+
+    private fun complete(ticket: Ticket, note: String? = null, result: RewriteResult? = null) = main.post {
         if (active === ticket) {
             active = null
             publish(SpeechPhase.Idle, note)
-            if (text != null) insert(text)
+            if (result != null && !result.text.isNullOrEmpty()) onResult(result)
             if (!closed) scheduleIdleUnload()
         }
     }
@@ -192,22 +212,29 @@ internal class MicCapture(
                 complete(ticket, "No speech heard")
                 return
             }
-            main.post { if (active === ticket && phase != SpeechPhase.Transcribing) publish(SpeechPhase.Transcribing) }
+            main.post { enterTranscribing(ticket) }
             val rawCount = trimmed.last - trimmed.first + 1
             val pcm = capturePcm ?: return
             val options = ticket.options
+            val prompt = WhisperPromptBuilder.build(options)
             val raw = recognizer.decode(pcm, trimmed.first, rawCount, rate, options.spoken.code, options.translate,
-                options.vocabulary.takeIf { it.isNotEmpty() }?.joinToString(", "), ticket.generation)
+                prompt, ticket.generation)
             if (ticket.cancelled) return
             if (raw == null) {
                 complete(ticket, "Couldn’t transcribe. Try again.")
                 return
             }
-            val text = DictationPostProcessor.process(raw, options, rewriter, ticket.rewriteCancel) {
-                main.post { if (active === ticket && !ticket.cancelled) publish(SpeechPhase.Structuring) }
-            }
+            val language = if (options.translate) "en" else options.spoken.code
+            val result = DictationPostProcessor.processDetailed(
+                raw = raw,
+                options = options,
+                rewriter = rewriter,
+                cancel = ticket.rewriteCancel,
+                onStructuring = { main.post { if (active === ticket && !ticket.cancelled) publish(SpeechPhase.Structuring) } },
+                isCommonWord = { word -> isCommonWord(language, word) },
+            )
             if (ticket.cancelled) return
-            if (text.isEmpty()) complete(ticket, "No speech heard") else complete(ticket, text = text)
+            if (result.text.isNullOrEmpty()) complete(ticket, "No speech heard") else complete(ticket, result = result)
         } finally {
             clearCaptureBuffer(count)
         }

@@ -1,27 +1,36 @@
 package ly.anoma.hex.keyboard
 
 import android.Manifest
+import android.app.ActivityManager
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.database.ContentObserver
+import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
+import android.os.MessageQueue
 import android.provider.UserDictionary
-import java.util.concurrent.Executors
-import android.inputmethodservice.InputMethodService
 import android.view.View
 import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import java.io.File
+import java.util.concurrent.Executors
 import ly.anoma.hex.R
+import ly.anoma.hex.media.GifCache
+import ly.anoma.hex.speech.FallbackReason
 import ly.anoma.hex.speech.LocalSpeech
 import ly.anoma.hex.speech.MicCapture
 import ly.anoma.hex.speech.OpenCodeGoRewriter
+import ly.anoma.hex.speech.RewriteResult
 import ly.anoma.hex.speech.SpeechModel
-import ly.anoma.hex.speech.SpeechPhase
 import ly.anoma.hex.speech.SpeechOptions
+import ly.anoma.hex.speech.SpeechPhase
 import ly.anoma.hex.speech.SpeechPreferences
 import ly.anoma.hex.speech.Spoken
+import ly.anoma.hex.typing.EmojiFrequencyStore
+import ly.anoma.hex.typing.EmojiLexicon
+import ly.anoma.hex.typing.EmojiPredictor
 import ly.anoma.hex.typing.LearnedModel
 import ly.anoma.hex.typing.PersonalWords
 import ly.anoma.hex.typing.SpatialDecoder
@@ -38,15 +47,34 @@ class HexKeyboard : InputMethodService() {
     private var dictating: SpeechOptions? = null
     internal val feedback by lazy { TypingPreferences(this) }
     internal val layoutLanguage get() = feedback.layout ?: preferences.spoken.layout ?: Spoken.English
-    // Android's personal dictionary is read off the main thread, and again whenever it changes.
+    // Android's personal dictionary and emoji lexicon are read off the main thread.
     private val words = Executors.newSingleThreadExecutor { Thread(it, "Hex personal words") }
     internal val learned by lazy { LearnedModel.shared(this) }
+    internal val gifCache by lazy { GifCache() }
+    @Volatile internal var loadedEmojiLexicon: EmojiLexicon? = null
+        private set
+    @Volatile private var emojiPredictor: EmojiPredictor? = null
+    private var prewarmScheduled = false
+    private val prewarmIdleHandler = MessageQueue.IdleHandler {
+        prewarmScheduled = false
+        if (isInputViewShown) prewarmSpeech()
+        false
+    }
     private val dictionaryChanged = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) = engine.personalWordsChanged()
     }
     internal val engine by lazy {
-        KeyboardEngine(InputConnectionTarget(this), feedback, { layoutLanguage }, { SpatialDecoder(TypingModel.asset(assets, it)) },
-            readPersonal = { PersonalWords.read(contentResolver, it) }, background = words, main = Handler(Looper.getMainLooper()), learned = learned)
+        KeyboardEngine(
+            target = InputConnectionTarget(this),
+            feedback = feedback,
+            layoutLanguage = { layoutLanguage },
+            loadDecoder = { SpatialDecoder(TypingModel.asset(assets, it)) },
+            readPersonal = { PersonalWords.read(contentResolver, it) },
+            background = words,
+            main = Handler(Looper.getMainLooper()),
+            learned = learned,
+            emojiPredictor = { emojiPredictor },
+        )
     }
     private val typingChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == TypingPreferences.SUGGEST_SWEAR_WORDS) engine.swearWordsChanged()
@@ -58,27 +86,66 @@ class HexKeyboard : InputMethodService() {
     override fun onCreate() {
         setTheme(R.style.HexIme)
         super.onCreate()
+        GifCache.purgeShareFiles(cacheDir)
         getSharedPreferences("typing", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(typingChanged)
         contentResolver.registerContentObserver(UserDictionary.Words.CONTENT_URI, true, dictionaryChanged)
-        capture = MicCapture(LocalSpeech(applicationContext),
+        capture = MicCapture(
+            recognizer = LocalSpeech(applicationContext),
             update = { phase, note -> view?.status(phase, note ?: idleHint()) },
-            meter = { view?.setLevel(it) }, insert = ::commitSpeech,
-            rewriter = OpenCodeGoRewriter.shared(applicationContext))
-        words.execute { runCatching { TypingModel.asset(assets, layoutLanguage.layoutCode) } }
+            meter = { view?.setLevel(it) },
+            insert = { text -> commitSpeech(RewriteResult(text)) },
+            rewriter = OpenCodeGoRewriter.shared(applicationContext),
+            onResult = ::commitSpeech,
+            isCommonWord = engine::isCommonWord,
+            onWarmupCloud = {
+                if (preferences.aiRewrite && preferences.hasApiKey()) {
+                    OpenCodeGoRewriter.shared(applicationContext).warmUpConnection()
+                }
+            },
+        )
+        words.execute {
+            runCatching { TypingModel.asset(assets, layoutLanguage.layoutCode) }
+            runCatching {
+                val lexicon = assets.open("emoji/emoji_kw.tsv").use(EmojiLexicon::load)
+                loadedEmojiLexicon = lexicon
+                val store = EmojiFrequencyStore(File(noBackupFilesDir, "emoji_freq.tsv"))
+                emojiPredictor = EmojiPredictor(lexicon, store)
+            }
+        }
     }
+
     override fun onEvaluateFullscreenMode() = false
-    override fun onCreateInputView(): View = KeyboardView(this, this).also { view = it; engine.surface = it; chrome(it.look) }
+
+    override fun onCreateInputView(): View = KeyboardView(this, this).also {
+        view = it
+        engine.surface = it
+        chrome(it.look)
+    }
+
+    internal fun updateChrome(look: KeyboardLook) = chrome(look)
+
     /** The navigation bar under the keys follows the theme, so a picture or a flat colour runs to the screen's edge. */
     private fun chrome(look: KeyboardLook) {
         val w = window?.window ?: return
         w.navigationBarColor = look.navigationBar
-        w.insetsController?.setSystemBarsAppearance(if (look.lightGlyphs) 0 else WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-            WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
+        w.insetsController?.setSystemBarsAppearance(
+            if (look.lightGlyphs) 0 else WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+            WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+        )
     }
-    /** Settings changed the theme: a new view takes the place of the old one, the word being typed kept. */
+
+    /** Settings changed the theme: update colours/blur in place when geometry stays the same. */
     private fun refreshTheme() {
         val shown = view ?: return
-        if (shown.themeSignature == feedback.theme.signature) return
+        val nextSignature = feedback.theme.signature
+        if (shown.themeSignature == nextSignature) return
+        val nextLook = KeyboardLook.load(this, feedback.theme)
+        if (shown.canApplyInPlace(nextLook)) {
+            shown.applyLookInPlace(nextLook, nextSignature)
+            chrome(shown.look)
+            return
+        }
+        shown.destroy()
         setInputView(onCreateInputView())
         engine.configureTyping(keepWord = true)
         view?.status(capture.phase, idleHint())
@@ -90,6 +157,7 @@ class HexKeyboard : InputMethodService() {
         capture.cancel() // Even a different field in the same app must not receive an old result.
         engine.startInput(attribute)
     }
+
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         refreshTheme()
@@ -97,65 +165,168 @@ class HexKeyboard : InputMethodService() {
         engine.configureTyping()
         view?.status(capture.phase, idleHint())
         view?.flashSpaceLanguage()
+        schedulePrewarmIdle()
     }
-    override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int,
-                                   candidatesStart: Int, candidatesEnd: Int) {
+
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int,
+    ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         engine.updateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd)
+    }
+
+    internal fun prewarmSpeech() {
+        if (!shouldPrewarmSpeech()) return
+        capture.prewarm()
+    }
+
+    private fun schedulePrewarmIdle() {
+        if (prewarmScheduled) return
+        prewarmScheduled = true
+        Looper.myQueue().addIdleHandler(prewarmIdleHandler)
+    }
+
+    private fun cancelPrewarmIdle() {
+        if (!prewarmScheduled) return
+        prewarmScheduled = false
+        Looper.myQueue().removeIdleHandler(prewarmIdleHandler)
+    }
+
+    private fun shouldPrewarmSpeech(): Boolean {
+        val model = preferences.effectiveSpeechModel(applicationContext)
+        if (model != SpeechModel.Orukeet) return true
+        val am = getSystemService(ActivityManager::class.java) ?: return false
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        return !info.lowMemory && info.availMem >= ORUKEET_PREWARM_MIN_AVAIL_BYTES
     }
 
     internal fun nextIme() {
         capture.cancel()
         if (!switchToNextInputMethod(false)) getSystemService(InputMethodManager::class.java).showInputMethodPicker()
     }
-    private fun idleHint() = getString(when {
-        engine.secure -> R.string.keyboard_hint_password
-        checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED -> R.string.keyboard_hint_microphone
-        else -> R.string.keyboard_hint_hold
-    })
+
+    private fun idleHint() = getString(
+        when {
+            engine.secure -> R.string.keyboard_hint_password
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
+                R.string.keyboard_hint_microphone
+            else -> R.string.keyboard_hint_hold
+        },
+    )
+
     internal fun beginSpeech(): Boolean {
         if (engine.secure || currentInputConnection == null || capture.phase != SpeechPhase.Idle ||
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
             view?.status(capture.phase, idleHint())
             return false
         }
         engine.clearForDictation()
-        dictating = preferences.options(nextEnglish, allowCloudRewrite = engine.allowCloudRewrite, editorContext = engine.editorContext).also(capture::start)
+        val ctx = engine.dictationContext()
+        dictating = preferences.options(
+            nextEnglish = nextEnglish,
+            allowCloudRewrite = ctx.allowCloudRewrite,
+            editorContext = ctx.editorContext,
+            localBeforeCursor = ctx.localBeforeCursor,
+            fieldHint = ctx.fieldHint,
+            fieldLabel = ctx.fieldLabel,
+        ).also(capture::start)
         nextEnglish = null
         return true
     }
+
     internal fun toggleSpeech() = when (capture.phase) {
         SpeechPhase.Idle -> { beginSpeech(); Unit }
         SpeechPhase.Opening, SpeechPhase.Listening -> finishSpeech()
         SpeechPhase.Transcribing, SpeechPhase.Structuring -> Unit
     }
+
     internal fun finishSpeech() {
         if (capture.phase == SpeechPhase.Listening || capture.phase == SpeechPhase.Opening) capture.finish()
     }
+
     internal fun cancelSpeech() = capture.cancel()
-    private fun commitSpeech(text: String) {
+
+    private fun commitSpeech(result: RewriteResult) {
         if (currentInputConnection == null || engine.secure || !isInputViewShown) return
+        val text = result.text ?: return
         val options = dictating
-        engine.insertDictation(text, if (options?.translate == true) "en" else options?.spoken?.code)
+        engine.insertDictation(
+            text = text,
+            language = if (options?.translate == true) "en" else options?.spoken?.code,
+            aiUsedContext = result.aiUsedContext,
+        )
         view?.dictationDone()
+        fallbackNotice(result.fallbackReason)?.let { view?.showNotice(it) }
     }
-    private fun leaveEditor() { view?.reset(); view?.cancelGestures(); engine.leave(); learned.scheduleFlush(); nextEnglish = null; capture.cancel() }
-    override fun onFinishInputView(finishingInput: Boolean) { leaveEditor(); super.onFinishInputView(finishingInput) }
-    override fun onFinishInput() { leaveEditor(); super.onFinishInput() }
-    override fun onWindowHidden() { leaveEditor(); super.onWindowHidden() }
+
+    private fun fallbackNotice(reason: FallbackReason?): String? = when (reason) {
+        FallbackReason.AuthRejected -> getString(R.string.keyboard_ai_key_rejected)
+        FallbackReason.RateLimited -> getString(R.string.keyboard_ai_rate_limited)
+        FallbackReason.Timeout -> getString(R.string.keyboard_ai_timed_out)
+        FallbackReason.NetworkError, FallbackReason.InvalidResponse -> getString(R.string.keyboard_ai_unavailable)
+        FallbackReason.MissingKey, FallbackReason.Cancelled, null -> null
+    }
+
+    private fun leaveEditor() {
+        cancelPrewarmIdle()
+        view?.reset()
+        view?.cancelGestures()
+        engine.leave()
+        learned.scheduleFlush()
+        nextEnglish = null
+        capture.cancel()
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        leaveEditor()
+        super.onFinishInputView(finishingInput)
+    }
+
+    override fun onFinishInput() {
+        leaveEditor()
+        super.onFinishInput()
+    }
+
+    override fun onWindowHidden() {
+        leaveEditor()
+        gifCache.clearMemory()
+        GifCache.purgeShareFiles(cacheDir)
+        super.onWindowHidden()
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        val threshold = if (preferences.effectiveSpeechModel(applicationContext) == SpeechModel.Orukeet) {
-            TRIM_MEMORY_RUNNING_MODERATE
-        } else {
-            TRIM_MEMORY_RUNNING_LOW
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            capture.trimMemory()
+            gifCache.clearMemory()
+            KeyboardLook.clearBitmapCache()
         }
-        if (level >= threshold) capture.trimMemory()
     }
+
     override fun onDestroy() {
+        cancelPrewarmIdle()
         learned.flushAsync()
         getSharedPreferences("typing", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(typingChanged)
-        contentResolver.unregisterContentObserver(dictionaryChanged); words.shutdownNow()
-        view?.cancelGestures(); view = null; engine.surface = null; capture.close(); super.onDestroy()
+        contentResolver.unregisterContentObserver(dictionaryChanged)
+        words.shutdownNow()
+        view?.cancelGestures()
+        view?.destroy()
+        view = null
+        engine.surface = null
+        capture.close()
+        gifCache.clearMemory()
+        GifCache.purgeShareFiles(cacheDir)
+        super.onDestroy()
+    }
+
+    private companion object {
+        const val ORUKEET_PREWARM_MIN_AVAIL_BYTES = 1_536L * 1024 * 1024
     }
 }
