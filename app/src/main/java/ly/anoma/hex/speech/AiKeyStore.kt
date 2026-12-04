@@ -32,6 +32,7 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
     @Synchronized
     override fun read(): String? {
         val encoded = prefs.getString(PREF_ENC, null) ?: return null
+        cachedPlaintext(encoded)?.let { return it }
         return try {
             val payload = Base64.decode(encoded, Base64.NO_WRAP)
             if (payload.size <= GCM_IV_LEN) return null
@@ -41,6 +42,7 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
             val ciphertext = payload.copyOfRange(GCM_IV_LEN, payload.size)
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
             cipher.doFinal(ciphertext).toString(Charsets.UTF_8).trim().takeIf { it.isNotEmpty() }
+                ?.also { cachePlaintext(encoded, it) }
         } catch (_: Exception) {
             null
         }
@@ -48,6 +50,7 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
 
     @Synchronized
     override fun write(key: String?) {
+        invalidateCachedPlaintext()
         val trimmed = key?.trim().orEmpty()
         if (trimmed.isEmpty()) {
             prefs.edit().remove(PREF_ENC).remove(PREF_MASK).apply()
@@ -85,6 +88,7 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
             .putString(PREF_ENC, encoded)
             .putString(PREF_MASK, preview)
             .apply()
+        cachePlaintext(encoded, plain.toString(Charsets.UTF_8))
     }
 
     private fun loadOrCreateKey(): SecretKey? {
@@ -112,7 +116,22 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
         }
     }
 
-    private companion object {
+    companion object {
+        private data class CachedKey(val ciphertext: String, val plaintext: String)
+
+        @Volatile private var cachedKey: CachedKey? = null
+
+        internal fun cachedPlaintext(ciphertext: String): String? =
+            cachedKey?.takeIf { it.ciphertext == ciphertext }?.plaintext
+
+        internal fun cachePlaintext(ciphertext: String, plaintext: String) {
+            cachedKey = CachedKey(ciphertext, plaintext)
+        }
+
+        internal fun invalidateCachedPlaintext() {
+            cachedKey = null
+        }
+
         const val KEY_ALIAS = "ly.anoma.hex.opencode_go.api_key"
         const val PREF_ENC = "opencode_go_key_enc"
         const val PREF_MASK = "opencode_go_key_mask"

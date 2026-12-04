@@ -15,6 +15,16 @@ internal enum class SpeechModel(
     }
 }
 
+internal object SpeechMemoryPolicy {
+    const val COMFORTABLE_MEMORY_BYTES = 2_200L * 1024 * 1024
+    const val RETAIN_ORUKEET_MEMORY_BYTES = 2_500L * 1024 * 1024
+
+    fun idleUnloadMs(availMem: Long, lowMemory: Boolean): Long =
+        if (!lowMemory && availMem > COMFORTABLE_MEMORY_BYTES) MicCapture.IDLE_UNLOAD_MS else MicCapture.ORUKEET_IDLE_UNLOAD_MS
+
+    fun retainOrukeetForWhisper(availMem: Long): Boolean = availMem > RETAIN_ORUKEET_MEMORY_BYTES
+}
+
 internal object SpeechModelRouter {
     fun resolveForDecode(
         selected: SpeechModel,

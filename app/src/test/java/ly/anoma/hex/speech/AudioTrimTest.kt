@@ -59,4 +59,26 @@ class AudioTrimTest {
         speak(soft, rate / 2, rate / 2 + rate / 50, 148)
         assertTrue(!AudioTrim.trim(soft, soft.size, rate).isEmpty())
     }
+
+    @Test fun streamingVoiceTrackingMatchesTheBatchTrimAcrossUnevenReads() {
+        val rate = 16_000
+        val pcm = pcm(3)
+        speak(pcm, rate / 2, rate * 2)
+        val tracker = VoiceActivityTracker(rate)
+        var offset = 0
+        while (offset < pcm.size) {
+            val end = minOf(offset + 700, pcm.size)
+            tracker.accept(pcm, offset, end - offset)
+            offset = end
+        }
+        assertEquals(AudioTrim.trim(pcm, pcm.size, rate), tracker.finish(pcm.size))
+    }
+
+    @Test fun streamingEnergyUsesAnIntegerSumOfSquares() {
+        val tracker = VoiceActivityTracker(16_000)
+        assertEquals(25L, tracker.accept(shortArrayOf(3, -4), 0, 2))
+        val window = 320
+        assertTrue(!AudioTrim.isVoicedWindow(131L * 131L * window, window))
+        assertTrue(AudioTrim.isVoicedWindow(148L * 148L * window, window))
+    }
 }
