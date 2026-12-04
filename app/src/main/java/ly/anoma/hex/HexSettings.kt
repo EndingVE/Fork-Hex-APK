@@ -3,6 +3,8 @@ package ly.anoma.hex
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.BitmapFactory
+import android.os.Build
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -11,6 +13,10 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,6 +28,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -29,12 +36,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
@@ -52,18 +59,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import ly.anoma.hex.keyboard.FlatChrome
 import ly.anoma.hex.keyboard.HexColor
+import ly.anoma.hex.keyboard.KeyStyle
 import ly.anoma.hex.keyboard.KeyboardHeight
 import ly.anoma.hex.keyboard.KeyboardTheme
 import ly.anoma.hex.keyboard.ThemeImage
 import ly.anoma.hex.keyboard.ThemeOpacity
 import ly.anoma.hex.keyboard.ThemePalette
 import ly.anoma.hex.keyboard.ThemeSettings
+import ly.anoma.hex.keyboard.contrast
+import ly.anoma.hex.media.GifPreferences
 import ly.anoma.hex.speech.*
 import ly.anoma.hex.typing.LearnedModel
 import ly.anoma.hex.typing.TypingPreferences
+
+private const val DRAFT_DEBOUNCE_MS = 300L
+private const val DRAG_THROTTLE_MS = 90L
+
+private class DraftFlushFlag(var dirty: Boolean = false)
 
 private enum class Page(val title: String) {
     Home("Hex"), Dictation("Dictation"), Keyboard("Keyboard"), Privacy("Privacy"), Experiments("Experiments"),
@@ -90,64 +107,132 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     var practice by remember { mutableStateOf("") }
     val context = LocalContext.current
     // The activity and the IME write the same preferences.
-    // Observe them even while trying the keyboard inside this page.
-    var revision by remember { mutableIntStateOf(0) }
+    // Segment listeners by store/key so unrelated sections never recompose together.
+    var speechRevision by remember { mutableIntStateOf(0) }
+    var typingRevision by remember { mutableIntStateOf(0) }
+    var themeRevision by remember { mutableIntStateOf(0) }
+    var gifRevision by remember { mutableIntStateOf(0) }
     DisposableEffect(context) {
-        val stores = listOf("speech", "typing").map { context.getSharedPreferences(it, Context.MODE_PRIVATE) }
-        val changed = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> revision++ }
-        stores.forEach { it.registerOnSharedPreferenceChangeListener(changed) }
-        onDispose { stores.forEach { it.unregisterOnSharedPreferenceChangeListener(changed) } }
+        val speechPrefs = context.getSharedPreferences("speech", Context.MODE_PRIVATE)
+        val typingPrefs = context.getSharedPreferences("typing", Context.MODE_PRIVATE)
+        val gifPrefs = context.applicationContext.getSharedPreferences("gif_prefs", Context.MODE_PRIVATE)
+        val speechListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> speechRevision++ }
+        val typingListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            when {
+                key == null -> {
+                    themeRevision++
+                    typingRevision++
+                }
+                key in ThemeSettings.KEYS -> themeRevision++
+                else -> typingRevision++
+            }
+        }
+        val gifListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> gifRevision++ }
+        speechPrefs.registerOnSharedPreferenceChangeListener(speechListener)
+        typingPrefs.registerOnSharedPreferenceChangeListener(typingListener)
+        gifPrefs.registerOnSharedPreferenceChangeListener(gifListener)
+        onDispose {
+            speechPrefs.unregisterOnSharedPreferenceChangeListener(speechListener)
+            typingPrefs.unregisterOnSharedPreferenceChangeListener(typingListener)
+            gifPrefs.unregisterOnSharedPreferenceChangeListener(gifListener)
+        }
     }
-    val automatic = remember(revision, LocalConfiguration.current) { speech.spoken }
-    val activeModel = remember(revision, modelStates) { speech.effectiveSpeechModel(context) }
+    val automatic = remember(speechRevision, typingRevision, LocalConfiguration.current) { speech.spoken }
+    val activeModel = remember(speechRevision, modelStates) { speech.effectiveSpeechModel(context) }
     var confirmDeleteModel by remember(page) { mutableStateOf<SpeechModel?>(null) }
-    val selectedLanguage = remember(revision) { speech.language }
-    val selectedLayout = remember(revision) { typing.layout }
-    val style = remember(revision) { speech.style }
-    val translate = remember(revision) { speech.translation }
-    val clean = remember(revision) { speech.clean }
-    val lowercase = remember(revision) { speech.lowercase }
-    val endWithPeriod = remember(revision) { speech.endWithPeriod }
-    val formatLists = remember(revision) { speech.formatLists }
-    val spokenPunctuation = remember(revision) { speech.spokenPunctuation }
-    val customVocabulary = remember(revision) { speech.customVocabulary }
+    val selectedLanguage = remember(speechRevision) { speech.language }
+    val selectedLayout = remember(typingRevision) { typing.layout }
+    val style = remember(speechRevision) { speech.style }
+    val translate = remember(speechRevision) { speech.translation }
+    val clean = remember(speechRevision) { speech.clean }
+    val lowercase = remember(speechRevision) { speech.lowercase }
+    val endWithPeriod = remember(speechRevision) { speech.endWithPeriod }
+    val formatLists = remember(speechRevision) { speech.formatLists }
+    val spokenPunctuation = remember(speechRevision) { speech.spokenPunctuation }
+    val customVocabulary = remember(speechRevision) { speech.customVocabulary }
     var vocabularyDraft by remember { mutableStateOf(speech.vocabularyTerms.joinToString("\n")) }
-    val aiRewrite = remember(revision) { speech.aiRewrite }
-    val aiPreset = remember(revision) { speech.aiPreset }
-    val aiModel = remember(revision) { speech.aiModel }
-    val aiCachedModels = remember(revision) { speech.aiCachedModels }
-    val hasAiKey = remember(revision) { speech.hasApiKey() }
-    val aiKeyPreview = remember(revision) { speech.apiKeyPreview() }
+    val vocabularyFlush = remember { DraftFlushFlag() }
+    val latestVocabularyDraft by rememberUpdatedState(vocabularyDraft)
+    fun flushVocabularyDraft() {
+        if (vocabularyFlush.dirty) {
+            speech.vocabularyTerms = latestVocabularyDraft.split('\n')
+            vocabularyFlush.dirty = false
+        }
+    }
+    LaunchedEffect(vocabularyDraft) {
+        if (!vocabularyFlush.dirty) return@LaunchedEffect
+        delay(DRAFT_DEBOUNCE_MS)
+        flushVocabularyDraft()
+    }
+    val aiRewrite = remember(speechRevision) { speech.aiRewrite }
+    val aiShareEditorContext = remember(speechRevision) { speech.aiShareEditorContext }
+    val aiPreset = remember(speechRevision) { speech.aiPreset }
+    val aiModel = remember(speechRevision) { speech.aiModel }
+    val aiCachedModels = remember(speechRevision) { speech.aiCachedModels }
+    val hasAiKey = remember(speechRevision) { speech.hasApiKey() }
+    val aiKeyPreview = remember(speechRevision) { speech.apiKeyPreview() }
     var aiKeyDraft by remember { mutableStateOf("") }
     var aiCustomModelDraft by remember { mutableStateOf("") }
     var aiInstructionsDraft by remember { mutableStateOf(speech.aiInstructions) }
+    val aiInstructionsFlush = remember { DraftFlushFlag() }
+    val latestAiInstructionsDraft by rememberUpdatedState(aiInstructionsDraft)
+    fun flushAiInstructionsDraft() {
+        if (aiInstructionsFlush.dirty) {
+            speech.aiInstructions = latestAiInstructionsDraft
+            aiInstructionsFlush.dirty = false
+        }
+    }
+    LaunchedEffect(aiInstructionsDraft) {
+        if (!aiInstructionsFlush.dirty) return@LaunchedEffect
+        delay(DRAFT_DEBOUNCE_MS)
+        flushAiInstructionsDraft()
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            flushVocabularyDraft()
+            flushAiInstructionsDraft()
+        }
+    }
     var aiTesting by remember { mutableStateOf(false) }
     var aiTestStatus by remember { mutableStateOf<String?>(null) }
-    val autoCapitalize = remember(revision) { typing.autoCapitalize }
-    val autocorrect = remember(revision) { typing.autocorrect }
-    val swearWords = remember(revision) { typing.suggestSwearWords }
-    val spatial = remember(revision) { typing.spatial }
-    val glideTyping = remember(revision) { typing.glideTyping }
-    val learnFromTyping = remember(revision) { typing.learnFromTyping }
-    val popups = remember(revision) { typing.popups }
-    val haptics = remember(revision) { typing.haptics }
+    val autoCapitalize = remember(typingRevision) { typing.autoCapitalize }
+    val autocorrect = remember(typingRevision) { typing.autocorrect }
+    val swearWords = remember(typingRevision) { typing.suggestSwearWords }
+    val spatial = remember(typingRevision) { typing.spatial }
+    val glideTyping = remember(typingRevision) { typing.glideTyping }
+    val learnFromTyping = remember(typingRevision) { typing.learnFromTyping }
+    val popups = remember(typingRevision) { typing.popups }
+    val haptics = remember(typingRevision) { typing.haptics }
     var confirmClearLearned by remember { mutableStateOf(false) }
+    var clearingLearned by remember { mutableStateOf(false) }
     var clearedNotice by remember { mutableStateOf(false) }
     val quickModel = remember { LearnedModel.shared(context) }
     var quickOpen by rememberSaveable { mutableStateOf(false) }
     var quickEntries by remember { mutableStateOf(emptyList<LearnedModel.QuickData>()) }
     var quickLabel by rememberSaveable { mutableStateOf("Cédula") }
     var quickValue by rememberSaveable { mutableStateOf("") }
+    val gifPreferences = remember(context) { GifPreferences(context) }
+    var gifOpen by rememberSaveable { mutableStateOf(false) }
+    val customKlipyKey = remember(gifRevision) { gifPreferences.customKlipyKey }
+    val customGiphyKey = remember(gifRevision) { gifPreferences.customGiphyKey }
+    val effectiveKlipyKey = remember(gifRevision) { gifPreferences.effectiveKlipyKey }
+    val effectiveGiphyKey = remember(gifRevision) { gifPreferences.effectiveGiphyKey }
+    var klipyKeyDraft by remember { mutableStateOf("") }
+    var giphyKeyDraft by remember { mutableStateOf("") }
     LaunchedEffect(context) {
         withContext(Dispatchers.IO) { quickModel.loadSync() }
         quickEntries = quickModel.quickData()
     }
-    val themeChoice = remember(revision) { typing.theme.theme }
-    val themeOpacity = remember(revision) { typing.theme.opacity }
-    val themeImage = remember(revision) { typing.theme.image }
-    val highContrast = remember(revision) { typing.theme.highContrast }
-    val keyboardHeight = remember(revision) { typing.theme.height }
-    val accentColor = remember(revision) { Color(typing.theme.palette()?.accent ?: ThemePalette.ACCENT) }
+    val darkSystemTheme = isSystemInDarkTheme()
+    val themeChoice = remember(themeRevision) { typing.theme.theme }
+    val themeOpacity = remember(themeRevision) { typing.theme.opacity }
+    val themeImage = remember(themeRevision) { typing.theme.image }
+    val highContrast = remember(themeRevision) { typing.theme.highContrast }
+    val keyboardHeight = remember(themeRevision) { typing.theme.height }
+    val blurRadiusDp = remember(themeRevision) { typing.theme.blurRadiusDp }
+    val accentColor = remember(themeRevision, darkSystemTheme) {
+        Color(resolveThemePalette(context, typing.theme, darkSystemTheme)?.accent ?: ThemePalette.ACCENT)
+    }
     var pictureFailed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     // The system's photo picker: it needs no permission, and hands over only the picture that was chosen.
@@ -240,9 +325,13 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             Rule(); Toggle(stringResource(R.string.dictation_vocabulary), stringResource(R.string.dictation_vocabulary_detail),
                                 customVocabulary) { speech.customVocabulary = it }
                             if (customVocabulary) {
+                                DisposableEffect(Unit) {
+                                    onDispose { flushVocabularyDraft() }
+                                }
                                 val ink = colorResource(R.color.ink)
                                 BasicTextField(value = vocabularyDraft, onValueChange = {
-                                    vocabularyDraft = it; speech.vocabularyTerms = it.split('\n')
+                                    vocabularyFlush.dirty = true
+                                    vocabularyDraft = it
                                 }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 14.dp),
                                     textStyle = TextStyle(color = ink, fontFamily = inter, fontSize = 16.sp),
                                     cursorBrush = SolidColor(ink), decorationBox = { field ->
@@ -358,22 +447,90 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Box(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
                                             .background(colorResource(R.color.modifier))
-                                            .clickable(role = Role.Button) { confirmClearLearned = false },
+                                            .clickable(enabled = !clearingLearned, role = Role.Button) { confirmClearLearned = false },
                                             contentAlignment = Alignment.Center) { Label("Cancel", size = 15) }
                                         Box(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
                                             .background(colorResource(R.color.ink))
-                                            .clickable(role = Role.Button) {
-                                                quickModel.clear()
-                                                typing.learnedClearedAt = System.currentTimeMillis()
-                                                confirmClearLearned = false
-                                                clearedNotice = true
+                                            .clickable(enabled = !clearingLearned, role = Role.Button) {
+                                                clearingLearned = true
+                                                scope.launch {
+                                                    withContext(Dispatchers.IO) { quickModel.clear() }
+                                                    typing.learnedClearedAt = System.currentTimeMillis()
+                                                    confirmClearLearned = false
+                                                    clearedNotice = true
+                                                    clearingLearned = false
+                                                }
                                             },
-                                            contentAlignment = Alignment.Center) { Label("Clear", size = 15, inverted = true, weight = FontWeight.Medium) }
+                                            contentAlignment = Alignment.Center) {
+                                            Label(if (clearingLearned) "Clearing…" else "Clear", size = 15, inverted = true, weight = FontWeight.Medium)
+                                        }
                                     }
                                 }
                             }
                         }
-                        ThemePreview(typing.theme, revision, keyboardHeight / 100f)
+                        val klipyStatus = gifKeyStatus(customKlipyKey, effectiveKlipyKey)
+                        val giphyStatus = gifKeyStatus(customGiphyKey, effectiveGiphyKey)
+                        Card {
+                            Entry(
+                                "GIF search (KLIPY / GIPHY)",
+                                "KLIPY: $klipyStatus · GIPHY: $giphyStatus",
+                                if (gifOpen) "▴" else "▾",
+                                action = { gifOpen = !gifOpen },
+                            )
+                            if (gifOpen) {
+                                val ink = colorResource(R.color.ink)
+                                val track = colorResource(R.color.modifier)
+                                Column(
+                                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    GifProviderKeyEditor(
+                                        title = "KLIPY API key",
+                                        status = klipyStatus,
+                                        hasCustom = customKlipyKey != null,
+                                        draft = klipyKeyDraft,
+                                        onDraftChange = { klipyKeyDraft = it.replace("\n", "").replace("\r", "") },
+                                        placeholder = if (customKlipyKey != null) "Enter new KLIPY key to replace" else "Optional KLIPY API key…",
+                                        ink = ink,
+                                        track = track,
+                                        onSave = {
+                                            gifPreferences.customKlipyKey = klipyKeyDraft
+                                            klipyKeyDraft = ""
+                                        },
+                                        onClear = {
+                                            gifPreferences.customKlipyKey = null
+                                            klipyKeyDraft = ""
+                                        },
+                                    )
+                                    Rule()
+                                    GifProviderKeyEditor(
+                                        title = "GIPHY API key",
+                                        status = giphyStatus,
+                                        hasCustom = customGiphyKey != null,
+                                        draft = giphyKeyDraft,
+                                        onDraftChange = { giphyKeyDraft = it.replace("\n", "").replace("\r", "") },
+                                        placeholder = if (customGiphyKey != null) "Enter new GIPHY key to replace" else "Optional GIPHY API key…",
+                                        ink = ink,
+                                        track = track,
+                                        onSave = {
+                                            gifPreferences.customGiphyKey = giphyKeyDraft
+                                            giphyKeyDraft = ""
+                                        },
+                                        onClear = {
+                                            gifPreferences.customGiphyKey = null
+                                            giphyKeyDraft = ""
+                                        },
+                                    )
+                                    Label(
+                                        "Thumbnails stay in RAM only and are never saved to disk. GIF search is disabled in password and incognito fields.",
+                                        size = 12,
+                                        muted = true,
+                                        lines = 3,
+                                    )
+                                }
+                            }
+                        }
+                        ThemePreview(typing.theme, themeRevision, keyboardHeight / 100f)
                         HeightCard(keyboardHeight, accentColor) { typing.theme.height = it }
                         val ink = colorResource(R.color.ink)
                         Card {
@@ -388,10 +545,22 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                     Page.Privacy -> {
                         Card {
                             Entry(
-                                if (aiRewrite && hasAiKey) "Speech stays on this device" else "Everything stays on this device",
-                                if (aiRewrite && hasAiKey) "Audio never leaves your phone. Optional AI structuring sends only dictated text and a generic field category (like chat or email, never app names, surrounding text, or sensitive/password fields) to opencode.ai." else "Voice and typed text are never uploaded"
+                                if (aiRewrite && hasAiKey) "Speech stays on this device" else "Voice and typing stay on this device",
+                                when {
+                                    aiRewrite && hasAiKey && aiShareEditorContext ->
+                                        "Audio stays on this device. AI structuring sends dictated text, up to 360 redacted characters before the cursor (cards, tokens, and OTPs removed), and safe field labels to opencode.ai — never app names, passwords, or incognito fields."
+                                    aiRewrite && hasAiKey ->
+                                        "Audio never leaves your phone. Optional AI structuring sends only dictated text and a generic field category (like chat or email — never app names, surrounding text, passwords, or incognito fields) to opencode.ai."
+                                    else -> "Voice audio and typed text are never uploaded"
+                                },
+                                value = "",
                             )
                             Rule(); Entry("Typing history", "Learned words and emails stay on this device only, never include passwords, and can be turned off or cleared in Keyboard settings", value = "")
+                            Rule(); Entry(
+                                "GIF search",
+                                "Requests run on demand only when opening or searching the GIF tab (KLIPY or GIPHY fallback). Thumbnails stay in RAM, temporary share files are purged after use, and GIF search is blocked in passwords, sensitive fields, and incognito mode.",
+                                value = "",
+                            )
                         }
                         Card {
                             Entry("Privacy policy", action = { open(Page.Policy) })
@@ -403,12 +572,39 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             spatial, enabled = autocorrect) { typing.spatial = it }
                     }
                     Page.Theme -> {
-                        ThemePreview(typing.theme, revision)
-                        Card {
-                            KeyboardTheme.entries.forEachIndexed { i, choice ->
-                                if (i != 0) Rule()
-                                Entry(choice.title, if (choice == KeyboardTheme.Classic) "Keys in boxes, light or dark with the system" else null,
-                                    if (choice == themeChoice) "✓" else "", { typing.theme.theme = choice })
+                        ThemePreview(typing.theme, themeRevision)
+                        val carouselState = rememberLazyListState()
+                        LaunchedEffect(Unit) {
+                            val index = KeyboardTheme.entries.indexOf(themeChoice).coerceAtLeast(0)
+                            if (index > 0) carouselState.scrollToItem(index)
+                        }
+                        LazyRow(
+                            state = carouselState,
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(KeyboardTheme.entries, key = { it.id }) { choice ->
+                                ThemeCarouselCard(
+                                    settings = typing.theme,
+                                    choice = choice,
+                                    selected = choice == themeChoice,
+                                    opacity = themeOpacity,
+                                    hasImage = themeImage != null,
+                                    imagePath = themeImage,
+                                    highContrast = highContrast,
+                                    darkTheme = darkSystemTheme,
+                                    revision = themeRevision,
+                                    onSelect = { typing.theme.theme = choice },
+                                )
+                            }
+                        }
+                        if (themeChoice == KeyboardTheme.Classic) {
+                            Card {
+                                Entry(
+                                    "Classic",
+                                    "Keys in boxes, light or dark automatically with the system",
+                                    value = "",
+                                )
                             }
                         }
                         if (themeChoice == KeyboardTheme.Transparent) {
@@ -428,7 +624,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                             val on = level == themeOpacity
                                             Box(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
                                                 .background(colorResource(if (on) R.color.ink else R.color.modifier))
-                                                .clickable(role = Role.RadioButton) { typing.theme.opacity = level },
+                                                .selectable(selected = on, role = Role.RadioButton) { typing.theme.opacity = level },
                                                 contentAlignment = Alignment.Center) { Label("$level %", size = 14, inverted = on) }
                                         }
                                     }
@@ -436,13 +632,93 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             }
                         }
                         if (themeChoice != KeyboardTheme.Classic) {
+                            val customKeyStyle = remember(themeRevision, themeChoice) { typing.theme.keyStyle(themeChoice) }
+                            val defaultKeyStyle = remember(themeChoice, themeOpacity, themeImage, darkSystemTheme) {
+                                resolveBasePalette(context, typing.theme, themeChoice, themeOpacity, themeImage != null, darkSystemTheme)?.keyStyle
+                                    ?: KeyStyle.FlatMinimal
+                            }
+                            val effectiveKeyStyle = customKeyStyle ?: defaultKeyStyle
+                            Card {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Column(Modifier.weight(1f)) {
+                                            Label("Key style", weight = FontWeight.Medium)
+                                            Label(
+                                                if (customKeyStyle == null) "Default · ${defaultKeyStyle.label}" else "Custom · ${customKeyStyle.label}",
+                                                size = 13,
+                                                muted = true,
+                                            )
+                                        }
+                                        if (customKeyStyle != null) {
+                                            Label(
+                                                "Reset",
+                                                size = 13,
+                                                weight = FontWeight.Medium,
+                                                mod = Modifier.clip(RoundedCornerShape(8.dp))
+                                                    .clickable(role = Role.Button) { typing.theme.setKeyStyle(themeChoice, null) }
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                    }
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        KeyStyle.entries.forEach { option ->
+                                            val on = option == effectiveKeyStyle
+                                            Box(
+                                                Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
+                                                    .background(colorResource(if (on) R.color.ink else R.color.modifier))
+                                                    .selectable(selected = on, role = Role.RadioButton) {
+                                                        typing.theme.setKeyStyle(
+                                                            themeChoice,
+                                                            if (option == defaultKeyStyle) null else option,
+                                                        )
+                                                    },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Label(option.label, size = 13, inverted = on, weight = if (on) FontWeight.Medium else FontWeight.Normal)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (themeChoice == KeyboardTheme.FrostedGlass || themeChoice == KeyboardTheme.Transparent) {
+                                Card {
+                                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Column {
+                                            Label("Background blur", weight = FontWeight.Medium)
+                                            Label("Frost intensity behind translucent surfaces", size = 13, muted = true)
+                                        }
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            ThemeSettings.BLUR_LEVELS.forEach { level ->
+                                                val on = level == blurRadiusDp
+                                                Box(
+                                                    Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
+                                                        .background(colorResource(if (on) R.color.ink else R.color.modifier))
+                                                        .selectable(selected = on, role = Role.RadioButton) {
+                                                            typing.theme.blurRadiusDp = level
+                                                        },
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Label(
+                                                        if (level == 0) "0 dp" else "$level dp",
+                                                        size = 14,
+                                                        inverted = on,
+                                                        weight = if (on) FontWeight.Medium else FontWeight.Normal,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             Card {
                                 Toggle("High contrast", "Pure white or black resting letters and icons", highContrast) {
                                     typing.theme.highContrast = it
                                 }
                             }
-                            ThemeColorCard(typing.theme, themeChoice, themeOpacity, themeImage != null, highContrast, revision)
-                            Label("These themes light the key you touch instead of showing a pop-up.", muted = true, size = 13, lines = 3)
+                            ThemeColorCard(typing.theme, themeChoice, themeOpacity, themeImage != null, highContrast, themeRevision, darkSystemTheme)
+                            if (effectiveKeyStyle == KeyStyle.FlatMinimal) {
+                                Label("Flat keys light the letter you touch instead of showing a pop-up.", muted = true, size = 13, lines = 3)
+                            }
                         }
                     }
                     Page.Styles -> Card {
@@ -607,6 +883,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                         )
                     }
                     Page.AiStructuring -> {
+                        DisposableEffect(Unit) {
+                            onDispose { flushAiInstructionsDraft() }
+                        }
                         val ink = colorResource(R.color.ink)
                         val track = colorResource(R.color.modifier)
                         Card {
@@ -619,6 +898,13 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 speech.aiRewrite = enabled
                                 if (enabled) OpenCodeGoRewriter.shared(context).resetCircuit()
                             }
+                            Rule()
+                            Toggle(
+                                "Share surrounding text",
+                                "Off by default. Sends up to 360 redacted characters before the cursor (cards, tokens, and OTPs removed) and non-sensitive field labels — never app names, passwords, or incognito fields.",
+                                on = aiShareEditorContext,
+                                enabled = aiRewrite && hasAiKey,
+                            ) { speech.aiShareEditorContext = it }
                         }
                         Card {
                             Column(Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 6.dp)) {
@@ -646,8 +932,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                         value = aiInstructionsDraft,
                                         onValueChange = { input ->
                                             val capped = input.take(AiConfig.MAX_CUSTOM_INSTRUCTIONS)
+                                            aiInstructionsFlush.dirty = true
                                             aiInstructionsDraft = capped
-                                            speech.aiInstructions = capped
                                         },
                                         maxLines = 3,
                                         textStyle = TextStyle(color = ink, fontFamily = inter, fontSize = 14.sp),
@@ -795,10 +1081,14 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             }
                         }
                         Label(
-                            "Only dictated text and a generic field category (like chat or email, never app names, surrounding text, or sensitive/password fields) are sent to opencode.ai over HTTPS when enabled. Audio, passwords, incognito fields, and Verbatim dictations stay on this device.",
+                            if (aiShareEditorContext) {
+                                "Sends dictated text, up to 360 redacted characters before the cursor (cards, tokens, and OTPs removed), and non-sensitive field labels to opencode.ai over HTTPS when enabled. App names, audio, passwords, incognito fields, and Verbatim dictations never leave this device."
+                            } else {
+                                "Only dictated text and a generic field category (like chat or email — never app names, surrounding text, passwords, or sensitive/incognito fields) are sent to opencode.ai over HTTPS when enabled. Audio, passwords, incognito fields, and Verbatim dictations stay on this device."
+                            },
                             size = 13,
                             muted = true,
-                            lines = 5,
+                            lines = 6,
                         )
                     }
                     Page.AiPresets -> Card {
@@ -848,9 +1138,107 @@ private object PreviewBitmaps {
     }
 }
 
-/** The chosen theme in miniature: its background (and picture), a few keys, and one of them pressed. */
+private fun gifKeyStatus(customKey: String?, effectiveKey: String?): String = when {
+    customKey != null -> "Custom key saved"
+    effectiveKey != null -> "Built-in"
+    else -> "Not configured"
+}
+
+private fun resolveMaterialYouPalette(context: Context, darkTheme: Boolean): ThemePalette {
+    val fallback = ThemePalette.of(KeyboardTheme.MaterialYou, ThemeOpacity.DEFAULT, false, 0f)!!
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return fallback
+    return runCatching {
+        fun sys(resId: Int) = context.getColor(resId)
+        if (darkTheme) {
+            ThemePalette.dynamic(
+                background = sys(android.R.color.system_neutral1_900),
+                keyFill = sys(android.R.color.system_neutral2_800),
+                letter = sys(android.R.color.system_neutral1_100),
+                active = sys(android.R.color.system_neutral1_0),
+                quiet = sys(android.R.color.system_neutral2_200),
+                accent = sys(android.R.color.system_accent1_200),
+                panel = sys(android.R.color.system_neutral1_800),
+                panelEdge = sys(android.R.color.system_neutral2_700),
+                panelInk = sys(android.R.color.system_neutral1_100),
+                highlight = 0x33FFFFFF,
+                lightGlyphs = true,
+                keyStyle = KeyStyle.Pill,
+                keyModifier = sys(android.R.color.system_neutral2_700),
+                keyPressed = sys(android.R.color.system_neutral1_700),
+            )
+        } else {
+            ThemePalette.dynamic(
+                background = sys(android.R.color.system_neutral1_50),
+                keyFill = sys(android.R.color.system_neutral1_0),
+                letter = sys(android.R.color.system_neutral1_900),
+                active = 0xFF000000.toInt(),
+                quiet = sys(android.R.color.system_neutral2_700),
+                accent = sys(android.R.color.system_accent1_600),
+                panel = sys(android.R.color.system_neutral1_100),
+                panelEdge = sys(android.R.color.system_neutral2_200),
+                panelInk = sys(android.R.color.system_neutral1_900),
+                highlight = 0x1F000000,
+                lightGlyphs = false,
+                keyStyle = KeyStyle.Pill,
+                keyModifier = sys(android.R.color.system_neutral2_100),
+                keyPressed = sys(android.R.color.system_neutral2_200),
+            )
+        }
+    }.getOrElse { fallback }
+}
+
+private fun resolveBasePalette(
+    context: Context,
+    settings: ThemeSettings,
+    theme: KeyboardTheme,
+    opacity: Int,
+    hasImage: Boolean,
+    darkTheme: Boolean,
+): ThemePalette? = when (theme) {
+    KeyboardTheme.Classic -> null
+    KeyboardTheme.MaterialYou -> resolveMaterialYouPalette(context, darkTheme)
+    else -> ThemePalette.of(theme, opacity, hasImage, settings.imageLuma)
+}
+
+private fun resolvePaletteForTheme(
+    context: Context,
+    settings: ThemeSettings,
+    theme: KeyboardTheme,
+    opacity: Int,
+    hasImage: Boolean,
+    highContrast: Boolean,
+    darkTheme: Boolean,
+    blurOverride: Int? = null,
+): ThemePalette? {
+    val base = resolveBasePalette(context, settings, theme, opacity, hasImage, darkTheme) ?: return null
+    val pure = if (base.lightGlyphs) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
+    val letter = if (highContrast) pure else settings.glyphColor(theme) ?: base.letter
+    val active = if (highContrast) pure else base.active
+    val accent = settings.accentColor(theme) ?: base.accent
+    val style = settings.keyStyle(theme) ?: base.keyStyle
+    val blur = blurOverride ?: base.blurRadiusDp
+    return base.copy(letter = letter, active = active, accent = accent, keyStyle = style, blurRadiusDp = blur)
+}
+
+private fun resolveThemePalette(context: Context, settings: ThemeSettings, darkTheme: Boolean): ThemePalette? {
+    val theme = settings.theme
+    return resolvePaletteForTheme(
+        context = context,
+        settings = settings,
+        theme = theme,
+        opacity = settings.opacity,
+        hasImage = settings.image != null,
+        highContrast = settings.highContrast,
+        darkTheme = darkTheme,
+        blurOverride = settings.blurRadiusDp,
+    )
+}
+
+/** The chosen theme in miniature: its background (and picture), key style, blur frost, and pressed key. */
 @Composable private fun ThemePreview(settings: ThemeSettings, revision: Int, scale: Float = 1f) {
-    val palette = remember(revision) { settings.palette() }
+    val context = LocalContext.current
+    val darkTheme = isSystemInDarkTheme()
+    val palette = remember(revision, darkTheme) { resolveThemePalette(context, settings, darkTheme) }
     val imagePath = remember(revision) { if (settings.theme == KeyboardTheme.Transparent) settings.image else null }
     val picture by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, imagePath) {
         val path = imagePath
@@ -858,24 +1246,340 @@ private object PreviewBitmaps {
             PreviewBitmaps.get(path)?.asImageBitmap()
         }
     }
-    val background = Color(palette?.background ?: colorResource(R.color.keyboard).toArgb())
-    val rest = Color(palette?.letter ?: colorResource(R.color.ink).toArgb())
-    val active = Color(palette?.active ?: colorResource(R.color.ink).toArgb())
-    val accent = Color(palette?.accent ?: colorResource(R.color.ink).toArgb())
-    Box(Modifier.fillMaxWidth().height((116 * scale).dp).clip(RoundedCornerShape(14.dp)).background(Color.Black)) {
-        picture?.let { Image(it, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop) }
+    val classicBg = colorResource(R.color.keyboard)
+    val classicKey = colorResource(R.color.key)
+    val classicPressed = colorResource(R.color.pressed)
+    val classicInk = colorResource(R.color.ink)
+
+    val blurDp = palette?.blurRadiusDp ?: 0
+    val keyStyle = palette?.keyStyle ?: KeyStyle.SoftKeycap
+    val background = if (palette != null) Color(palette.background) else classicBg
+    val rest = if (palette != null) Color(palette.letter) else classicInk
+    val active = if (palette != null) Color(palette.active) else classicInk
+    val accent = if (palette != null) Color(palette.accent) else classicInk
+    val lightGlyphs = palette?.lightGlyphs ?: false
+    val keyFill = when {
+        palette == null -> classicKey
+        palette.keyFill != null -> Color(palette.keyFill)
+        lightGlyphs -> Color.White.copy(alpha = 0.14f)
+        else -> Color.Black.copy(alpha = 0.08f)
+    }
+    val pressedFill = when {
+        palette == null -> classicPressed
+        palette.keyPressed != null -> Color(palette.keyPressed)
+        lightGlyphs -> Color.White.copy(alpha = 0.24f)
+        else -> Color.Black.copy(alpha = 0.16f)
+    }
+    val glassBorder = Color(palette?.panelEdge ?: if (lightGlyphs) 0x44FFFFFF else 0x26000000)
+
+    Box(Modifier.fillMaxWidth().height((116 * scale).dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF101216))) {
+        if (picture != null) {
+            Image(
+                picture!!,
+                null,
+                Modifier.matchParentSize().let {
+                    if (blurDp > 0) it.blur((blurDp / 2f).coerceAtLeast(1f).dp) else it
+                },
+                contentScale = ContentScale.Crop,
+            )
+        } else if (blurDp > 0 && palette != null) {
+            Box(
+                Modifier.matchParentSize().background(
+                    Brush.linearGradient(listOf(Color(0xFF282E3A), Color(0xFF171A21), Color(0xFF222733)))
+                )
+            )
+        }
         Box(Modifier.matchParentSize().background(background))
-        Column(Modifier.fillMaxSize().padding(vertical = 12.dp), verticalArrangement = Arrangement.SpaceEvenly,
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            for (row in listOf("Q W E R T Y U", "A S D F G H J")) Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                for (key in row.split(' ')) {
-                    val pressed = key == "H"
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        BasicText(key, style = TextStyle(fontFamily = inter, fontSize = (20 * Math.sqrt(scale.toDouble())).sp, color = if (pressed) active else rest))
-                        Spacer(Modifier.height(2.dp).width(14.dp).background(if (pressed) accent else Color.Transparent))
+        if (blurDp > 0 && palette != null) {
+            val frostAlpha = (blurDp / 24f).coerceIn(0f, 1f) * 0.10f
+            Box(
+                Modifier.matchParentSize().background(
+                    Brush.verticalGradient(listOf(Color.White.copy(alpha = frostAlpha), Color.Transparent))
+                )
+            )
+        }
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = (10 * scale).dp),
+            verticalArrangement = Arrangement.SpaceEvenly,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            val fontSize = (18 * Math.sqrt(scale.toDouble())).sp
+            val keyHeight = (36 * scale).dp
+            for (row in listOf("Q W E R T Y U", "A S D F G H J")) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (key in row.split(' ')) {
+                        val pressed = key == "H"
+                        PreviewKeyCap(
+                            label = key,
+                            pressed = pressed,
+                            keyStyle = keyStyle,
+                            keyFill = keyFill,
+                            pressedFill = pressedFill,
+                            glassBorder = glassBorder,
+                            restColor = rest,
+                            activeColor = active,
+                            accentColor = accent,
+                            blurDp = blurDp,
+                            lightGlyphs = lightGlyphs,
+                            fontSize = fontSize,
+                            modifier = Modifier.weight(1f).height(keyHeight),
+                        )
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable private fun PreviewKeyCap(
+    label: String,
+    pressed: Boolean,
+    keyStyle: KeyStyle,
+    keyFill: Color,
+    pressedFill: Color,
+    glassBorder: Color,
+    restColor: Color,
+    activeColor: Color,
+    accentColor: Color,
+    blurDp: Int,
+    lightGlyphs: Boolean,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    modifier: Modifier = Modifier,
+) {
+    when (keyStyle) {
+        KeyStyle.FlatMinimal -> {
+            Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                BasicText(label, style = TextStyle(fontFamily = inter, fontSize = fontSize, color = if (pressed) activeColor else restColor))
+                Spacer(Modifier.height(2.dp).width(14.dp).background(if (pressed) accentColor else Color.Transparent))
+            }
+        }
+        KeyStyle.SoftKeycap, KeyStyle.Pill -> {
+            val shape = if (keyStyle == KeyStyle.Pill) RoundedCornerShape(50) else RoundedCornerShape(8.dp)
+            Box(
+                modifier.clip(shape).background(if (pressed) pressedFill else keyFill),
+                contentAlignment = Alignment.Center,
+            ) {
+                BasicText(label, style = TextStyle(fontFamily = inter, fontSize = fontSize, color = if (pressed) activeColor else restColor))
+                if (pressed) {
+                    Spacer(
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp)
+                            .height(2.dp).width(14.dp).clip(RoundedCornerShape(1.dp)).background(accentColor)
+                    )
+                }
+            }
+        }
+        KeyStyle.OutlinedGlass -> {
+            val shape = RoundedCornerShape(8.dp)
+            val frostOverlay = if (blurDp > 0) {
+                val strength = (blurDp / 24f).coerceIn(0f, 1f)
+                Color.White.copy(alpha = if (lightGlyphs) strength * 0.08f else strength * 0.16f)
+            } else {
+                Color.Transparent
+            }
+            Box(
+                modifier.clip(shape)
+                    .background(if (pressed) pressedFill else keyFill)
+                    .background(frostOverlay)
+                    .border(1.dp, if (pressed) accentColor else glassBorder, shape),
+                contentAlignment = Alignment.Center,
+            ) {
+                BasicText(label, style = TextStyle(fontFamily = inter, fontSize = fontSize, color = if (pressed) activeColor else restColor))
+            }
+        }
+    }
+}
+
+@Composable private fun ThemeCarouselCard(
+    settings: ThemeSettings,
+    choice: KeyboardTheme,
+    selected: Boolean,
+    opacity: Int,
+    hasImage: Boolean,
+    imagePath: String?,
+    highContrast: Boolean,
+    darkTheme: Boolean,
+    revision: Int,
+    onSelect: () -> Unit,
+) {
+    val context = LocalContext.current
+    val palette = remember(revision, choice, opacity, hasImage, highContrast, darkTheme) {
+        resolvePaletteForTheme(
+            context = context,
+            settings = settings,
+            theme = choice,
+            opacity = opacity,
+            hasImage = hasImage,
+            highContrast = highContrast,
+            darkTheme = darkTheme,
+            blurOverride = if (choice == settings.theme) settings.blurRadiusDp else null,
+        )
+    }
+    val picture by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, choice, imagePath) {
+        val path = if (choice == KeyboardTheme.Transparent) imagePath else null
+        value = if (path == null) null else withContext(Dispatchers.IO) {
+            PreviewBitmaps.get(path)?.asImageBitmap()
+        }
+    }
+    val keyStyle = palette?.keyStyle ?: KeyStyle.SoftKeycap
+    val blurDp = palette?.blurRadiusDp ?: 0
+    val lightGlyphs = palette?.lightGlyphs ?: false
+    val bgColor = if (palette != null) Color(palette.background) else colorResource(R.color.keyboard)
+    val accentColor = if (palette != null) Color(palette.accent) else colorResource(R.color.ink)
+    val glyphColor = if (palette != null) Color(palette.letter) else colorResource(R.color.ink)
+    val keyFill = when {
+        palette == null -> colorResource(R.color.key)
+        palette.keyFill != null -> Color(palette.keyFill)
+        lightGlyphs -> Color.White.copy(alpha = 0.16f)
+        else -> Color.Black.copy(alpha = 0.09f)
+    }
+    val glassBorder = Color(palette?.panelEdge ?: if (lightGlyphs) 0x44FFFFFF else 0x28000000)
+    val cardShape = RoundedCornerShape(14.dp)
+
+    Column(
+        Modifier.width(120.dp)
+            .clip(cardShape)
+            .background(colorResource(R.color.sheet))
+            .border(if (selected) 2.dp else 1.dp, colorResource(if (selected) R.color.ink else R.color.rule), cardShape)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect),
+    ) {
+        Box(
+            Modifier.fillMaxWidth().padding(6.dp).height(64.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(if (choice == KeyboardTheme.Transparent && picture == null) Color(0xFF1C1C1E) else bgColor),
+        ) {
+            if (picture != null) {
+                Image(
+                    picture!!,
+                    null,
+                    Modifier.matchParentSize().let {
+                        if (blurDp > 0) it.blur((blurDp / 3f).coerceAtLeast(1f).dp) else it
+                    },
+                    contentScale = ContentScale.Crop,
+                )
+                Box(Modifier.matchParentSize().background(bgColor))
+            } else if (blurDp > 0 && palette != null) {
+                val frostAlpha = (blurDp / 24f).coerceIn(0f, 1f) * 0.10f
+                Box(
+                    Modifier.matchParentSize().background(
+                        Brush.verticalGradient(listOf(Color.White.copy(alpha = frostAlpha), Color.Transparent))
+                    )
+                )
+            }
+            Column(
+                Modifier.fillMaxSize().padding(horizontal = 7.dp, vertical = 7.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                for (rowIdx in 0..1) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        for (colIdx in 0..4) {
+                            val isAccentKey = rowIdx == 1 && colIdx == 3
+                            when (keyStyle) {
+                                KeyStyle.FlatMinimal -> {
+                                    Box(Modifier.weight(1f).height(14.dp), contentAlignment = Alignment.Center) {
+                                        Box(
+                                            Modifier.width(9.dp).height(if (isAccentKey) 3.dp else 2.dp)
+                                                .clip(RoundedCornerShape(1.dp))
+                                                .background(if (isAccentKey) accentColor else glyphColor.copy(alpha = 0.72f))
+                                        )
+                                    }
+                                }
+                                KeyStyle.SoftKeycap, KeyStyle.Pill -> {
+                                    val shape = if (keyStyle == KeyStyle.Pill) RoundedCornerShape(50) else RoundedCornerShape(3.dp)
+                                    Box(
+                                        Modifier.weight(1f).height(14.dp).clip(shape)
+                                            .background(if (isAccentKey) accentColor.copy(alpha = 0.35f) else keyFill)
+                                    )
+                                }
+                                KeyStyle.OutlinedGlass -> {
+                                    val shape = RoundedCornerShape(3.dp)
+                                    Box(
+                                        Modifier.weight(1f).height(14.dp).clip(shape)
+                                            .background(keyFill)
+                                            .border(0.75.dp, if (isAccentKey) accentColor else glassBorder, shape)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Box(
+                    Modifier.align(Alignment.CenterHorizontally)
+                        .width(34.dp).height(3.dp).clip(RoundedCornerShape(2.dp)).background(accentColor)
+                )
+            }
+        }
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 9.dp).padding(bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Label(choice.title, size = 12, weight = FontWeight.Medium, lines = 1)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Label(
+                    if (choice == KeyboardTheme.Classic) "System" else keyStyle.label,
+                    size = 11,
+                    muted = true,
+                    lines = 1,
+                    mod = Modifier.weight(1f),
+                )
+                if (selected) {
+                    Image(
+                        painterResource(R.drawable.ic_check),
+                        "Selected",
+                        Modifier.size(14.dp),
+                        colorFilter = ColorFilter.tint(colorResource(R.color.ink)),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun GifProviderKeyEditor(
+    title: String,
+    status: String,
+    hasCustom: Boolean,
+    draft: String,
+    onDraftChange: (String) -> Unit,
+    placeholder: String,
+    ink: Color,
+    track: Color,
+    onSave: () -> Unit,
+    onClear: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Label(title, size = 14, weight = FontWeight.Medium, mod = Modifier.weight(1f))
+            Label(status, size = 12, muted = true)
+        }
+        Box(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(track).padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            if (draft.isEmpty()) Label(placeholder, size = 14, muted = true)
+            BasicTextField(
+                value = draft,
+                onValueChange = onDraftChange,
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                textStyle = TextStyle(color = ink, fontFamily = inter, fontSize = 14.sp),
+                cursorBrush = SolidColor(ink),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val canSave = draft.isNotBlank()
+            val canClear = hasCustom || draft.isNotEmpty()
+            Box(
+                Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(10.dp))
+                    .background(colorResource(if (canSave) R.color.ink else R.color.modifier))
+                    .clickable(enabled = canSave, role = Role.Button, onClick = onSave),
+                contentAlignment = Alignment.Center,
+            ) { Label("Save", size = 14, inverted = canSave, muted = !canSave, weight = FontWeight.Medium) }
+            Box(
+                Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(10.dp))
+                    .background(track)
+                    .clickable(enabled = canClear, role = Role.Button, onClick = onClear),
+                contentAlignment = Alignment.Center,
+            ) { Label("Clear", size = 14, muted = !canClear) }
         }
     }
 }
@@ -888,7 +1592,7 @@ private object PreviewBitmaps {
 @Composable private fun RowScope.RowTitle(title: String, note: String?) {
     Column(Modifier.weight(1f)) {
         Label(title, weight = FontWeight.Medium)
-        if (note != null) Label(note, size = 13, muted = true, lines = 4)
+        if (note != null) Label(note, size = 13, muted = true, lines = 6)
     }
 }
 @Composable private fun Entry(title: String, note: String? = null, value: String = "›", action: (() -> Unit)? = null) {
@@ -915,7 +1619,28 @@ private object PreviewBitmaps {
     val track = colorResource(R.color.modifier)
     val thumbRing = colorResource(R.color.sheet)
     val levels = KeyboardHeight.LEVELS
-    val value = stringResource(R.string.settings_keyboard_height_value, height)
+    val span = (levels.last() - levels.first()).toFloat()
+    val persistedFraction = (height - levels.first()) / span
+    var dragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(persistedFraction) }
+    var lastWriteMs by remember { mutableLongStateOf(0L) }
+    var lastWrittenHeight by remember(height) { mutableIntStateOf(height) }
+    LaunchedEffect(persistedFraction, dragging) {
+        if (!dragging) dragFraction = persistedFraction
+    }
+    fun levelFor(f: Float): Int = KeyboardHeight.nearest(Math.round(levels.first() + f.coerceIn(0f, 1f) * span))
+    val displayFraction = if (dragging) dragFraction else persistedFraction
+    val displayHeight = if (dragging) levelFor(displayFraction) else height
+    val value = stringResource(R.string.settings_keyboard_height_value, displayHeight)
+    val currentChange by rememberUpdatedState(change)
+
+    fun commitHeight(level: Int) {
+        if (level != lastWrittenHeight) {
+            lastWrittenHeight = level
+            currentChange(level)
+        }
+    }
+
     Card {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -926,20 +1651,37 @@ private object PreviewBitmaps {
                 Label(value, muted = true, size = 15)
             }
             ThinLevelSlider(
-                fraction = (height - levels.first()).toFloat() / (levels.last() - levels.first()),
+                fraction = displayFraction,
                 accent = accent,
                 track = track,
                 ring = thumbRing,
                 description = value,
-                onFraction = { f ->
-                    val raw = levels.first() + f * (levels.last() - levels.first())
-                    val level = KeyboardHeight.nearest(Math.round(raw))
-                    if (level != height) change(level)
-                }
+                onTapFraction = { f ->
+                    dragging = false
+                    dragFraction = f
+                    commitHeight(levelFor(f))
+                },
+                onDragStartFraction = { f ->
+                    dragging = true
+                    dragFraction = f
+                },
+                onDragFraction = { f ->
+                    dragFraction = f
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastWriteMs >= DRAG_THROTTLE_MS) {
+                        lastWriteMs = now
+                        commitHeight(levelFor(f))
+                    }
+                },
+                onDragFinish = {
+                    val finalLevel = levelFor(dragFraction)
+                    dragging = false
+                    commitHeight(finalLevel)
+                },
             )
-            val atDefault = height == KeyboardHeight.DEFAULT
+            val atDefault = displayHeight == KeyboardHeight.DEFAULT
             Box(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(10.dp)).background(track)
-                .clickable(enabled = !atDefault, role = Role.Button) { change(KeyboardHeight.DEFAULT) },
+                .clickable(enabled = !atDefault, role = Role.Button) { commitHeight(KeyboardHeight.DEFAULT) },
                 contentAlignment = Alignment.Center) {
                 Label(stringResource(R.string.settings_keyboard_height_reset), size = 15, muted = atDefault)
             }
@@ -947,19 +1689,37 @@ private object PreviewBitmaps {
     }
 }
 
-@Composable private fun ThinLevelSlider(fraction: Float, accent: Color, track: Color, ring: Color, description: String, onFraction: (Float) -> Unit) {
-    val currentOnFraction by rememberUpdatedState(onFraction)
+@Composable private fun ThinLevelSlider(
+    fraction: Float,
+    accent: Color,
+    track: Color,
+    ring: Color,
+    description: String,
+    onTapFraction: (Float) -> Unit,
+    onDragStartFraction: (Float) -> Unit,
+    onDragFraction: (Float) -> Unit,
+    onDragFinish: () -> Unit,
+) {
+    val currentOnTap by rememberUpdatedState(onTapFraction)
+    val currentOnDragStart by rememberUpdatedState(onDragStartFraction)
+    val currentOnDrag by rememberUpdatedState(onDragFraction)
+    val currentOnDragFinish by rememberUpdatedState(onDragFinish)
     Canvas(
         Modifier.fillMaxWidth().height(32.dp)
             .semantics { stateDescription = description }
             .pointerInput(Unit) {
-                detectTapGestures { pos -> currentOnFraction((pos.x / size.width).coerceIn(0f, 1f)) }
+                detectTapGestures { pos -> currentOnTap((pos.x / size.width).coerceIn(0f, 1f)) }
             }
             .pointerInput(Unit) {
-                detectDragGestures { change, _ ->
-                    change.consume()
-                    currentOnFraction((change.position.x / size.width).coerceIn(0f, 1f))
-                }
+                detectDragGestures(
+                    onDragStart = { pos -> currentOnDragStart((pos.x / size.width).coerceIn(0f, 1f)) },
+                    onDragEnd = { currentOnDragFinish() },
+                    onDragCancel = { currentOnDragFinish() },
+                    onDrag = { change, _ ->
+                        change.consume()
+                        currentOnDrag((change.position.x / size.width).coerceIn(0f, 1f))
+                    },
+                )
             }
     ) {
         val r = 8.dp.toPx()
@@ -992,11 +1752,13 @@ private val SWATCHES = listOf(
     opacity: Int,
     hasImage: Boolean,
     highContrast: Boolean,
-    revision: Int
+    revision: Int,
+    darkTheme: Boolean,
 ) {
+    val context = LocalContext.current
     var target by rememberSaveable { mutableStateOf(ColorTarget.Accent) }
-    val basePalette = remember(theme, opacity, hasImage, settings.imageLuma) {
-        ThemePalette.of(theme, opacity, hasImage, settings.imageLuma)
+    val basePalette = remember(theme, opacity, hasImage, settings.imageLuma, darkTheme) {
+        resolveBasePalette(context, settings, theme, opacity, hasImage, darkTheme)
     } ?: return
     val customGlyph = remember(revision, theme) { settings.glyphColor(theme) }
     val customAccent = remember(revision, theme) { settings.accentColor(theme) }
@@ -1007,32 +1769,73 @@ private val SWATCHES = listOf(
 
     var hsv by remember(theme, target) { mutableStateOf(HexColor.toHsv(activeColorInt)) }
     var hexDraft by remember(theme, target) { mutableStateOf(HexColor.format(activeColorInt)) }
+    var isDragging by remember(theme, target) { mutableStateOf(false) }
+    var lastWriteMs by remember(theme, target) { mutableLongStateOf(0L) }
+    var lastWrittenColor by remember(theme, target) { mutableIntStateOf(activeColorInt) }
 
     // Keep HSV & text field in sync when Reset or external change updates the stored color.
-    LaunchedEffect(activeColorInt) {
-        val formatted = HexColor.format(activeColorInt)
-        if (HexColor.parse(hexDraft) != activeColorInt) {
-            hexDraft = formatted
-            hsv = HexColor.toHsv(activeColorInt)
+    LaunchedEffect(activeColorInt, isDragging) {
+        if (!isDragging) {
+            lastWrittenColor = activeColorInt
+            val formatted = HexColor.format(activeColorInt)
+            if (HexColor.parse(hexDraft) != activeColorInt) {
+                hexDraft = formatted
+                hsv = HexColor.toHsv(activeColorInt)
+            }
+        }
+    }
+
+    fun writeColorToPrefs(colorInt: Int) {
+        if (colorInt != lastWrittenColor) {
+            lastWrittenColor = colorInt
+            when (target) {
+                ColorTarget.Glyph -> settings.setGlyphColor(theme, colorInt)
+                ColorTarget.Accent -> settings.setAccentColor(theme, colorInt)
+            }
         }
     }
 
     fun applyColor(colorInt: Int, updateHsv: Boolean = true) {
         if (updateHsv) hsv = HexColor.toHsv(colorInt)
         hexDraft = HexColor.format(colorInt)
-        when (target) {
-            ColorTarget.Glyph -> settings.setGlyphColor(theme, colorInt)
-            ColorTarget.Accent -> settings.setAccentColor(theme, colorInt)
+        writeColorToPrefs(colorInt)
+    }
+
+    fun updateDragColor(h: Float, s: Float, v: Float) {
+        hsv = floatArrayOf(h, s, v)
+        val colorInt = HexColor.fromHsv(h, s, v)
+        hexDraft = HexColor.format(colorInt)
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastWriteMs >= DRAG_THROTTLE_MS) {
+            lastWriteMs = now
+            writeColorToPrefs(colorInt)
         }
+    }
+
+    fun finishDragColor() {
+        val colorInt = HexColor.fromHsv(hsv[0], hsv[1], hsv[2])
+        hexDraft = HexColor.format(colorInt)
+        writeColorToPrefs(colorInt)
+        isDragging = false
     }
 
     val track = colorResource(R.color.modifier)
     val ink = colorResource(R.color.ink)
-    val effectivePalette = remember(revision, theme, opacity, hasImage, highContrast) { settings.palette() ?: basePalette }
-    val lowContrastColor = when {
-        target == ColorTarget.Glyph && highContrast -> null
-        else -> activeColorInt.takeIf { ThemePalette.isLowContrast(it, theme, opacity, hasImage, settings.imageLuma) }
+    val storedEffectivePalette = remember(revision, theme, opacity, hasImage, highContrast, darkTheme) {
+        resolvePaletteForTheme(context, settings, theme, opacity, hasImage, highContrast, darkTheme) ?: basePalette
     }
+    val liveColorInt = HexColor.fromHsv(hsv[0], hsv[1], hsv[2])
+    val livePalette = when {
+        target == ColorTarget.Accent -> storedEffectivePalette.copy(accent = liveColorInt)
+        !highContrast -> storedEffectivePalette.copy(letter = liveColorInt)
+        else -> storedEffectivePalette
+    }
+    val contrastRatio = if (theme == KeyboardTheme.MaterialYou) {
+        contrast(liveColorInt, basePalette.keyFill ?: basePalette.background)
+    } else {
+        ThemePalette.contrastRatio(liveColorInt, theme, opacity, hasImage, settings.imageLuma)
+    }
+    val lowContrast = !(target == ColorTarget.Glyph && highContrast) && contrastRatio < FlatChrome.MIN_CONTRAST_RATIO
     val hasCustom = customGlyph != null || customAccent != null
 
     Card {
@@ -1044,9 +1847,10 @@ private val SWATCHES = listOf(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ColorTarget.entries.forEach { option ->
                     val selected = option == target
-                    val swatch = when (option) {
-                        ColorTarget.Glyph -> customGlyph ?: basePalette.letter
-                        ColorTarget.Accent -> customAccent ?: basePalette.accent
+                    val swatch = when {
+                        selected -> liveColorInt
+                        option == ColorTarget.Glyph -> customGlyph ?: basePalette.letter
+                        else -> customAccent ?: basePalette.accent
                     }
                     Row(
                         Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
@@ -1071,6 +1875,7 @@ private val SWATCHES = listOf(
                 Modifier.fillMaxWidth().height(160.dp).clip(RoundedCornerShape(12.dp))
                     .pointerInput(target, theme) {
                         detectTapGestures { pos ->
+                            isDragging = false
                             val s = (pos.x / size.width).coerceIn(0f, 1f)
                             val v = 1f - (pos.y / size.height).coerceIn(0f, 1f)
                             hsv = floatArrayOf(hsv[0], s, v)
@@ -1078,13 +1883,22 @@ private val SWATCHES = listOf(
                         }
                     }
                     .pointerInput(target, theme) {
-                        detectDragGestures { change, _ ->
-                            change.consume()
-                            val s = (change.position.x / size.width).coerceIn(0f, 1f)
-                            val v = 1f - (change.position.y / size.height).coerceIn(0f, 1f)
-                            hsv = floatArrayOf(hsv[0], s, v)
-                            applyColor(HexColor.fromHsv(hsv[0], s, v), updateHsv = false)
-                        }
+                        detectDragGestures(
+                            onDragStart = { pos ->
+                                isDragging = true
+                                val s = (pos.x / size.width).coerceIn(0f, 1f)
+                                val v = 1f - (pos.y / size.height).coerceIn(0f, 1f)
+                                updateDragColor(hsv[0], s, v)
+                            },
+                            onDragEnd = { finishDragColor() },
+                            onDragCancel = { finishDragColor() },
+                            onDrag = { change, _ ->
+                                change.consume()
+                                val s = (change.position.x / size.width).coerceIn(0f, 1f)
+                                val v = 1f - (change.position.y / size.height).coerceIn(0f, 1f)
+                                updateDragColor(hsv[0], s, v)
+                            },
+                        )
                     }
             ) {
                 drawRect(Brush.horizontalGradient(listOf(Color.White, hueColor)))
@@ -1103,18 +1917,27 @@ private val SWATCHES = listOf(
                 Modifier.fillMaxWidth().height(22.dp).clip(RoundedCornerShape(11.dp))
                     .pointerInput(target, theme) {
                         detectTapGestures { pos ->
+                            isDragging = false
                             val h = (pos.x / size.width).coerceIn(0f, 1f) * 360f
                             hsv = floatArrayOf(h, hsv[1], hsv[2])
                             applyColor(HexColor.fromHsv(h, hsv[1], hsv[2]), updateHsv = false)
                         }
                     }
                     .pointerInput(target, theme) {
-                        detectDragGestures { change, _ ->
-                            change.consume()
-                            val h = (change.position.x / size.width).coerceIn(0f, 1f) * 360f
-                            hsv = floatArrayOf(h, hsv[1], hsv[2])
-                            applyColor(HexColor.fromHsv(h, hsv[1], hsv[2]), updateHsv = false)
-                        }
+                        detectDragGestures(
+                            onDragStart = { pos ->
+                                isDragging = true
+                                val h = (pos.x / size.width).coerceIn(0f, 1f) * 360f
+                                updateDragColor(h, hsv[1], hsv[2])
+                            },
+                            onDragEnd = { finishDragColor() },
+                            onDragCancel = { finishDragColor() },
+                            onDrag = { change, _ ->
+                                change.consume()
+                                val h = (change.position.x / size.width).coerceIn(0f, 1f) * 360f
+                                updateDragColor(h, hsv[1], hsv[2])
+                            },
+                        )
                     }
             ) {
                 drawRect(Brush.horizontalGradient(hueColors))
@@ -1128,7 +1951,7 @@ private val SWATCHES = listOf(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Box(Modifier.size(24.dp).clip(CircleShape).background(Color(activeColorInt))
+                Box(Modifier.size(24.dp).clip(CircleShape).background(Color(liveColorInt))
                     .border(1.dp, colorResource(R.color.rule), CircleShape))
                 BasicTextField(
                     value = hexDraft,
@@ -1149,7 +1972,7 @@ private val SWATCHES = listOf(
             // Suggested swatches
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 SWATCHES.forEach { swatch ->
-                    val selected = (swatch and 0x00FFFFFF) == (activeColorInt and 0x00FFFFFF)
+                    val selected = (swatch and 0x00FFFFFF) == (liveColorInt and 0x00FFFFFF)
                     Box(
                         Modifier.size(26.dp).clip(CircleShape).background(Color(swatch))
                             .border(if (selected) 2.dp else 1.dp, if (selected) ink else colorResource(R.color.rule), CircleShape)
@@ -1159,33 +1982,38 @@ private val SWATCHES = listOf(
             }
 
             // Live single-row keyboard preview with an active key
+            val rowBg = Color(if (theme == KeyboardTheme.Transparent && !hasImage) 0xFF1C1C1E.toInt() else livePalette.background or 0xFF000000.toInt())
+            val rowKeyFill = Color(livePalette.keyFill ?: if (livePalette.lightGlyphs) 0x22FFFFFF else 0x14000000)
+            val rowPressedFill = Color(livePalette.keyPressed ?: if (livePalette.lightGlyphs) 0x3DFFFFFF else 0x26000000)
+            val rowGlassBorder = Color(livePalette.panelEdge)
             Box(
-                Modifier.fillMaxWidth().height(54.dp).clip(RoundedCornerShape(10.dp))
-                    .background(Color(if (theme == KeyboardTheme.Transparent && !hasImage) 0xFF1C1C1E.toInt() else effectivePalette.background or 0xFF000000.toInt())),
+                Modifier.fillMaxWidth().height(54.dp).clip(RoundedCornerShape(10.dp)).background(rowBg).padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     for (k in listOf("A", "S", "D", "F", "G", "H", "J")) {
                         val active = k == "H"
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            BasicText(
-                                k,
-                                style = TextStyle(
-                                    fontFamily = inter,
-                                    fontSize = 19.sp,
-                                    fontWeight = FontWeight.Light,
-                                    color = Color(if (active) effectivePalette.active else effectivePalette.letter)
-                                )
-                            )
-                            Spacer(Modifier.height(2.dp).width(14.dp).background(if (active) Color(effectivePalette.accent) else Color.Transparent))
-                        }
+                        PreviewKeyCap(
+                            label = k,
+                            pressed = active,
+                            keyStyle = livePalette.keyStyle,
+                            keyFill = rowKeyFill,
+                            pressedFill = rowPressedFill,
+                            glassBorder = rowGlassBorder,
+                            restColor = Color(livePalette.letter),
+                            activeColor = Color(livePalette.active),
+                            accentColor = Color(livePalette.accent),
+                            blurDp = 0,
+                            lightGlyphs = livePalette.lightGlyphs,
+                            fontSize = 17.sp,
+                            modifier = Modifier.weight(1f).height(34.dp),
+                        )
                     }
                 }
             }
 
-            if (lowContrastColor != null) {
-                val ratio = ThemePalette.contrastRatio(lowContrastColor, theme, opacity, hasImage, settings.imageLuma)
-                Label("Low contrast (${String.format("%.1f", ratio)}:1) — may be hard to read", size = 13, muted = true, lines = 2)
+            if (lowContrast) {
+                Label("Low contrast (${String.format("%.1f", contrastRatio)}:1) — may be hard to read", size = 13, muted = true, lines = 2)
             }
 
             Box(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(10.dp)).background(track)
