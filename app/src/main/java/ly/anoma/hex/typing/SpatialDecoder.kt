@@ -222,9 +222,9 @@ internal class SpatialDecoder(val model: TypingModel) {
         }
         // A learned spelling absent from the bundled lexicon can still be what the taps meant. Its
         // letters must match the taps exactly; frequency on this device supplies its language score.
-        learned?.allWords(model.language).orEmpty().asSequence()
-            .filter { (w, _) -> w.length == typed.length && !w.equals(typed, ignoreCase = true) && w.all { model.code(it.lowercaseChar()) != 0 } }
-            .sortedByDescending { it.second }.take(12).forEach { (w, count) ->
+        learned?.wordsOfLength(model.language, typed.length).orEmpty().asSequence()
+            .filter { (w, _) -> !w.equals(typed, ignoreCase = true) && w.all { model.code(it.lowercaseChar()) != 0 } }
+            .take(12).forEach { (w, count) ->
                 var spatial = 0.0
                 for (i in w.indices) spatial += taps[i].cost[model.code(w[i].lowercaseChar())]
                 if (spatial.isFinite()) {

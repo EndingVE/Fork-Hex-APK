@@ -35,12 +35,20 @@ internal class LearnedModel(
     )
 
     private val lock = Any()
+    private val ioLock = Any()
     private val unigrams = HashMap<String, HashMap<String, Unigram>>()
     private val bigrams = HashMap<String, HashMap<String, HashMap<String, Bigram>>>()
     private val emails = HashMap<String, EmailEntry>()
     private val domains = HashMap<String, Int>()
     private val quick = LinkedHashMap<String, QuickEntry>()
     private val personalTokens = HashMap<String, PersonalToken>()
+    private val wordsByLength = HashMap<String, HashMap<Int, LinkedHashSet<String>>>()
+    private var unigramCount = 0
+    private var bigramCount = 0
+    private var unigramPrunePending = false
+    private var bigramPrunePending = false
+    @Volatile internal var revision = 0
+        private set
     @Volatile private var dirty = false
     @Volatile private var loaded = false
     @Volatile private var flushQueued = false
@@ -60,7 +68,8 @@ internal class LearnedModel(
 
     /** Reads and parses the whole file without holding [lock], then merges it into memory. Entries
      * written while the parse ran (for example an early keystroke) win over their older disk copy. */
-    fun loadSync() {
+    fun loadSync(force: Boolean = false) {
+        if (!force && loaded) return
         val parsed = Parsed()
         if (file.isFile) {
             try {
@@ -160,7 +169,34 @@ internal class LearnedModel(
                 }
             }
             rebuildDomainsLocked()
+            rebuildWordIndexLocked()
+            revision++
         }
+    }
+
+    private fun indexUnigramLocked(language: String, lower: String) {
+        wordsByLength.getOrPut(language) { HashMap() }
+            .getOrPut(lower.length) { LinkedHashSet() }
+            .add(lower)
+    }
+
+    private fun unindexUnigramLocked(language: String, lower: String) {
+        val byLength = wordsByLength[language] ?: return
+        val bucket = byLength[lower.length] ?: return
+        bucket.remove(lower)
+        if (bucket.isEmpty()) byLength.remove(lower.length)
+    }
+
+    private fun rebuildWordIndexLocked() {
+        wordsByLength.clear()
+        unigramCount = 0
+        for ((lang, map) in unigrams) {
+            unigramCount += map.size
+            for (lower in map.keys) indexUnigramLocked(lang, lower)
+        }
+        bigramCount = bigrams.values.sumOf { m -> m.values.sumOf { it.size } }
+        unigramPrunePending = unigramCount > trimLimit(MAX_UNIGRAMS)
+        bigramPrunePending = bigramCount > trimLimit(MAX_BIGRAMS)
     }
 
     private fun changed() {
@@ -185,7 +221,9 @@ internal class LearnedModel(
                 }
             } else {
                 langMap[lower] = Unigram(clean, weight, now)
-                trimUnigramsLocked()
+                unigramCount++
+                indexUnigramLocked(language, lower)
+                if (unigramCount > trimLimit(MAX_UNIGRAMS)) unigramPrunePending = true
             }
             if (prevLower != null && prevLower != lower) {
                 val langBi = bigrams.getOrPut(language) { HashMap() }
@@ -196,9 +234,11 @@ internal class LearnedModel(
                     bi.lastUsed = now
                 } else {
                     nextMap[lower] = Bigram(weight, now)
-                    trimBigramsLocked()
+                    bigramCount++
+                    if (bigramCount > trimLimit(MAX_BIGRAMS)) bigramPrunePending = true
                 }
             }
+            revision++
         }
         changed()
     }
@@ -316,6 +356,19 @@ internal class LearnedModel(
 
     fun allWords(language: String): List<Pair<String, Int>> = synchronized(lock) {
         unigrams[language]?.values?.filter { it.count >= 2 }?.map { it.display to it.count }.orEmpty()
+    }
+
+    /** Learned words of exactly [length], selected through the length index so decoders do not copy
+     * and scan the whole learned lexicon for every key or glide. */
+    fun wordsOfLength(language: String, length: Int): List<Pair<String, Int>> = synchronized(lock) {
+        val keys = wordsByLength[language]?.get(length) ?: return emptyList()
+        val langMap = unigrams[language] ?: return emptyList()
+        keys.asSequence()
+            .mapNotNull { langMap[it] }
+            .filter { it.count >= 2 }
+            .map { it.display to it.count }
+            .sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first.lowercase() })
+            .toList()
     }
 
     fun nextWords(language: String, previous: String?, limit: Int = 3): List<String> {
@@ -473,52 +526,84 @@ internal class LearnedModel(
         background.execute { flush() }
     }
 
+    private data class UnigramRow(val lang: String, val lower: String, val display: String, val count: Int, val lastUsed: Long)
+    private data class BigramRow(val lang: String, val prev: String, val next: String, val count: Int, val lastUsed: Long)
+    private data class EmailRow(val lower: String, val email: String, val count: Int, val lastUsed: Long)
+    private data class QuickRow(val label: String, val value: String)
+    private data class TokenRow(val normalized: String, val display: String, val count: Int, val session: String, val lastUsed: Long)
+
+    private class Snapshot {
+        val unigrams = ArrayList<UnigramRow>()
+        val bigrams = ArrayList<BigramRow>()
+        val emails = ArrayList<EmailRow>()
+        val quick = ArrayList<QuickRow>()
+        val tokens = ArrayList<TokenRow>()
+    }
+
     fun flush() {
-        val snapshot: String
-        synchronized(lock) {
-            if (!dirty) return
-            snapshot = buildString {
-                append("HXLM\t1\n")
+        synchronized(ioLock) {
+            val snap = Snapshot()
+            synchronized(lock) {
+                if (!dirty && !unigramPrunePending && !bigramPrunePending) return
+                if (unigramPrunePending) {
+                    trimUnigramsLocked()
+                    revision++
+                    unigramPrunePending = false
+                }
+                if (bigramPrunePending) {
+                    trimBigramsLocked()
+                    bigramPrunePending = false
+                }
+                // Copy the primitive rows while mutations are stopped, then release readers for the much
+                // slower string building and atomic file replace below.
                 for ((lang, map) in unigrams) {
-                    for ((lower, u) in map) {
-                        append("U\t").append(sanitize(lang)).append('\t').append(sanitize(lower))
-                            .append('\t').append(sanitize(u.display)).append('\t')
-                            .append(u.count).append('\t').append(u.lastUsed).append('\n')
-                    }
+                    for ((lower, u) in map) snap.unigrams.add(UnigramRow(lang, lower, u.display, u.count, u.lastUsed))
                 }
                 for ((lang, prevMap) in bigrams) {
                     for ((prev, nextMap) in prevMap) {
-                        for ((next, b) in nextMap) {
-                            append("B\t").append(sanitize(lang)).append('\t').append(sanitize(prev))
-                                .append('\t').append(sanitize(next)).append('\t')
-                                .append(b.count).append('\t').append(b.lastUsed).append('\n')
-                        }
+                        for ((next, b) in nextMap) snap.bigrams.add(BigramRow(lang, prev, next, b.count, b.lastUsed))
                     }
                 }
-                for ((lower, e) in emails) {
-                    append("E\t").append(sanitize(lower)).append('\t').append(sanitize(e.email))
+                for ((lower, e) in emails) snap.emails.add(EmailRow(lower, e.email, e.count, e.lastUsed))
+                for ((_, q) in quick) snap.quick.add(QuickRow(q.label, q.value))
+                for ((_, t) in personalTokens) snap.tokens.add(TokenRow(t.normalized, t.display, t.count, t.lastSessionId, t.lastUsed))
+                dirty = false
+            }
+            val snapshot = buildString {
+                append("HXLM\t1\n")
+                for (u in snap.unigrams) {
+                    append("U\t").append(sanitize(u.lang)).append('\t').append(sanitize(u.lower))
+                        .append('\t').append(sanitize(u.display)).append('\t')
+                        .append(u.count).append('\t').append(u.lastUsed).append('\n')
+                }
+                for (b in snap.bigrams) {
+                    append("B\t").append(sanitize(b.lang)).append('\t').append(sanitize(b.prev))
+                        .append('\t').append(sanitize(b.next)).append('\t')
+                        .append(b.count).append('\t').append(b.lastUsed).append('\n')
+                }
+                for (e in snap.emails) {
+                    append("E\t").append(sanitize(e.lower)).append('\t').append(sanitize(e.email))
                         .append('\t').append(e.count).append('\t').append(e.lastUsed).append('\n')
                 }
-                for ((_, q) in quick) {
+                for (q in snap.quick) {
                     append("Q\t").append(sanitize(q.label)).append('\t').append(sanitize(q.value)).append('\n')
                 }
-                for ((_, t) in personalTokens) {
+                for (t in snap.tokens) {
                     append("T\t").append(sanitize(t.normalized)).append('\t').append(sanitize(t.display)).append('\t')
-                        .append(t.count).append('\t').append(sanitize(t.lastSessionId)).append('\t').append(t.lastUsed).append('\n')
+                        .append(t.count).append('\t').append(sanitize(t.session)).append('\t').append(t.lastUsed).append('\n')
                 }
             }
-            dirty = false
-        }
-        try {
-            file.parentFile?.mkdirs()
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(snapshot, Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                file.writeText(snapshot, Charsets.UTF_8)
-                tmp.delete()
+            try {
+                file.parentFile?.mkdirs()
+                val tmp = File(file.parentFile, file.name + ".tmp")
+                tmp.writeText(snapshot, Charsets.UTF_8)
+                if (!tmp.renameTo(file)) {
+                    file.writeText(snapshot, Charsets.UTF_8)
+                    tmp.delete()
+                }
+            } catch (_: Exception) {
+                synchronized(lock) { dirty = true }
             }
-        } catch (_: Exception) {
-            synchronized(lock) { dirty = true }
         }
     }
 
@@ -527,18 +612,26 @@ internal class LearnedModel(
         val hasQuick: Boolean
         synchronized(lock) {
             generation++
+            revision++
             unigrams.clear()
             bigrams.clear()
             emails.clear()
             domains.clear()
             personalTokens.clear()
+            wordsByLength.clear()
+            unigramCount = 0
+            bigramCount = 0
+            unigramPrunePending = false
+            bigramPrunePending = false
             hasQuick = quick.isNotEmpty()
             dirty = hasQuick
         }
-        if (hasQuick) flush() else try {
-            file.delete()
-            File(file.parentFile, file.name + ".tmp").delete()
-        } catch (_: Exception) {
+        if (hasQuick) flush() else synchronized(ioLock) {
+            try {
+                file.delete()
+                File(file.parentFile, file.name + ".tmp").delete()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -551,8 +644,8 @@ internal class LearnedModel(
     }
 
     private fun trimUnigramsLocked() {
-        var total = unigrams.values.sumOf { it.size }
-        if (total <= MAX_UNIGRAMS) return
+        var total = unigramCount
+        if (total <= trimLimit(MAX_UNIGRAMS)) return
         val all = ArrayList<Triple<String, String, Unigram>>(total)
         for ((lang, map) in unigrams) for ((k, v) in map) all.add(Triple(lang, k, v))
         all.sortWith(compareBy<Triple<String, String, Unigram>> { it.third.count }.thenBy { it.third.lastUsed })
@@ -560,13 +653,15 @@ internal class LearnedModel(
         while (total > MAX_UNIGRAMS && i < all.size) {
             val (lang, k, _) = all[i++]
             unigrams[lang]?.remove(k)
+            unindexUnigramLocked(lang, k)
+            unigramCount--
             total--
         }
     }
 
     private fun trimBigramsLocked() {
-        var total = bigrams.values.sumOf { m -> m.values.sumOf { it.size } }
-        if (total <= MAX_BIGRAMS) return
+        var total = bigramCount
+        if (total <= trimLimit(MAX_BIGRAMS)) return
         val all = ArrayList<Pair<Triple<String, String, String>, Bigram>>(total)
         for ((lang, m) in bigrams) for ((p, nm) in m) for ((n, b) in nm) all.add(Triple(lang, p, n) to b)
         all.sortWith(compareBy<Pair<Triple<String, String, String>, Bigram>> { it.second.count }.thenBy { it.second.lastUsed })
@@ -574,11 +669,28 @@ internal class LearnedModel(
         while (total > MAX_BIGRAMS && i < all.size) {
             val (key, _) = all[i++]
             bigrams[key.first]?.get(key.second)?.remove(key.third)
+            bigramCount--
             total--
         }
     }
 
-    private fun sanitize(s: String) = s.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
+    private fun sanitize(s: String): String {
+        var first = -1
+        for (i in s.indices) {
+            val c = s[i]
+            if (c == '\t' || c == '\n' || c == '\r') { first = i; break }
+        }
+        if (first < 0) return s
+        val out = StringBuilder(s.length)
+        out.append(s, 0, first)
+        for (i in first until s.length) {
+            val c = s[i]
+            out.append(if (c == '\t' || c == '\n' || c == '\r') ' ' else c)
+        }
+        return out.toString()
+    }
+
+    private fun trimLimit(maximum: Int) = maximum + maximum / 10
 
     companion object {
         const val MAX_UNIGRAMS = 5_000
