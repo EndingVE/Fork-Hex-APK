@@ -9,6 +9,8 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
 internal object OrukeetEngine {
+    private data class LoadResult(val recognizer: OfflineRecognizer?, val created: Boolean)
+
     private val lock = Any()
     private var recognizer: OfflineRecognizer? = null
     private var loadedKey: String? = null
@@ -29,26 +31,40 @@ internal object OrukeetEngine {
         }
     }
 
-    fun prewarm(dir: File, threads: Int): Boolean {
+    fun prewarm(dir: File, threads: Int): Boolean = prewarm(dir, threads, Long.MAX_VALUE)
+
+    fun prewarm(dir: File, threads: Int, generation: Long): Boolean {
+        if (isCancelled(generation)) return false
         synchronized(lock) {
-            return try {
-                ensureLoadedLocked(dir, threads) != null
+            if (isCancelled(generation)) return false
+            val loaded = try {
+                ensureLoadedLocked(dir, threads)
             } catch (_: Throwable) {
                 releaseLocked()
-                false
+                return false
             }
+            if (isCancelled(generation)) {
+                if (loaded.created) releaseLocked()
+                return false
+            }
+            return loaded.recognizer != null
         }
     }
 
-    fun decode(dir: File, pcm: ShortArray, count: Int, threads: Int, generation: Long): String? {
-        if (count < 1 || count > pcm.size || isCancelled(generation)) return null
-        val floats = FloatArray(count) { i -> pcm[i] / 32768.0f }
+    fun decode(dir: File, pcm: ShortArray, count: Int, threads: Int, generation: Long): String? =
+        decode(dir, pcm, 0, count, count, threads, generation)
+
+    fun decode(dir: File, pcm: ShortArray, offset: Int, count: Int, minSamples: Int, threads: Int, generation: Long): String? {
+        if (count < 1 || offset < 0 || count > pcm.size - offset || isCancelled(generation)) return null
+        val inputCount = maxOf(count, minSamples)
+        val floats = FloatArray(inputCount)
+        for (i in 0 until count) floats[i] = pcm[offset + i] * (1.0f / 32768.0f)
         if (isCancelled(generation)) return null
 
         synchronized(lock) {
             if (isCancelled(generation)) return null
             val rec = try {
-                ensureLoadedLocked(dir, threads)
+                ensureLoadedLocked(dir, threads).recognizer
             } catch (_: Throwable) {
                 releaseLocked()
                 return null
@@ -73,17 +89,17 @@ internal object OrukeetEngine {
         }
     }
 
-    private fun ensureLoadedLocked(dir: File, threads: Int): OfflineRecognizer? {
+    private fun ensureLoadedLocked(dir: File, threads: Int): LoadResult {
         val encoder = File(dir, "encoder.int8.onnx")
         val decoder = File(dir, "decoder.int8.onnx")
         val joiner = File(dir, "joiner.int8.onnx")
         val tokens = File(dir, "tokens.txt")
         val files = listOf(encoder, decoder, joiner, tokens)
-        if (!files.all { it.isFile }) return null
+        if (!files.all { it.isFile }) return LoadResult(null, created = false)
 
         val clampedThreads = threads.coerceIn(1, 4)
         val key = "${dir.absolutePath}:$clampedThreads:${files.joinToString(":") { "${it.length()}:${it.lastModified()}" }}"
-        if (recognizer != null && loadedKey == key) return recognizer
+        if (recognizer != null && loadedKey == key) return LoadResult(recognizer, created = false)
 
         releaseLocked()
         val config = OfflineRecognizerConfig(
@@ -105,7 +121,7 @@ internal object OrukeetEngine {
         val created = OfflineRecognizer(assetManager = null, config = config)
         recognizer = created
         loadedKey = key
-        return created
+        return LoadResult(created, created = true)
     }
 
     private fun releaseLocked() {

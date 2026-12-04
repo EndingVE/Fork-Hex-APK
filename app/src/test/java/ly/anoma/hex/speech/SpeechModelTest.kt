@@ -228,6 +228,20 @@ class SpeechModelTest {
         assertEquals(671_476_984L, ModelStore.ORUKEET_FILES.sumOf { it.size })
     }
 
+    @Test fun idleUnloadIsLongOnlyWhenMemoryIsComfortable() {
+        val comfortable = SpeechMemoryPolicy.COMFORTABLE_MEMORY_BYTES
+        assertEquals(180_000L, SpeechMemoryPolicy.idleUnloadMs(comfortable + 1, lowMemory = false))
+        assertEquals(45_000L, SpeechMemoryPolicy.idleUnloadMs(comfortable, lowMemory = false))
+        assertEquals(45_000L, SpeechMemoryPolicy.idleUnloadMs(comfortable + 1, lowMemory = true))
+        assertEquals(45_000L, SpeechMemoryPolicy.idleUnloadMs(comfortable - 1, lowMemory = false))
+    }
+
+    @Test fun orukeetIsRetainedForWhisperOnlyAboveTheLargerMemoryThreshold() {
+        val threshold = SpeechMemoryPolicy.RETAIN_ORUKEET_MEMORY_BYTES
+        assertTrue(SpeechMemoryPolicy.retainOrukeetForWhisper(threshold + 1))
+        assertFalse(SpeechMemoryPolicy.retainOrukeetForWhisper(threshold))
+    }
+
     private fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 }
