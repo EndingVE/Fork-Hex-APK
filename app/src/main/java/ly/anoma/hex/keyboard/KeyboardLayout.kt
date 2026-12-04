@@ -118,6 +118,15 @@ internal object KeyboardMetrics {
     const val EMOJI_TITLE = 24f
     /** Gboard's emoji panel stands this much taller than its keyboard (Pixel 8 emulator: 325 px). */
     const val EMOJI_GROW = 124f
+    const val MEDIA_HEADER = 40f
+    const val MEDIA_CATEGORIES = 36f
+    const val MEDIA_EMOJI_CELL = 42f
+    const val MEDIA_EMOJI_TEXT = 22.5f
+    const val MEDIA_EMOJI_PAD = 9f
+    const val MEDIA_GIF_RADIUS = 10f
+    const val MEDIA_SEARCH_ROWS = 2.5f
+    const val KEYCAP_SOFT_CORNER = 8f
+    const val KEYCAP_GLASS_CORNER = 10f
 
     /** Cells across the letter rows: the longer of rows 1 and 2. */
     fun columns(lines: List<String>) = maxOf(lines[0].length, lines[1].length)

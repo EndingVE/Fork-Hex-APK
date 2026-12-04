@@ -19,6 +19,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import ly.anoma.hex.R
 import ly.anoma.hex.speech.SpeechPhase
+import ly.anoma.hex.typing.EmojiPrediction
 import ly.anoma.hex.typing.Suggestion
 import ly.anoma.hex.useInter
 import kotlin.math.hypot
@@ -44,9 +45,9 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     private fun dp(value: Int) = (value * density).roundToInt()
     private fun px(value: Float) = (value * density).roundToInt()
     private fun color(id: Int) = context.getColor(id)
-    private val ink = look.letter
-    private val quiet = look.quiet
-    private val key = look.key
+    private val ink get() = look.letter
+    private val quiet get() = look.quiet
+    private val key get() = look.key
     private val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     /** The height setting: the strip and what sits in it scale by [HeightFit.strip] (never under a 40 dp touch target), glyphs by its square root; widths stay. */
     private val fit = look.fit(context)
@@ -66,12 +67,17 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     private val words = List(3) { TextView(context) }
     private val dividers = List(2) { View(context) }
     private var offered = arrayOfNulls<String>(3)
+    private var emojiPrediction: EmojiPrediction? = null
+    private val emojiHintView = FadeFrame()
+    private val emojiHintText = TextView(context)
+    private var activeNotice: String? = null
+    private val clearNotice = Runnable { activeNotice = null; update() }
     private val menuKey = TextView(context)
     private val menuDotsKey = FadeFrame()
     private val menuDotsIcon = icon(R.drawable.ic_menu_dots)
 
     private val well = FrameLayout(context)
-    private val scope = DotScopeView(context, look)
+    private var scope = DotScopeView(context, look)
     private val cancelKey = FadeFrame()
     private val cancelIcon = icon(R.drawable.ic_cancel)
     private val hexKey = FadeFrame(fades = !look.flat)
@@ -84,10 +90,11 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     // the wave in the well and the strip's cross-fade; a Choreographer loop runs only while it moves.
     private var motion = DictationMotion(reduced = !ValueAnimator.areAnimatorsEnabled())
     private val glyph = HexGlyphView(context, look) { motion }
-    private val waveView = WaveView(context, look) { motion }
+    private var waveView = WaveView(context, look) { motion }
     private val busy = TextView(context)
     private var lastFrame = 0L
     private var running = false
+    private var waveWasDrawn = false
     private val frame = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             val dt = if (lastFrame == 0L) 16.667f else ((frameTimeNanos - lastFrame) / 1_000_000f).coerceIn(0f, 100f)
@@ -147,6 +154,20 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             slotRow.addView(slotViews[i], LinearLayout.LayoutParams(0, -1, 1f))
         }
         idleRow.addView(slotRow, LinearLayout.LayoutParams(0, -1, 1f))
+        emojiHintText.apply {
+            textSize = 20f * glyphScale
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            maxLines = 1
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        emojiHintView.apply {
+            isFocusable = true
+            visibility = GONE
+            setOnClickListener { emojiPrediction?.emoji?.let(ime.engine::pickEmoji) }
+            addView(emojiHintText, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        }
+        idleRow.addView(emojiHintView, LinearLayout.LayoutParams(dp(38), -1))
         menuKey.apply {
             useInter(550); gravity = Gravity.CENTER; textSize = 14f * glyphScale; setTextColor(ink); look.shadowed(this)
             setOnClickListener { if (choosing) host.closeMenu() else host.openMenu() }
@@ -212,6 +233,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     private fun hexTouch(v: View, e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (idle) ime.prewarmSpeech()
                 held = false; tracking = true; originX = e.x; originY = e.y; v.isPressed = true
                 postDelayed(hold, 350)
             }
@@ -236,6 +258,10 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
      * in quotes on the left, then the fix (in a chip) or the likeliest word in the middle. Without it,
      * the likeliest word takes the middle, the next the left, as Gboard and iPhone place them. */
     fun suggestions(slots: List<Suggestion>) {
+        if (slots.isNotEmpty() && activeNotice != null) {
+            removeCallbacks(clearNotice)
+            activeNotice = null
+        }
         val shown = arrayOfNulls<Suggestion>(3)
         if (slots.any { it.kind == Suggestion.Kind.Typed }) slots.take(3).forEachIndexed { i, slot -> shown[i] = slot }
         else { shown[1] = slots.getOrNull(0); shown[0] = slots.getOrNull(1); shown[2] = slots.getOrNull(2) }
@@ -267,10 +293,72 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         dividers[1].visibility = if (look.flat || chip == 1 || chip == 2) INVISIBLE else VISIBLE
         update()
     }
+
+    fun emojiPrediction(prediction: EmojiPrediction?) {
+        emojiPrediction = prediction
+        update()
+    }
+
+    fun showNotice(text: String) {
+        removeCallbacks(clearNotice)
+        activeNotice = text
+        update()
+        postDelayed(clearNotice, NOTICE_DURATION_MS)
+    }
+
+    fun applyLook() {
+        statusText.setTextColor(quiet)
+        look.shadowed(statusText)
+        for (i in 0..2) {
+            val w = words[i]
+            val typed = offered[i]?.let { w.text?.toString() == context.getString(R.string.keyboard_literal, it) } == true
+            w.setTextColor(if (look.flat && i == 1 && !typed) look.active else ink)
+            look.shadowed(w)
+            fixLines[i].setBackgroundColor(look.accent)
+            if (w.background != null && !look.flat) w.background = fixChip()
+        }
+        dividers.forEach { it.setBackgroundColor(look.rule) }
+        menuKey.setTextColor(ink)
+        look.shadowed(menuKey)
+        menuDotsIcon.imageTintList = ColorStateList.valueOf(ink)
+        cancelIcon.imageTintList = ColorStateList.valueOf(ink)
+        busy.setTextColor(quiet)
+        look.shadowed(busy)
+        if (!look.flat) {
+            well.background = shape(look.well, pill / 2f)
+            mark.imageTintList = ColorStateList.valueOf(ink)
+            check.imageTintList = ColorStateList.valueOf(ink)
+            spinner.indeterminateTintList = ColorStateList.valueOf(ink)
+            well.removeView(scope)
+            scope = DotScopeView(context, look)
+            well.addView(scope, LayoutParams(-1, -1).apply { marginStart = dp(10); marginEnd = dp(10) })
+            hexFace.background = if (idle) pressable(android.graphics.Color.TRANSPARENT) else pressable(key)
+        } else {
+            well.removeView(waveView)
+            waveView = WaveView(context, look) { motion }
+            well.addView(waveView, 0, LayoutParams(-1, -1).apply { marginStart = dp(14); marginEnd = dp(14) })
+            if (motion.wave > 0.002f) waveView.invalidate()
+            glyph.invalidate()
+        }
+        update()
+    }
+
     fun update() {
-        val show = (idle || look.flat) && !choosing && offered.any { it != null }
+        val notice = if (idle && !choosing) activeNotice else null
+        val show = (idle || look.flat) && !choosing && notice == null && offered.any { it != null }
         slotRow.visibility = if (show) VISIBLE else GONE
-        val showHint = idle && !show && FlatChrome.showIdleHint(look.flat, choosing)
+        val pred = if (idle && !choosing && notice == null) emojiPrediction else null
+        emojiHintView.visibility = if (pred != null) VISIBLE else GONE
+        if (pred != null) {
+            emojiHintText.text = pred.emoji
+            emojiHintView.contentDescription = context.getString(R.string.keyboard_suggest, pred.emoji)
+        }
+        val showHint = notice != null || (idle && !show && FlatChrome.showIdleHint(look.flat, choosing))
+        if (notice != null) {
+            statusText.text = notice
+        } else if (!choosing) {
+            statusText.text = hint
+        }
         // Keep statusText INVISIBLE (rather than GONE) on flat idle so menuDotsKey stays beside the mic.
         statusText.visibility = when {
             showHint -> VISIBLE
@@ -337,6 +425,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
 
     override fun onDetachedFromWindow() {
         Choreographer.getInstance().removeFrameCallback(frame); running = false; lastFrame = 0L
+        removeCallbacks(clearNotice)
         super.onDetachedFromWindow()
     }
 
@@ -354,7 +443,15 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         val grow = if (motion.reduced) 1f else 0.78f + 0.22f * strip
         cancelIcon.scaleX = grow; cancelIcon.scaleY = grow
         busy.alpha = (shown - motion.wave.coerceIn(0f, 1f)).coerceIn(0f, 1f)
-        waveView.invalidate(); glyph.invalidate()
+        val waveActive = motion.wave > 0.002f && (!idle || running)
+        if (waveActive || (waveWasDrawn && (running || motion.wave > 0.002f))) {
+            waveWasDrawn = motion.wave > 0.002f
+            waveView.invalidate()
+        } else if (waveWasDrawn && motion.wave <= 0.002f) {
+            waveWasDrawn = false
+            waveView.invalidate()
+        }
+        glyph.invalidate()
     }
     /** Before [status]: this phase's hint and whether it is idle, so the caller can close the menu first. */
     fun prepare(phase: SpeechPhase, hint: String) { this.hint = hint; idle = phase == SpeechPhase.Idle }
@@ -401,5 +498,9 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     private fun pressable(fill: Int) = android.graphics.drawable.StateListDrawable().apply {
         addState(intArrayOf(android.R.attr.state_pressed), GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(look.pressed) })
         addState(intArrayOf(), GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(fill) })
+    }
+
+    private companion object {
+        const val NOTICE_DURATION_MS = 2_800L
     }
 }
