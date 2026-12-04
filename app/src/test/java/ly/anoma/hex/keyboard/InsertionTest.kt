@@ -9,7 +9,9 @@ import ly.anoma.hex.speech.SpokenCleanup
 import ly.anoma.hex.speech.SpokenPunctuation
 import ly.anoma.hex.speech.SpokenText
 import ly.anoma.hex.speech.SpeechOptions
-import ly.anoma.hex.speech.Style
+import ly.anoma.hex.speech.AiEditorContext
+import ly.anoma.hex.speech.AiPreset
+import ly.anoma.hex.speech.LocalFormat
 
 class InsertionTest {
     @Test fun replacesASelectedWordWithoutJoiningItsNeighbours() {
@@ -24,16 +26,13 @@ class InsertionTest {
         assertEquals("", insertion(" \n ", 'a', 'b'))
     }
 
-    @Test fun stylesChangeWhatReachesTheEditor() {
-        fun render(text: String, style: Style) = insertion(
-            SpokenText.format(text, SpeechOptions(style, DictationLanguage.English, true, false)), null, null)
-        assertEquals("Can you send it Thursday.", render("Can you, um, send it Tuesday, no wait, Thursday.", Style.Polished))
-        assertEquals("see you soon", render("Um, see you soon.", Style.Casual))
-        assertEquals("- Buy milk\n- Call Sam", render("bullet buy milk next bullet call Sam", Style.Notes))
-        assertEquals("Um, Tuesday, sorry, Thursday.", render("Um, Tuesday, sorry, Thursday.", Style.Verbatim))
-        assertEquals("Das ist eh egal.", SpokenText.format("Äh, das ist eh egal.",
-            SpeechOptions(Style.Polished, DictationLanguage.German, false, false)))
+    @Test fun localFormatsChangeWhatReachesTheEditor() {
+        fun render(text: String, format: LocalFormat) = insertion(pipeline(text, format), null, null)
+        assertEquals("Can you send it Thursday.", render("Can you, um, send it Tuesday, no wait, Thursday.", LocalFormat.Prose))
+        assertEquals("- Buy milk\n- Call Sam", render("bullet buy milk next bullet call Sam", LocalFormat.Notes))
+        assertEquals("Das ist eh egal.", pipeline("Äh, das ist eh egal.", LocalFormat.Prose, DictationLanguage.German))
     }
+
     @Test fun removesOnlyAnchoredRepairsAndPreservesNegation() {
         assertEquals("Meet at 4pm?", SpokenCleanup.clean("Meet at 3pm, actually 4pm?", "en"))
         assertEquals("I didn't say Friday.", SpokenCleanup.clean("I didn't say Friday.", "en"))
@@ -48,39 +47,38 @@ class InsertionTest {
         assertEquals("Det er torsdag.", SpokenCleanup.clean("Det er tirsdag, nei, torsdag.", "no"))
     }
 
-    // iOS TranscriptCleanupTests: the styles, End with a period and Lowercase.
-    private fun styled(text: String, style: Style = Style.Polished, language: String? = null, period: Boolean = true) =
-        SpokenText.style(text, style, language, period)
-    private fun pipeline(text: String, style: Style, spoken: DictationLanguage = DictationLanguage.English, lowercase: Boolean = false) =
-        SpokenText.format(text, SpeechOptions(style, spoken, false, false, lowercase))
+    // iOS TranscriptCleanupTests: the local formats, End with a period and Lowercase.
+    private fun styled(text: String, format: LocalFormat = LocalFormat.Prose, language: String? = null, period: Boolean = true) =
+        SpokenText.style(text, format, language, period)
+    private fun pipeline(text: String, format: LocalFormat, spoken: DictationLanguage = DictationLanguage.English, lowercase: Boolean = false) =
+        SpokenText.format(text, SpeechOptions(
+            spoken = spoken,
+            lowercase = lowercase,
+            aiPreset = if (format == LocalFormat.Notes) AiPreset.Checklist else AiPreset.Auto,
+        ))
 
-    @Test fun stylesKeepAnAddressWhole() {
+    @Test fun formatsKeepAnAddressWhole() {
         assertEquals("john@gmail.com", styled("john@gmail.com"))
         assertEquals("Send it to john@gmail.com.", styled("send it to john@gmail.com"))
         assertEquals("john@gmail.com is mine. Call me.", styled("john@gmail.com is mine. call me"))
-        assertEquals("mail john@gmail.com", styled("Mail john@gmail.com", Style.Casual))
-        assertEquals("- john@gmail.com\n- Call Ravi", styled("bullet john@gmail.com bullet call Ravi", Style.Notes))
+        assertEquals("- john@gmail.com\n- Call Ravi", styled("bullet john@gmail.com bullet call Ravi", LocalFormat.Notes))
         assertEquals("Hello. World! Ok? Yes.", styled("Hello. world! ok? yes"))
     }
-    @Test fun stylesTrimSpanishAndGermanHesitations() {
+    @Test fun formatsTrimSpanishAndGermanHesitations() {
         assertEquals("Creo que sí, pero no estoy seguro.", styled("Mmm, creo que sí, eh, pero no estoy seguro.", language = "es-ES"))
         assertEquals("¿Qué tal? Padre e hijo.", styled("Eh, ¿qué tal? Padre e hijo.", language = "es-ES"))
         assertEquals("Das ist eh egal.", styled("Äh, das ist eh egal.", language = "de-DE"))
-        assertEquals("Eh, nos vemos.", styled("Eh, nos vemos.", Style.Verbatim, "es-ES"))
     }
-    @Test fun stylesDifferOnOrdinaryShortDictation() {
-        fun all(text: String) = Style.entries.map { styled(text, it) }
-        assertEquals(listOf("Sounds good, see you at 5.", "sounds good, see you at 5", "Sounds good, see you at 5",
-            "Sounds good, see you at 5."), all("Sounds good, see you at 5."))
-        assertEquals(listOf("Buy milk. Call the dentist. Book the flights.", "buy milk. call the dentist. book the flights",
-            "- Buy milk\n- Call the dentist\n- Book the flights", "Um, buy milk. Call the dentist. Book the flights."),
-            all("Um, buy milk. Call the dentist. Book the flights."))
-        assertEquals(listOf("I'll be there in 10.", "i'll be there in 10", "I'll be there in 10", "I'll be there in 10."),
-            all("I'll be there in 10."))
-        assertEquals(listOf("I'm running late start without me.", "i'm running late start without me",
-            "I'm running late start without me", "i'm running late start without me"), all("i'm running late start without me"))
+    @Test fun localFormatsDifferOnOrdinaryShortDictation() {
+        fun both(text: String) = listOf(styled(text, LocalFormat.Prose), styled(text, LocalFormat.Notes))
+        assertEquals(listOf("Sounds good, see you at 5.", "Sounds good, see you at 5"), both("Sounds good, see you at 5."))
+        assertEquals(listOf("Buy milk. Call the dentist. Book the flights.", "- Buy milk\n- Call the dentist\n- Book the flights"),
+            both("Um, buy milk. Call the dentist. Book the flights."))
+        assertEquals(listOf("I'll be there in 10.", "I'll be there in 10"), both("I'll be there in 10."))
+        assertEquals(listOf("I'm running late start without me.", "I'm running late start without me"),
+            both("i'm running late start without me"))
     }
-    @Test fun polishedWritesFullSentences() {
+    @Test fun proseWritesFullSentences() {
         assertEquals("I think I'll go, it's fine.", styled("erm i think i'll go, it's fine"))
         assertEquals("First line.\nSecond line.", styled("first line\nsecond line"))
         assertEquals("Shopping list:", styled("Shopping list:"))
@@ -89,31 +87,19 @@ class InsertionTest {
         assertEquals("I ragazzi.", styled("i ragazzi", language = "it-IT"))
         assertEquals("Dimmi i nomi.", styled("dimmi i nomi", language = "it-IT"))
     }
-    @Test fun casualTexts() {
-        assertEquals("yeah i'll text John about the iPhone order tomorrow",
-            styled("Yeah, I'll text John about the iPhone order tomorrow.", Style.Casual))
-        assertEquals("i think i can, i.e. maybe", styled("I think I can, i.e. maybe.", Style.Casual))
-        assertEquals("ok can you send me the deck?", styled("OK, can you send me the deck?", Style.Casual))
-        assertEquals("NASA launched it. wow!", styled("NASA launched it. Wow!", Style.Casual))
-        assertEquals("iPhone is charged", styled("iPhone is charged.", Style.Casual))
-        assertEquals("one. two. three. four.", styled("One. Two. Three. Four.", Style.Casual))
-        assertEquals("hi.\nsee you.", styled("Hi.\nSee you.", Style.Casual))
-        assertEquals("sí, claro", styled("Sí, claro.", Style.Casual, "es-ES"))
-        assertEquals("好的，明天见", styled("好的，明天见。", Style.Casual, "zh-CN"))
-    }
     @Test fun notesListSeveralItemsConcisely() {
-        assertEquals("Call the dentist tomorrow at 9", styled("Call the dentist tomorrow at 9.", Style.Notes))
-        assertEquals("Can you send the deck?", styled("Can you send the deck?", Style.Notes))
-        assertEquals("I'll call Ravi", styled("Yeah, I'll call Ravi.", Style.Notes))
-        assertEquals("- Buy milk\n- Call the dentist", styled("So, first, buy milk. And then call the dentist.", Style.Notes))
-        assertEquals("Shopping list:\n- Eggs\n- Milk\n- Bread", styled("Shopping list: eggs, milk, and bread.", Style.Notes))
-        assertEquals("- Dr. Patel called\n- Call her back", styled("Dr. Patel called. Call her back.", Style.Notes))
-        assertEquals("Note: the build is green", styled("Note: the build is green.", Style.Notes))
-        assertEquals("Todo\n- Ship it. Then tag it\n- Tell Ravi", styled("todo bullet ship it. Then tag it bullet tell Ravi", Style.Notes))
-        assertEquals("- 买牛奶\n- 给妈妈打电话", styled("买牛奶。给妈妈打电话。", Style.Notes, "zh-CN"))
+        assertEquals("Call the dentist tomorrow at 9", styled("Call the dentist tomorrow at 9.", LocalFormat.Notes))
+        assertEquals("Can you send the deck?", styled("Can you send the deck?", LocalFormat.Notes))
+        assertEquals("I'll call Ravi", styled("Yeah, I'll call Ravi.", LocalFormat.Notes))
+        assertEquals("- Buy milk\n- Call the dentist", styled("So, first, buy milk. And then call the dentist.", LocalFormat.Notes))
+        assertEquals("Shopping list:\n- Eggs\n- Milk\n- Bread", styled("Shopping list: eggs, milk, and bread.", LocalFormat.Notes))
+        assertEquals("- Dr. Patel called\n- Call her back", styled("Dr. Patel called. Call her back.", LocalFormat.Notes))
+        assertEquals("Note: the build is green", styled("Note: the build is green.", LocalFormat.Notes))
+        assertEquals("Todo\n- Ship it. Then tag it\n- Tell Ravi", styled("todo bullet ship it. Then tag it bullet tell Ravi", LocalFormat.Notes))
+        assertEquals("- 买牛奶\n- 给妈妈打电话", styled("买牛奶。给妈妈打电话。", LocalFormat.Notes, "zh-CN"))
     }
     @Test fun endWithAPeriodOff() {
-        fun open(text: String, style: Style = Style.Polished, language: String = "en-US") = styled(text, style, language, false)
+        fun open(text: String, format: LocalFormat = LocalFormat.Prose, language: String = "en-US") = styled(text, format, language, false)
         assertEquals("I think I'll go, it's fine", open("erm i think i'll go, it's fine"))
         assertEquals("Sounds good. See you at 5", open("Sounds good. See you at 5."))
         assertEquals("Can you send the deck?", open("Can you send the deck?"))
@@ -124,38 +110,30 @@ class InsertionTest {
         assertEquals("We moved to the U.S.", open("We moved to the U.S."))
         assertEquals("Email john@gmail.com", open("Email john@gmail.com."))
         assertEquals("First line\nSecond line", open("first line\nsecond line."))
-        assertEquals("好的，明天见", open("好的，明天见。", Style.Polished, "zh-CN"))
-        assertEquals("好的，明天见", open("好的，明天见", Style.Polished, "zh-CN"))
-        assertEquals("你今天来吗？", open("你今天来吗？", Style.Polished, "zh-CN"))
-        assertEquals("太好了！", open("太好了！", Style.Polished, "zh-CN"))
-        assertEquals("我到了。你在哪里", open("我到了。你在哪里。", Style.Polished, "zh-CN"))
-        assertEquals("「わかりました」", open("「わかりました。」", Style.Polished, "ja-JP"))
-        assertEquals("one. two. three. four", open("One. Two. Three. Four.", Style.Casual))
-        assertEquals("hi\nsee you", open("Hi.\nSee you.", Style.Casual))
-        assertEquals("Call the dentist tomorrow at 9", open("Call the dentist tomorrow at 9.", Style.Notes))
-        assertEquals("Um, so it's done.", open("Um, so it's done.", Style.Verbatim))
+        assertEquals("好的，明天见", open("好的，明天见。", LocalFormat.Prose, "zh-CN"))
+        assertEquals("好的，明天见", open("好的，明天见", LocalFormat.Prose, "zh-CN"))
+        assertEquals("你今天来吗？", open("你今天来吗？", LocalFormat.Prose, "zh-CN"))
+        assertEquals("太好了！", open("太好了！", LocalFormat.Prose, "zh-CN"))
+        assertEquals("我到了。你在哪里", open("我到了。你在哪里。", LocalFormat.Prose, "zh-CN"))
+        assertEquals("「わかりました」", open("「わかりました。」", LocalFormat.Prose, "ja-JP"))
+        assertEquals("Call the dentist tomorrow at 9", open("Call the dentist tomorrow at 9.", LocalFormat.Notes))
         assertEquals("Sounds good.", styled("Sounds good", period = true))
     }
     @Test fun otherScriptsKeepTheirLettersAndLowercase() {
         assertEquals("Ґанок і сад. І все.", styled("ґанок і сад. і все", language = "uk-UA"))
-        assertEquals("ґанок і сад. і все", styled("Ґанок і сад. І все.", Style.Casual, "uk-UA"))
         assertEquals("Żółw i jeż. I gęś.", styled("żółw i jeż. i gęś", language = "pl-PL"))
-        assertEquals("łabędź i jeż. ósma", styled("Łabędź i jeż. Ósma.", Style.Casual, "pl-PL"))
-        assertEquals("čau. úterý", styled("Čau. Úterý.", Style.Casual, "cs-CZ"))
-        assertEquals("όλα καλά. έλα αύριο", styled("Όλα καλά. Έλα αύριο.", Style.Casual, "el-GR"))
         assertEquals("Dzień dobry spóźnię się 10 min będę w domu o 19:30 zacznijcie beze mnie.",
             styled("dzień dobry spóźnię się 10 min będę w domu o 19:30 zacznijcie beze mnie", language = "pl-PL"))
-        assertEquals("text john about the iphone.", pipeline("Text JOHN about the IPHONE", Style.Polished, lowercase = true))
+        assertEquals("text john about the iphone.", pipeline("Text JOHN about the IPHONE", LocalFormat.Prose, lowercase = true))
     }
-    @Test fun lowercaseRunsAfterTheStyle() {
+    @Test fun lowercaseRunsAfterTheLocalFormat() {
         val heard = "Yeah, text John about the iphone order."
-        assertEquals("Yeah, text John about the iphone order.", pipeline(heard, Style.Polished))
-        assertEquals("yeah, text john about the iphone order.", pipeline(heard, Style.Polished, lowercase = true))
-        assertEquals("yeah text john about the iphone order", pipeline(heard, Style.Casual, lowercase = true))
-        assertEquals("yeah, text john about the iphone order.", pipeline(heard, Style.Verbatim, lowercase = true))
-        assertEquals("der fluss", pipeline("Der Fluss", Style.Casual, DictationLanguage.German, lowercase = true))
+        assertEquals("Yeah, text John about the iphone order.", pipeline(heard, LocalFormat.Prose))
+        assertEquals("yeah, text john about the iphone order.", pipeline(heard, LocalFormat.Prose, lowercase = true))
+        assertEquals("- buy milk\n- call sam", pipeline("buy milk. call sam.", LocalFormat.Notes, lowercase = true))
+        assertEquals("der fluss.", pipeline("Der Fluss", LocalFormat.Prose, DictationLanguage.German, lowercase = true))
     }
-    @Test fun polishedWritesOutInformalContractions() {
+    @Test fun proseWritesOutInformalContractions() {
         assertEquals("I'm going to call you later. I want to finish this first.",
             styled("I'm gonna call you later. I wanna finish this first.", language = "en-US"))
         assertEquals("I got to go, let me know. It's kind of late.", styled("I gotta go, lemme know. It's kinda late", language = "en-US"))
@@ -167,9 +145,17 @@ class InsertionTest {
         assertEquals("We played Gonna Fly Now on repeat.", styled("We played Gonna Fly Now on repeat.", language = "en-US"))
         assertEquals("The gonnabe kinds and the wannabes.", styled("The gonnabe kinds and the wannabes.", language = "en-US"))
         assertEquals("Voy a gonna mañana.", styled("Voy a gonna mañana.", language = "es-ES"))
-        val heard = "I'm gonna be late, wanna start without me?"
-        assertEquals("i'm gonna be late, wanna start without me?", styled(heard, Style.Casual, "en-US"))
-        assertEquals(heard, styled(heard, Style.Verbatim, "en-US"))
+    }
+
+    @Test fun formatAlwaysCleansCorrectionsAndCollapsesSingleLineNewlines() {
+        assertEquals("¿El miércoles?", SpokenText.format(
+            "¿El martes, perdón, el miércoles?",
+            SpeechOptions(spoken = DictationLanguage.Spanish),
+        ))
+        assertEquals("First line. Second line.", SpokenText.format(
+            "first line\nsecond line",
+            SpeechOptions(spoken = DictationLanguage.English, editorContext = AiEditorContext.SingleLine),
+        ))
     }
 
     // The space bar (SpaceGesture, CursorSlide). These belong in a KeyboardGestureTest once new test files are agreed.
@@ -224,7 +210,7 @@ class InsertionTest {
         assertEquals(0, delete.move(870f)); assertEquals(false, delete.tap)
         assertEquals(1, delete.move(840f)); assertEquals(2, delete.move(750f)); assertEquals(0, delete.move(900f))
     }
-    // iOS TranscriptCleanupTests: spoken "@" and counts (English only, every style but Verbatim).
+    // iOS TranscriptCleanupTests: spoken "@" and counts (English only).
     @Test fun spokenAtSignsBecomeAddresses() {
         for ((spoken, written) in listOf(
             "john at the rate gmail dot com" to "john@gmail.com",
@@ -270,56 +256,59 @@ class InsertionTest {
         )) assertEquals(heard, SpokenCleanup.counts(heard, "en-US"))
         assertEquals("Prueba uno, dos, tres.", SpokenCleanup.counts("Prueba uno, dos, tres.", "es"))
     }
-    @Test fun symbolsAndCountsRunInTheStylesButNotVerbatim() {
-        assertEquals("Mail it to john@gmail.com.", pipeline("mail it to John at the rate Gmail dot com", Style.Polished))
-        assertEquals("testing 1, 2, 3", pipeline("Testing one two three.", Style.Casual))
-        assertEquals("john at the rate gmail dot com", pipeline("john at the rate gmail dot com", Style.Verbatim))
-        assertEquals("Test 1, 2, 3.", SpokenText.format("Test one, two, three.", SpeechOptions(Style.Polished, DictationLanguage.English, true, false)))
+    @Test fun symbolsAndCountsRunInLocalFormatting() {
+        assertEquals("Mail it to john@gmail.com.", pipeline("mail it to John at the rate Gmail dot com", LocalFormat.Prose))
+        assertEquals("Testing 1, 2, 3.", pipeline("Testing one two three.", LocalFormat.Prose))
+        assertEquals("Test 1, 2, 3.", SpokenText.format("Test one, two, three.", SpeechOptions(spoken = DictationLanguage.English)))
     }
 
-    // iOS TranscriptCleanupTests: Format lists and Spoken punctuation inside the styles.
-    private fun spoken(text: String, style: Style, lists: Boolean = true, punctuation: Boolean = true, period: Boolean = true,
+    // iOS TranscriptCleanupTests: Format lists and Spoken punctuation inside the local formats.
+    private fun spoken(text: String, format: LocalFormat, lists: Boolean = true, punctuation: Boolean = true, period: Boolean = true,
                        lowercase: Boolean = false, spoken: DictationLanguage = DictationLanguage.English) =
-        SpokenText.format(text, SpeechOptions(style, spoken, false, false, lowercase, period, lists, punctuation))
+        SpokenText.format(text, SpeechOptions(
+            spoken = spoken,
+            lowercase = lowercase,
+            endWithPeriod = period,
+            formatLists = lists,
+            spokenPunctuation = punctuation,
+            aiPreset = if (format == LocalFormat.Notes) AiPreset.Checklist else AiPreset.Auto,
+        ))
 
-    @Test fun listsInsideTheStyles() {
+    @Test fun listsInsideTheLocalFormats() {
         val plan = "Um, so the plan is, first, um, call the bank, second, pay rent. Thanks!"
-        assertEquals("So the plan is:\n1. Call the bank.\n2. Pay rent.\nThanks!", spoken(plan, Style.Polished))
-        assertEquals("so the plan is:\n1. Call the bank\n2. Pay rent\nthanks!", spoken(plan, Style.Casual))
-        assertEquals("So the plan is:\n1. Call the bank\n2. Pay rent\nThanks!", spoken(plan, Style.Notes))
-        assertEquals(plan, spoken(plan, Style.Verbatim))
-        assertEquals("So the plan is, first, call the bank, second, pay rent. Thanks!", spoken(plan, Style.Polished, lists = false))
-        assertEquals("So the plan is:\n1. Call the bank\n2. Pay rent\nThanks!", spoken(plan, Style.Polished, period = false))
-        assertEquals("Groceries:\n- Eggs.\n- Milk.", spoken("Groceries, bullet, eggs, bullet, milk.", Style.Polished))
-        assertEquals("Groceries:\n- Eggs\n- Milk", spoken("Groceries, bullet, eggs, bullet, milk.", Style.Polished, period = false))
-        assertEquals("首先，买牛奶。其次，给妈妈打电话", SpokenText.style("首先，买牛奶。其次，给妈妈打电话。", Style.Polished, "zh-CN", false, true))
-        for ((style, written) in listOf(Style.Polished to "Test 1, 2, 3.", Style.Casual to "test 1, 2, 3",
-            Style.Notes to "Test 1, 2, 3", Style.Verbatim to "Test 1, 2, 3")) assertEquals(written, spoken("Test 1, 2, 3", style))
-        assertEquals("- Eggs\n- Milk", spoken("First, eggs. Second, milk.", Style.Notes, lists = false))
-        assertEquals("1. Eggs\n2. Milk", spoken("First, eggs. Second, milk.", Style.Notes))
-        assertEquals("1. eggs\n2. milk", spoken("First, eggs. Second, milk.", Style.Notes, lowercase = true))
+        assertEquals("So the plan is:\n1. Call the bank.\n2. Pay rent.\nThanks!", spoken(plan, LocalFormat.Prose))
+        assertEquals("So the plan is:\n1. Call the bank\n2. Pay rent\nThanks!", spoken(plan, LocalFormat.Notes))
+        assertEquals("So the plan is, first, call the bank, second, pay rent. Thanks!", spoken(plan, LocalFormat.Prose, lists = false))
+        assertEquals("So the plan is:\n1. Call the bank\n2. Pay rent\nThanks!", spoken(plan, LocalFormat.Prose, period = false))
+        assertEquals("Groceries:\n- Eggs.\n- Milk.", spoken("Groceries, bullet, eggs, bullet, milk.", LocalFormat.Prose))
+        assertEquals("Groceries:\n- Eggs\n- Milk", spoken("Groceries, bullet, eggs, bullet, milk.", LocalFormat.Prose, period = false))
+        assertEquals("首先，买牛奶。其次，给妈妈打电话", SpokenText.style("首先，买牛奶。其次，给妈妈打电话。", LocalFormat.Prose, "zh-CN", false, true))
+        for ((format, written) in listOf(LocalFormat.Prose to "Test 1, 2, 3.", LocalFormat.Notes to "Test 1, 2, 3")) {
+            assertEquals(written, spoken("Test 1, 2, 3", format))
+        }
+        assertEquals("- Eggs\n- Milk", spoken("First, eggs. Second, milk.", LocalFormat.Notes, lists = false))
+        assertEquals("1. Eggs\n2. Milk", spoken("First, eggs. Second, milk.", LocalFormat.Notes))
+        assertEquals("1. eggs\n2. milk", spoken("First, eggs. Second, milk.", LocalFormat.Notes, lowercase = true))
         assertEquals("1. Going to call Sam.\n2. Want to book the hotel.",
-            spoken("First, gonna call Sam. Second, wanna book the hotel.", Style.Polished))
-        assertEquals("Todo:\n- Got to pack.\n- Let me check the car.", spoken("Todo bullet gotta pack bullet lemme check the car", Style.Polished))
+            spoken("First, gonna call Sam. Second, wanna book the hotel.", LocalFormat.Prose))
+        assertEquals("Todo:\n- Got to pack.\n- Let me check the car.", spoken("Todo bullet gotta pack bullet lemme check the car", LocalFormat.Prose))
         assertEquals("Mi lista de compras.\n1. Huevos.\n2. Leche.\n3. Pan.",
-            spoken("Mi lista de compras. Primero, huevos, segundo, leche, tercero, pan.", Style.Polished, spoken = DictationLanguage.Spanish))
-        assertEquals("The first time I saw it, I loved it.", spoken("The first time I saw it, I loved it.", Style.Polished))
+            spoken("Mi lista de compras. Primero, huevos, segundo, leche, tercero, pan.", LocalFormat.Prose, spoken = DictationLanguage.Spanish))
+        assertEquals("The first time I saw it, I loved it.", spoken("The first time I saw it, I loved it.", LocalFormat.Prose))
     }
-    @Test fun spokenPunctuationInsideTheStyles() {
+    @Test fun spokenPunctuationInsideTheLocalFormats() {
         val plan = "Okay comma so here is the plan colon we leave at noon period see you there exclamation point"
-        assertEquals("Okay, so here is the plan: we leave at noon. See you there!", spoken(plan, Style.Polished))
-        assertEquals("okay so here is the plan: we leave at noon. see you there!", spoken(plan, Style.Casual))
-        assertEquals("- So here is the plan: we leave at noon\n- See you there!", spoken(plan, Style.Notes))
-        assertEquals(plan, spoken(plan, Style.Verbatim))
-        assertEquals("Love you :-)", spoken("love you smiley face", Style.Polished))
-        assertEquals("Wow exclamation point.", spoken("Wow exclamation point", Style.Polished, punctuation = false))
-        assertEquals("Wow!", spoken("Wow exclamation point", Style.Polished))
-        assertEquals("Hi Sarah,\nThanks for the update.", spoken("Hi Sarah comma new line thanks for the update period", Style.Polished))
-        assertEquals("Groceries:\n- Eggs.\n- Milk.", spoken("Groceries, dash, eggs, dash, milk.", Style.Polished))
-        assertEquals("wow!", spoken("Wow exclamation point", Style.Polished, lowercase = true))
-        assertEquals("Llego mañana. Nos vemos.", spoken("Llego mañana, punto nos vemos", Style.Polished, spoken = DictationLanguage.Spanish))
+        assertEquals("Okay, so here is the plan: we leave at noon. See you there!", spoken(plan, LocalFormat.Prose))
+        assertEquals("- So here is the plan: we leave at noon\n- See you there!", spoken(plan, LocalFormat.Notes))
+        assertEquals("Love you :-)", spoken("love you smiley face", LocalFormat.Prose))
+        assertEquals("Wow exclamation point.", spoken("Wow exclamation point", LocalFormat.Prose, punctuation = false))
+        assertEquals("Wow!", spoken("Wow exclamation point", LocalFormat.Prose))
+        assertEquals("Hi Sarah,\nThanks for the update.", spoken("Hi Sarah comma new line thanks for the update period", LocalFormat.Prose))
+        assertEquals("Groceries:\n- Eggs.\n- Milk.", spoken("Groceries, dash, eggs, dash, milk.", LocalFormat.Prose))
+        assertEquals("wow!", spoken("Wow exclamation point", LocalFormat.Prose, lowercase = true))
+        assertEquals("Llego mañana. Nos vemos.", spoken("Llego mañana, punto nos vemos", LocalFormat.Prose, spoken = DictationLanguage.Spanish))
         assertEquals("Hi Sarah, how are you?", SpokenPunctuation.format("Hi Sarah comma how are you question mark", "en"))
-        assertEquals("Wir sehen uns morgen, okay?", spoken("Wir sehen uns morgen Komma okay Fragezeichen", Style.Polished, spoken = DictationLanguage.German))
+        assertEquals("Wir sehen uns morgen, okay?", spoken("Wir sehen uns morgen Komma okay Fragezeichen", LocalFormat.Prose, spoken = DictationLanguage.German))
         for (prose in listOf("A period of time passed.", "The comma is wrong.", "Use the Oxford comma.", "He has a question mark tattoo.",
             "Two comma five.", "Colon cancer is treatable.")) assertEquals(prose, SpokenPunctuation.format(prose, "en"))
     }
@@ -354,29 +343,30 @@ class InsertionTest {
         assertEquals("Madrid es", SpokenText.continuing("Madrid es", "en", "es"))
     }
 
-    // iOS TranscriptCleanupTests and CustomVocabularyTests: vocabulary before cleanup and after the style.
-    @Test fun vocabularySpellsBeforeAndAfterTheStyle() {
-        fun spelled(text: String, style: Style, lowercase: Boolean = false, terms: List<String> = listOf("iPhone")) =
-            SpokenText.format(text, SpeechOptions(style, DictationLanguage.English, false, false, lowercase, vocabulary = terms))
+    // iOS TranscriptCleanupTests and CustomVocabularyTests: vocabulary before cleanup and after formatting.
+    @Test fun vocabularySpellsBeforeAndAfterLocalFormatting() {
+        fun spelled(text: String, format: LocalFormat, lowercase: Boolean = false, terms: List<String> = listOf("iPhone")) =
+            SpokenText.format(text, SpeechOptions(
+                spoken = DictationLanguage.English,
+                lowercase = lowercase,
+                vocabulary = terms,
+                aiPreset = if (format == LocalFormat.Notes) AiPreset.Checklist else AiPreset.Auto,
+            ))
         val heard = "Yeah, text John about the iphone order."
-        assertEquals("Yeah, text John about the iPhone order.", spelled(heard, Style.Polished))
-        assertEquals("yeah, text john about the iphone order.", spelled(heard, Style.Polished, lowercase = true))
-        assertEquals("yeah text john about the iphone order", spelled(heard, Style.Casual, lowercase = true))
-        assertEquals("yeah, text john about the iphone order.", spelled(heard, Style.Verbatim, lowercase = true))
-        assertEquals("iPhone is charged.", spelled("iphone is charged", Style.Polished))
-        assertEquals("Ask about OpenCode and WeChat.", spelled("ask about open code and we chat", Style.Polished, terms = listOf("OpenCode", "WeChat")))
-        assertEquals("Ask about open code.", spelled("ask about open code", Style.Polished, terms = emptyList()))
+        assertEquals("Yeah, text John about the iPhone order.", spelled(heard, LocalFormat.Prose))
+        assertEquals("yeah, text john about the iphone order.", spelled(heard, LocalFormat.Prose, lowercase = true))
+        assertEquals("iPhone is charged.", spelled("iphone is charged", LocalFormat.Prose))
+        assertEquals("Ask about OpenCode and WeChat.", spelled("ask about open code and we chat", LocalFormat.Prose, terms = listOf("OpenCode", "WeChat")))
+        assertEquals("Ask about open code.", spelled("ask about open code", LocalFormat.Prose, terms = emptyList()))
     }
 
     // iOS FrenchSpacingTests (French isn't a dictation language on Android yet; this is ready for it).
     @Test fun frenchSpacing() {
         val thin = "\u202F"; val nbsp = "\u00A0"
         assertEquals("Bonjour, comment ça va${thin}? Tu viens ce soir${thin}?",
-            FrenchSpacing.apply(SpokenText.style("Bonjour, comment ça va ? Tu viens ce soir ?", Style.Polished, "fr-FR"), "fr-FR"))
+            FrenchSpacing.apply(SpokenText.style("Bonjour, comment ça va ? Tu viens ce soir ?", LocalFormat.Prose, "fr-FR"), "fr-FR"))
         assertEquals("Il y a trois choses${nbsp}: le pain${thin}; le lait et «${nbsp}les œufs${nbsp}»${thin}! C'est tout.",
-            FrenchSpacing.apply(SpokenText.style("il y a trois choses: le pain; le lait et «les œufs» ! c'est tout", Style.Polished, "fr-FR"), "fr-FR"))
-        assertEquals("tu viens ce soir${thin}? génial${thin}!",
-            FrenchSpacing.apply(SpokenText.style("Tu viens ce soir ? Génial !", Style.Casual, "fr-FR"), "fr-FR"))
+            FrenchSpacing.apply(SpokenText.style("il y a trois choses: le pain; le lait et «les œufs» ! c'est tout", LocalFormat.Prose, "fr-FR"), "fr-FR"))
         assertEquals("ça va? Oui! Voici${nbsp}: «${nbsp}tout${nbsp}»", FrenchSpacing.apply("ça va ? Oui ! Voici : «tout»", "fr-CA"))
         assertEquals("ça va${thin}? Voici${nbsp}: «${thin}tout${thin}»", FrenchSpacing.apply("ça va ? Voici : « tout »", "fr-CH"))
         assertEquals(FrenchSpacing.Convention.France, FrenchSpacing.convention("fr-BE"))
@@ -390,7 +380,7 @@ class InsertionTest {
             "Écris moi@exemple.fr! ou www.exemple.fr?", "Tape \u0060a ? b : c\u0060 puis \u0060x::y\u0060", "? au début\n: en début de ligne"))
             assertEquals(text, FrenchSpacing.apply(text, "fr-FR"))
         assertEquals("Il m'a dit «${nbsp}Tu viens${thin}?${nbsp}»", FrenchSpacing.apply("Il m'a dit «Tu viens?»", "fr-FR"))
-        assertEquals("Really? Yes.", SpokenText.format("Really ? Yes", SpeechOptions(Style.Polished, DictationLanguage.English, false, false)))
+        assertEquals("Really? Yes.", SpokenText.format("Really ? Yes", SpeechOptions(spoken = DictationLanguage.English)))
     }
 
     @Test fun shiftChordsLockAndAutoCapitals() {

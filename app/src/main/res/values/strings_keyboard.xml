@@ -49,7 +49,6 @@
     <string name="keyboard_action_previous">Previous</string>
     <string name="keyboard_action_search">Search</string>
     <string name="keyboard_action_send">Send</string>
-    <string name="keyboard_menu_style">Style</string>
     <string name="keyboard_menu_language">Language</string>
     <string name="keyboard_menu_next_dictation">Next dictation</string>
     <string name="keyboard_menu_feedback">Typing feedback</string>
@@ -57,7 +56,6 @@
     <string name="keyboard_menu_automatic">Automatic</string>
     <string name="keyboard_paste_english">Paste in English</string>
     <string name="keyboard_paste_spoken">Paste as spoken</string>
-    <string name="keyboard_menu_clean">Clean up what I say</string>
     <string name="keyboard_menu_ai_structuring">AI structuring</string>
     <string name="keyboard_menu_ai_preset">AI preset</string>
     <string name="keyboard_menu_translate">Translate what I say</string>

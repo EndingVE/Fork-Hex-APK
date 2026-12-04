@@ -17,23 +17,22 @@ class DictationPostProcessorTest {
     }
 
     private fun opts(
-        style: Style = Style.Polished,
         aiRewrite: Boolean = true,
         allowCloudRewrite: Boolean = true,
         lowercase: Boolean = false,
         endWithPeriod: Boolean = true,
         vocabulary: List<String> = emptyList(),
+        aiPreset: AiPreset = AiPreset.Auto,
         editorContext: AiEditorContext = AiEditorContext.General,
     ) = SpeechOptions(
-        style = style,
         spoken = DictationLanguage.Spanish,
-        clean = false,
         translate = false,
         lowercase = lowercase,
         endWithPeriod = endWithPeriod,
         vocabulary = vocabulary,
         aiRewrite = aiRewrite,
         allowCloudRewrite = allowCloudRewrite,
+        aiPreset = aiPreset,
         editorContext = editorContext,
     )
 
@@ -85,20 +84,9 @@ class DictationPostProcessorTest {
         assertEquals(SpokenText.format("eh hola mundo esto es una prueba", opts()), outBlank)
     }
 
-    @Test fun bypassesRewriterForVerbatimShortUtterancesAndIncognito() {
+    @Test fun bypassesRewriterForShortUtterancesAndIncognito() {
         val fake = FakeRewriter { "SHOULD NOT BE CALLED" }
         var structuringCalled = false
-
-        val verbatim = DictationPostProcessor.process(
-            raw = "hola mundo esto es una prueba",
-            options = opts(style = Style.Verbatim),
-            rewriter = fake,
-            cancel = RewriteCancel(),
-            onStructuring = { structuringCalled = true },
-        )
-        assertEquals(0, fake.calls)
-        assertFalse(structuringCalled)
-        assertEquals("hola mundo esto es una prueba", verbatim)
 
         val short = DictationPostProcessor.process(
             raw = "hola que tal",
@@ -123,6 +111,30 @@ class DictationPostProcessorTest {
         assertEquals("Hola mundo esto es una prueba.", incognito)
     }
 
+    @Test fun localFallbackAlwaysRunsAutomaticCleanupWhenAiRewriteIsOff() {
+        val fake = FakeRewriter { "SHOULD NOT BE CALLED" }
+        val out = DictationPostProcessor.process(
+            raw = "¿El martes, perdón, el miércoles?",
+            options = opts(aiRewrite = false),
+            rewriter = fake,
+            cancel = RewriteCancel(),
+        )
+        assertEquals(0, fake.calls)
+        assertEquals("¿El miércoles?", out)
+    }
+
+    @Test fun checklistPresetFallsBackToLocalNotesWhenCloudIsUnavailable() {
+        val fake = FakeRewriter { "SHOULD NOT BE CALLED" }
+        val out = DictationPostProcessor.process(
+            raw = "buy milk. call Sam.",
+            options = opts(aiPreset = AiPreset.Checklist, allowCloudRewrite = false),
+            rewriter = fake,
+            cancel = RewriteCancel(),
+        )
+        assertEquals(0, fake.calls)
+        assertEquals("- Buy milk\n- Call Sam", out)
+    }
+
     @Test fun singleLineRewriteCollapsesAccidentalNewlinesIntoSpaces() {
         val fake = FakeRewriter { "Primera línea.\n\nSegunda línea." }
         val out = DictationPostProcessor.process(
@@ -132,6 +144,13 @@ class DictationPostProcessorTest {
             cancel = RewriteCancel(),
         )
         assertEquals("Primera línea. Segunda línea.", out)
+    }
+
+    @Test fun singleLineLocalFallbackCollapsesAccidentalNewlinesIntoSpaces() {
+        assertEquals(
+            "First line. Second line.",
+            SpokenText.format("first line\nsecond line", opts(editorContext = AiEditorContext.SingleLine)),
+        )
     }
 
     @Test fun continuingPreservesCapitalOnMultilineAndListBlocksButNotMidSentenceText() {

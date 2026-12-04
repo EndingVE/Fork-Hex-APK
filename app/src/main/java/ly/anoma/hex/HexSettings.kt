@@ -84,10 +84,10 @@ private class DraftFlushFlag(var dirty: Boolean = false)
 
 private enum class Page(val title: String) {
     Home("Hex"), Dictation("Dictation"), Keyboard("Keyboard"), Privacy("Privacy"), Experiments("Experiments"),
-    Language("Dictation language"), Layout("Keyboard layout"), Styles("Style"), Models("Speech models"), Theme("Theme"),
+    Language("Dictation language"), Layout("Keyboard layout"), Models("Speech models"), Theme("Theme"),
     AiStructuring("AI structuring"), AiPresets("AI preset"), Policy("Privacy policy"), Licences("Open-source licences");
     val parent get() = when (this) {
-        Language, Styles, Models, AiStructuring, AiPresets -> Dictation
+        Language, Models, AiStructuring, AiPresets -> Dictation
         Layout, Theme -> Keyboard
         Policy, Licences -> Privacy
         else -> Home
@@ -142,9 +142,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     var confirmDeleteModel by remember(page) { mutableStateOf<SpeechModel?>(null) }
     val selectedLanguage = remember(speechRevision) { speech.language }
     val selectedLayout = remember(typingRevision) { typing.layout }
-    val style = remember(speechRevision) { speech.style }
     val translate = remember(speechRevision) { speech.translation }
-    val clean = remember(speechRevision) { speech.clean }
     val lowercase = remember(speechRevision) { speech.lowercase }
     val endWithPeriod = remember(speechRevision) { speech.endWithPeriod }
     val formatLists = remember(speechRevision) { speech.formatLists }
@@ -307,21 +305,36 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                     }
                     Page.Dictation -> {
                         Card {
-                            Entry("Style", value = style.name, action = { open(Page.Styles) })
-                            Rule(); Toggle(stringResource(R.string.dictation_lowercase), stringResource(R.string.dictation_lowercase_detail),
-                                lowercase) { speech.lowercase = it }
-                            Rule(); Toggle(stringResource(R.string.dictation_format_lists), stringResource(R.string.dictation_format_lists_detail),
+                            val aiDetail = when {
+                                aiRewrite && hasAiKey -> "${aiPreset.label} · $aiModel"
+                                hasAiKey -> "Off · $aiModel"
+                                else -> "Structure finished dictations with OpenCode Go"
+                            }
+                            Entry("AI structuring", aiDetail, if (aiRewrite && hasAiKey) "On  ›" else "›") { open(Page.AiStructuring) }
+                            if (aiRewrite && hasAiKey) {
+                                Rule(); Entry("AI preset", aiPreset.summary, "${aiPreset.label}  ›") { open(Page.AiPresets) }
+                            }
+                            Rule(); Entry("Dictation language", if (selectedLanguage == null) automatic.label else null,
+                                selectedLanguage?.label ?: "Automatic") { open(Page.Language) }
+                            val loadingEntry = modelStates.entries.firstOrNull { it.value is ModelStore.State.Loading }
+                            val modelDetail = when (val loading = loadingEntry?.value) {
+                                is ModelStore.State.Loading -> "Downloading ${loadingEntry.key.label} · ${loading.percent}%"
+                                else -> "${activeModel.label} · ${activeModel.sizeLabel}"
+                            }
+                            Rule(); Entry("Speech model", modelDetail, "›") { open(Page.Models) }
+                        }
+                        Card {
+                            Toggle(stringResource(R.string.dictation_format_lists), stringResource(R.string.dictation_format_lists_detail),
                                 formatLists) { speech.formatLists = it }
                             Rule(); Toggle(stringResource(R.string.dictation_spoken_punctuation), stringResource(R.string.dictation_spoken_punctuation_detail),
                                 spokenPunctuation) { speech.spokenPunctuation = it }
                             Rule(); Toggle(stringResource(R.string.dictation_end_with_period), stringResource(R.string.dictation_end_with_period_detail),
                                 endWithPeriod) { speech.endWithPeriod = it }
-                            Rule(); Entry("Dictation language", if (selectedLanguage == null) automatic.label else null,
-                                selectedLanguage?.label ?: "Automatic", { open(Page.Language) })
+                            Rule(); Toggle(stringResource(R.string.dictation_lowercase), stringResource(R.string.dictation_lowercase_detail),
+                                lowercase) { speech.lowercase = it }
                         }
                         Card {
                             Toggle("Translate what I say", "Dictate in Spanish, write in English", translate) { speech.translation = it }
-                            Rule(); Toggle("Clean up what I say", "Drop hesitations and spoken corrections", clean) { speech.clean = it }
                             Rule(); Toggle(stringResource(R.string.dictation_vocabulary), stringResource(R.string.dictation_vocabulary_detail),
                                 customVocabulary) { speech.customVocabulary = it }
                             if (customVocabulary) {
@@ -338,28 +351,6 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                         Box { if (vocabularyDraft.isEmpty()) Label(stringResource(R.string.dictation_vocabulary_hint), muted = true); field() }
                                     })
                             }
-                        }
-                        Card {
-                            val loadingEntry = modelStates.entries.firstOrNull { it.value is ModelStore.State.Loading }
-                            val detail = when (val loading = loadingEntry?.value) {
-                                is ModelStore.State.Loading -> "Downloading ${loadingEntry.key.label} · ${loading.percent}%"
-                                else -> "${activeModel.label} · ${activeModel.sizeLabel}"
-                            }
-                            Entry("Speech model", detail, "›") { open(Page.Models) }
-                        }
-                        Card {
-                            Entry(
-                                "AI structuring",
-                                when {
-                                    aiRewrite && hasAiKey && style == Style.Verbatim -> "Paused (Verbatim) · $aiModel"
-                                    aiRewrite && hasAiKey -> "${aiPreset.label} · $aiModel"
-                                    else -> "Improve message structure with OpenCode Go"
-                                },
-                                if (aiRewrite && hasAiKey) "On  ›" else "›",
-                                { open(Page.AiStructuring) }
-                            )
-                            Rule()
-                            Entry("AI preset", aiPreset.summary, aiPreset.label, { open(Page.AiPresets) })
                         }
                     }
                     Page.Keyboard -> {
@@ -721,12 +712,6 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             }
                         }
                     }
-                    Page.Styles -> Card {
-                        Style.entries.forEachIndexed { i, it ->
-                            if (i != 0) Rule()
-                            Entry(it.name, value = if (it == style) "✓" else "", action = { speech.style = it; open(Page.Dictation) })
-                        }
-                    }
                     Page.Models -> {
                         val ink = colorResource(R.color.ink)
                         val track = colorResource(R.color.modifier)
@@ -1082,9 +1067,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                         }
                         Label(
                             if (aiShareEditorContext) {
-                                "Sends dictated text, up to 360 redacted characters before the cursor (cards, tokens, and OTPs removed), and non-sensitive field labels to opencode.ai over HTTPS when enabled. App names, audio, passwords, incognito fields, and Verbatim dictations never leave this device."
+                                "Sends dictated text, up to 360 redacted characters before the cursor (cards, tokens, and OTPs removed), and non-sensitive field labels to opencode.ai over HTTPS when enabled. App names, audio, passwords, and incognito fields never leave this device."
                             } else {
-                                "Only dictated text and a generic field category (like chat or email — never app names, surrounding text, passwords, or sensitive/incognito fields) are sent to opencode.ai over HTTPS when enabled. Audio, passwords, incognito fields, and Verbatim dictations stay on this device."
+                                "Only dictated text and a generic field category (like chat or email — never app names, surrounding text, passwords, or sensitive/incognito fields) are sent to opencode.ai over HTTPS when enabled. Audio, passwords, and incognito fields stay on this device."
                             },
                             size = 13,
                             muted = true,

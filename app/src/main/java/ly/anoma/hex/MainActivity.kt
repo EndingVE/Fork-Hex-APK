@@ -76,7 +76,12 @@ class MainActivity : ComponentActivity() {
         capture = MicCapture(LocalSpeech(applicationContext),
             update = { next, reason -> phase = next; notice = reason },
             meter = {}, insert = { transcript = it },
-            rewriter = OpenCodeGoRewriter.shared(applicationContext))
+            rewriter = OpenCodeGoRewriter.shared(applicationContext),
+            onResult = { result ->
+                transcript = result.text.orEmpty()
+                notice = result.fallbackReason.toNoticeString(this)
+            },
+            onWarmupCloud = { OpenCodeGoRewriter.shared(applicationContext).warmUpConnection() })
         page = prefs.getInt("page", 0).coerceIn(0, 3)
         for (name in listOf(Settings.Secure.DEFAULT_INPUT_METHOD, Settings.Secure.ENABLED_INPUT_METHODS))
             contentResolver.registerContentObserver(Settings.Secure.getUriFor(name), false, changed)

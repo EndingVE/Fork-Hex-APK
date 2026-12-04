@@ -3,7 +3,6 @@ package ly.anoma.hex.speech
 import android.content.Context
 import android.content.res.Resources
 
-internal enum class Style { Polished, Casual, Notes, Verbatim }
 /** A keyboard layout's language: its keys, accents and typing model. Dictation languages are
  * [DictationLanguage]; a language can be dictated without a layout of its own. */
 internal enum class Spoken(val code: String, val label: String) {
@@ -39,7 +38,8 @@ internal enum class DictationLanguage(val code: String, val label: String, val l
     }
 }
 
-internal data class SpeechOptions(val style: Style, val spoken: DictationLanguage, val clean: Boolean, val translate: Boolean,
+internal data class SpeechOptions(val spoken: DictationLanguage,
+                                   val translate: Boolean = false,
                                    val lowercase: Boolean = false, val endWithPeriod: Boolean = true,
                                    val formatLists: Boolean = false, val spokenPunctuation: Boolean = false,
                                    val vocabulary: List<String> = emptyList(),
@@ -57,9 +57,6 @@ internal data class SpeechOptions(val style: Style, val spoken: DictationLanguag
 internal class SpeechPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("speech", Context.MODE_PRIVATE)
     private val keyStore: ApiKeyStore = AndroidApiKeyStore(context.applicationContext)
-    var style: Style
-        get() = Style.entries.firstOrNull { it.name == prefs.getString("style", null) } ?: Style.Polished
-        set(value) { prefs.edit().putString("style", value.name).apply() }
     // Null means Automatic; never save the resolved locale over that choice.
     var language: DictationLanguage?
         get() = DictationLanguage.matching(prefs.getString("spoken", null))
@@ -70,9 +67,6 @@ internal class SpeechPreferences(context: Context) {
         get() = language ?: Resources.getSystem().configuration.locales.let { locales ->
             DictationLanguage.automatic(Spoken.matching(typing.getString("layout", null)), (0 until locales.size()).map { locales[it].language })
         }
-    var clean: Boolean
-        get() = prefs.getBoolean("clean", false)
-        set(value) { prefs.edit().putBoolean("clean", value).apply() }
     var speechModel: SpeechModel?
         get() = SpeechModel.fromId(prefs.getString("speechModel", null))
         set(value) { prefs.edit().putString("speechModel", value?.id).apply() }
@@ -85,7 +79,7 @@ internal class SpeechPreferences(context: Context) {
     var translation: Boolean
         get() = prefs.getBoolean("translation", false)
         set(value) { prefs.edit().putBoolean("translation", value).apply() }
-    // Settings › Dictation › Lowercase: everything dictation writes, after the style.
+    // Settings › Dictation › Lowercase: everything dictation writes, after local formatting.
     var lowercase: Boolean
         get() = prefs.getBoolean("lowercase", false)
         set(value) { prefs.edit().putBoolean("lowercase", value).apply() }
@@ -167,21 +161,24 @@ internal class SpeechPreferences(context: Context) {
             null to null
         }
         return SpeechOptions(
-            style, spoken, clean,
-            translation && spoken == DictationLanguage.Spanish && (nextEnglish ?: true),
-            lowercase, endWithPeriod, formatLists, spokenPunctuation,
-            if (customVocabulary) vocabularyTerms else emptyList(),
-            aiRewrite && hasApiKey() && allowCloudRewrite,
-            aiModel,
-            aiInstructions,
-            allowCloudRewrite,
-            aiPreset,
-            editorContext,
-            localBeforeCursor,
-            aiShareEditorContext,
-            cloudBefore,
-            fieldMeta.first,
-            fieldMeta.second,
+            spoken = spoken,
+            translate = translation && spoken == DictationLanguage.Spanish && (nextEnglish ?: true),
+            lowercase = lowercase,
+            endWithPeriod = endWithPeriod,
+            formatLists = formatLists,
+            spokenPunctuation = spokenPunctuation,
+            vocabulary = if (customVocabulary) vocabularyTerms else emptyList(),
+            aiRewrite = aiRewrite && hasApiKey() && allowCloudRewrite,
+            aiModel = aiModel,
+            aiInstructions = aiInstructions,
+            allowCloudRewrite = allowCloudRewrite,
+            aiPreset = aiPreset,
+            editorContext = editorContext,
+            localBeforeCursor = localBeforeCursor,
+            shareEditorContext = aiShareEditorContext,
+            cloudBeforeCursor = cloudBefore,
+            fieldHint = fieldMeta.first,
+            fieldLabel = fieldMeta.second,
         )
     }
 }
