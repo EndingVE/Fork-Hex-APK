@@ -27,6 +27,19 @@ internal class ThemeSettings(private val store: SettingsStore, private val exist
         get() = store[HIGH_CONTRAST] == "true"
         set(value) { store[HIGH_CONTRAST] = if (value) "true" else null }
 
+    /** The key style explicitly chosen for this theme, or null when the theme's own default is used. */
+    fun keyStyle(forTheme: KeyboardTheme = theme): KeyStyle? =
+        store[keyStyleKey(forTheme)]?.let { id -> KeyStyle.entries.firstOrNull { it.id == id } }
+    fun setKeyStyle(forTheme: KeyboardTheme, style: KeyStyle?) {
+        store[keyStyleKey(forTheme)] = style?.id
+    }
+
+    /** The background blur level in dp. Frosted Glass defaults to its glass blur; the other themes
+     * default to no blur, and explicit values snap to 0, 12 or 24. */
+    var blurRadiusDp: Int
+        get() = store[BLUR_RADIUS]?.toIntOrNull()?.let(::nearestBlurRadius) ?: defaultBlurRadius(theme)
+        set(value) { store[BLUR_RADIUS] = nearestBlurRadius(value).toString() }
+
     fun glyphColor(forTheme: KeyboardTheme = theme): Int? = store[glyphKey(forTheme)]?.let(HexColor::parse)
     fun setGlyphColor(forTheme: KeyboardTheme, color: Int?) {
         store[glyphKey(forTheme)] = color?.let(HexColor::format)
@@ -45,13 +58,23 @@ internal class ThemeSettings(private val store: SettingsStore, private val exist
     fun setImage(path: String, luma: Float) { store[IMAGE] = path; store[LUMA] = luma.toString() }
     fun clearImage() { store[IMAGE] = null; store[LUMA] = null }
 
-    /** The flat palette for the current choices, null on Classic. */
-    fun palette() = ThemePalette.of(theme, opacity, image != null, imageLuma, highContrast, glyphColor(theme), accentColor(theme))
+    private fun effectiveKeyStyle(base: ThemePalette?) = keyStyle(theme) ?: base?.keyStyle ?: KeyStyle.FlatMinimal
+
+    /** The palette for the current choices, null on Classic. */
+    fun palette(): ThemePalette? {
+        val base = ThemePalette.of(theme, opacity, image != null, imageLuma, highContrast, glyphColor(theme), accentColor(theme))
+            ?: return null
+        val style = effectiveKeyStyle(base)
+        val blur = blurRadiusDp
+        return if (style == base.keyStyle && blur == base.blurRadiusDp) base else base.copy(keyStyle = style, blurRadiusDp = blur)
+    }
 
     val signature get() = listOf(
         theme.id, opacity, store[IMAGE].orEmpty(), imageLuma, height, highContrast,
         glyphColor(theme)?.let(HexColor::format).orEmpty(),
-        accentColor(theme)?.let(HexColor::format).orEmpty()
+        accentColor(theme)?.let(HexColor::format).orEmpty(),
+        effectiveKeyStyle(ThemePalette.of(theme, opacity, image != null, imageLuma)).id,
+        blurRadiusDp
     ).joinToString("|")
 
     companion object {
@@ -61,10 +84,15 @@ internal class ThemeSettings(private val store: SettingsStore, private val exist
         private const val LUMA = "themeImageLuma"
         private const val HEIGHT = "keyboardHeight"
         private const val HIGH_CONTRAST = "themeHighContrast"
+        private const val BLUR_RADIUS = "themeBlurRadiusDp"
+        val BLUR_LEVELS = listOf(0, 12, 24)
         private fun glyphKey(theme: KeyboardTheme) = "themeGlyph_${theme.id}"
         private fun accentKey(theme: KeyboardTheme) = "themeAccent_${theme.id}"
+        private fun keyStyleKey(theme: KeyboardTheme) = "themeKeyStyle_${theme.id}"
+        private fun nearestBlurRadius(value: Int) = BLUR_LEVELS.minByOrNull { kotlin.math.abs(it - value) } ?: 0
+        private fun defaultBlurRadius(theme: KeyboardTheme) = if (theme == KeyboardTheme.FrostedGlass) 12 else 0
         /** The preference keys that change the look, for a listener. */
-        val KEYS = setOf(THEME, OPACITY, IMAGE, LUMA, HEIGHT, HIGH_CONTRAST) +
-            KeyboardTheme.entries.flatMap { listOf(glyphKey(it), accentKey(it)) }
+        val KEYS = setOf(THEME, OPACITY, IMAGE, LUMA, HEIGHT, HIGH_CONTRAST, BLUR_RADIUS) +
+            KeyboardTheme.entries.flatMap { listOf(glyphKey(it), accentKey(it), keyStyleKey(it)) }
     }
 }

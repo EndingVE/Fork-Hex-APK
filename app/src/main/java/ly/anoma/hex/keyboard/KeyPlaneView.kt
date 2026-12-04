@@ -13,9 +13,7 @@ import android.text.TextPaint
 import android.text.style.ForegroundColorSpan
 import android.text.style.MetricAffectingSpan
 import android.text.style.RelativeSizeSpan
-import android.view.ContextThemeWrapper
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -25,7 +23,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.emoji2.emojipicker.EmojiPickerView
 import ly.anoma.hex.R
 import ly.anoma.hex.typing.KeyGrid
 import ly.anoma.hex.typing.KeyPoint
@@ -43,9 +40,9 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private fun dp(value: Int) = (value * density).roundToInt()
     private fun px(value: Float) = (value * density).roundToInt()
     private val caps = KeyCaps(context, look) { ime.feedback.haptics }
-    private val ink = caps.ink
-    private val modifier = caps.modifier
-    private val quiet = look.quiet
+    private val ink get() = look.letter
+    private val modifier get() = look.modifier
+    private val quiet get() = look.quiet
     private val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     /** The height setting: every vertical size here is the shipped one times this; widths stay. */
     private val fit = look.fit(context)
@@ -80,11 +77,6 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private val comma: KeyCap
     private val emojiKey: KeyCap
     private val period: KeyCap
-    // The emoji panel: AndroidX's picker where the strip and the letter rows are, then ABC, space and delete.
-    private var picker: EmojiPickerView? = null
-    private val emojiBottom = KeyRowLayout(context, 10f, side, gap, insetTop, insetBottom + bottomExtra)
-    var emojiOpen = false
-        private set
     private var commaText = ","
     private val roll = Rollover()
     // A slide from ?123 or shift types the key it lifts on: the keys it can type, and the one under it.
@@ -213,19 +205,6 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         var at = 0f
         for ((key, width) in listOf(modeKey to KeyboardMetrics.MODE, comma to KeyboardMetrics.COMMA, emojiKey to KeyboardMetrics.EMOJI,
                 spaceKey to KeyboardMetrics.SPACE, period to KeyboardMetrics.PERIOD, enterKey to KeyboardMetrics.ENTER)) { bottom.add(key, at, width); at += width }
-        // Gboard's emoji panel ends with ABC and delete; Hex puts a space bar between them.
-        val letters = caps.cap(context.getString(R.string.keyboard_letters_label), context.getString(R.string.keyboard_letters),
-            modifier, 17f) { host.closeEmoji(); ime.engine.letters() }
-        typesOnLift(letters, preview = { null }, holds = { emptyList() }, type = { letters.performClick() })
-        val emojiSpace = if (look.flat) caps.bar(context.getString(R.string.keyboard_space)) { ime.engine.space() }
-            else caps.cap("", context.getString(R.string.keyboard_space), caps.key, 14f) { ime.engine.space() }
-        emojiSpace.sound = AudioManager.FX_KEYPRESS_SPACEBAR
-        typesOnLift(emojiSpace, preview = { null }, holds = { emptyList() }, type = { emojiSpace.performClick() })
-        emojiBottom.add(letters, 0f, KeyboardMetrics.MODE)
-        emojiBottom.add(emojiSpace, KeyboardMetrics.MODE, 10f - 2 * KeyboardMetrics.MODE)
-        emojiBottom.add(newDeleteKey(), 10f - KeyboardMetrics.MODE, KeyboardMetrics.MODE)
-        emojiBottom.visibility = GONE
-        addView(emojiBottom, LayoutParams(LayoutParams.MATCH_PARENT, rowHeight + bottomExtra))
     }
 
     private fun cased(c: Char) = FlatChrome.shownLetter(c, current?.symbols == true, current?.shifted == true, current?.locked == true)
@@ -285,8 +264,13 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                 val k = caps.cap(shown(c), cased(c)) {
                     val g = if (symbols) null else geometry()
                     val p = touch ?: g?.centres?.get(c)
-                    val text = (downText ?: cased(c)).let { if (symbols || touch == null) it else likelier(c, it, touch!!) }
-                    if (g != null && p != null) ime.engine.letter(text, p.x, p.y, g) else ime.engine.type(text)
+                    val base = downText ?: cased(c)
+                    if (g != null && p != null) {
+                        val near = if (!symbols && touch != null) nearKeys(c, base, touch!!) else emptyMap()
+                        ime.engine.letter(base, p.x, p.y, g, near = near, keys = letters.keys)
+                    } else {
+                        ime.engine.type(base)
+                    }
                 }
                 row.add(k, at, width); at += width
                 if (!symbols) { letters[c] = k; caseKeys.add(c to k) }
@@ -474,44 +458,46 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         }
     }
 
-    /** The emoji panel opens in place of the letter rows and the strip above them ([extra]), and grows as
-     * Gboard's does (124 dp above the keys), as long as the keyboard stays within 60% of the screen (two
-     * thirds turned). A new
-     * picker each time: it reads its recents and skin tones as it starts (its own preferences, on this
-     * device), and only refreshes them later once its Recently used row scrolls away. */
-    fun openEmoji(extra: Int) {
-        cancelGestures()
-        val keyboard = height + extra // the keys' and the strip's height as they are
-        // Turned, the screen is short: the panel may take up to two thirds of it, with smaller cells.
+    fun fullPanelHeight(extra: Int): Int {
+        val keyboard = (if (height > 0) height else (menuHeight + rowHeight + bottomExtra)) + extra
         val share = if (landscape) 0.67f else 0.6f
-        val grow = minOf(px(KeyboardMetrics.EMOJI_GROW * fit.key), (resources.displayMetrics.heightPixels * share).toInt() - keyboard).coerceAtLeast(0)
-        val height = 3 * rowHeight + reach + extra + grow
-        picker?.let(::removeView)
-        val p = EmojiPickerView(ContextThemeWrapper(context, look.emojiStyle))
-        p.setOnEmojiPickedListener { item ->
-            // Gboard's tap as an emoji is chosen; the picker's own view plays the click.
-            if (vibrates(context, ime.feedback.haptics)) p.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-            ime.engine.type(item.emoji)
-        }
-        picker = p; addView(p, 0, LayoutParams(LayoutParams.MATCH_PARENT, height))
-        // Square cells about Gboard's size: nine across in portrait, more when turned. The picker sizes its rows
-        // from what its grid has left after two category titles.
-        val cell = if (landscape) KeyboardMetrics.EMOJI_CELL_LANDSCAPE else KeyboardMetrics.EMOJI_CELL
-        val columns = maxOf(9, (resources.displayMetrics.widthPixels / (cell * density)).toInt())
-        p.emojiGridColumns = columns
-        p.emojiGridRows = ((height - (KeyboardMetrics.EMOJI_HEADER + 2 * KeyboardMetrics.EMOJI_TITLE) * density) /
-            (resources.displayMetrics.widthPixels.toFloat() / columns)).coerceAtLeast(1f)
-        p.layoutParams.height = height
-        rowsHost.visibility = GONE; bottom.visibility = GONE
-        p.visibility = VISIBLE; emojiBottom.visibility = VISIBLE
-        emojiOpen = true
+        val grow = minOf(
+            px(KeyboardMetrics.EMOJI_GROW * fit.key),
+            (resources.displayMetrics.heightPixels * share).toInt() - keyboard,
+        ).coerceAtLeast(0)
+        return 3 * rowHeight + reach + extra + grow
     }
-    fun closeEmoji() {
-        if (!emojiOpen) return
-        cancelGestures()
-        picker?.let(::removeView); picker = null; emojiBottom.visibility = GONE
-        rowsHost.visibility = VISIBLE; bottom.visibility = VISIBLE
-        emojiOpen = false
+
+    fun searchPanelHeight(): Int {
+        val desired = px(
+            KeyboardMetrics.MEDIA_HEADER * fit.strip +
+                KeyboardMetrics.MEDIA_SEARCH_ROWS * KeyboardMetrics.MEDIA_EMOJI_CELL * fit.key,
+        )
+        val cap = maxOf(px(KeyboardMetrics.MEDIA_HEADER * fit.strip + 64f), (resources.displayMetrics.heightPixels * 0.36f).toInt())
+        return minOf(desired, cap)
+    }
+
+    fun applyLook() {
+        for (i in 0 until rows.childCount) {
+            val child = rows.getChildAt(i)
+            if (child is KeyRowLayout) {
+                for (j in 0 until child.childCount) {
+                    (child.getChildAt(j) as? KeyCap)?.applyLook()
+                }
+            }
+        }
+        for (i in 0 until bottom.childCount) {
+            val cap = bottom.getChildAt(i) as? KeyCap ?: continue
+            if (cap === spaceKey && look.flat) {
+                cap.applyLook(quiet)
+                spaceKey.label?.setTextColor(quiet)
+            } else {
+                cap.applyLook()
+            }
+        }
+        enterIcon.imageTintList = ColorStateList.valueOf(ink)
+        current?.let(::paintShift)
+        trail.invalidate()
     }
 
     /** Touches for a key that types as it lifts: pressed, its pop-up, after [KeyboardMetrics.HOLD_MS] its held
@@ -580,12 +566,26 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         return true
     }
     private fun keyAt(x: Float, y: Float): KeyCap? {
-        fun hit(key: KeyCap): Boolean {
-            key.getLocationOnScreen(onScreen)
-            return x >= onScreen[0] && x < onScreen[0] + key.width && y >= onScreen[1] && y < onScreen[1] + key.height
+        rows.getLocationOnScreen(onScreen)
+        val rx = x - onScreen[0]
+        val ry = y - onScreen[1]
+        for (key in slides.keys) {
+            val row = key.parent as? View ?: continue
+            if (rx >= row.left + key.left && rx < row.left + key.right &&
+                ry >= row.top + key.top && ry < row.top + key.bottom) {
+                return key
+            }
         }
-        for (key in slides.keys) if (hit(key)) return key
-        for (key in bottomSlides.keys) if (hit(key)) return key
+        if (bottom.visibility == VISIBLE) {
+            bottom.getLocationOnScreen(onScreen)
+            val bx = x - onScreen[0]
+            val by = y - onScreen[1]
+            for (key in bottomSlides.keys) {
+                if (bx >= key.left && bx < key.right && by >= key.top && by < key.bottom) {
+                    return key
+                }
+            }
+        }
         return null
     }
     /** A touch in the host's coordinates, where the pop-ups are drawn. */
@@ -628,20 +628,19 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         else -> R.drawable.ic_enter
     }
 
-    /** The letter a touch types: its own key's, or a neighbour's the word list makes likelier when the
-     * touch is within TypingWord.REACH dp of that neighbour's touch area (never from a key's centre). */
-    private fun likelier(c: Char, text: String, touch: KeyPoint): String {
+    /** Neighbour keys within TypingWord.REACH dp of [touch] and their dp distance. */
+    private fun nearKeys(c: Char, text: String, touch: KeyPoint): Map<Char, Double> {
         val near = HashMap<Char, Double>()
+        val upper = text.single().isUpperCase()
         for ((other, cap) in letters) {
             if (other == c) continue
             val row = cap.parent as View
             val dx = maxOf(cap.left - touch.x, 0.0, touch.x - cap.right)
             val dy = maxOf(row.top - touch.y, 0.0, touch.y - row.bottom)
             val dp = KeyboardHeight.reachDp(dx, dy, density.toDouble(), fit.key.toDouble())
-            if (dp < TypingWord.REACH) near[if (text.single().isUpperCase()) other.uppercaseChar() else other] = dp
+            if (dp < TypingWord.REACH) near[if (upper) other.uppercaseChar() else other] = dp
         }
-        if (near.isEmpty()) return text
-        return ime.engine.likelierLetter(text.single(), near, letters.keys).toString()
+        return near
     }
 
     /** Each letter's drawn keycap centre, in the rows' coordinates, which the touches use too. */
@@ -708,7 +707,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     }
 
     private fun handleFlowIntercept(e: MotionEvent): Boolean {
-        if (!ime.engine.flowAllowed || current?.symbols == true || current?.pad != null || emojiOpen) {
+        if (!ime.engine.flowAllowed || current?.symbols == true || current?.pad != null || visibility != VISIBLE) {
             if (flowActive) { flowActive = false; flowPointerId = -1; trail.clear() }
             return false
         }

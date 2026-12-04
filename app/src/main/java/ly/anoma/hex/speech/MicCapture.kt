@@ -22,10 +22,14 @@ internal class MicCapture(
     private val meter: (Float) -> Unit,
     private val insert: (String) -> Unit,
     private val rewriter: TranscriptRewriter? = null,
+    private val onResult: (RewriteResult) -> Unit = { result -> result.text?.let(insert) },
+    private val isCommonWord: (String?, String) -> Boolean = { _, _ -> false },
+    private val onWarmupCloud: (() -> Unit)? = null,
 ) {
     private class Ticket(val options: SpeechOptions, val generation: Long) {
         @Volatile var finish = false
         @Volatile var cancelled = false
+        @Volatile var cloudWarmed = false
         val rewriteCancel = RewriteCancel()
     }
     private val main = Handler(Looper.getMainLooper())
@@ -35,8 +39,10 @@ internal class MicCapture(
     @Volatile var phase = SpeechPhase.Idle
         private set
     private val modelLifecycle = CaptureModelLifecycle(recognizer, ::submitModelWork) { phase == SpeechPhase.Idle }
-    private val idleUnload = Runnable { modelLifecycle.trimMemory() }
+    private val idleUnload = Runnable { modelLifecycle.trimMemory(respectSharedClients = true) }
     private var active: Ticket? = null
+    private var capturePcm: ShortArray? = null
+    private val clientRegistration = CaptureClients.register { phase == SpeechPhase.Idle }
 
     fun start(options: SpeechOptions) {
         if (closed || active != null) return
@@ -65,7 +71,14 @@ internal class MicCapture(
     fun finish() {
         val ticket = active ?: return
         ticket.finish = true
-        publish(SpeechPhase.Transcribing)
+        enterTranscribing(ticket)
+    }
+
+    fun prewarm() {
+        if (closed || active != null) return
+        cancelIdleUnload()
+        modelLifecycle.start()
+        scheduleIdleUnload()
     }
 
     fun cancel() {
@@ -90,7 +103,8 @@ internal class MicCapture(
         cancel()
         cancelIdleUnload()
         worker.shutdownNow()
-        submitModelWork { modelLifecycle.release() }
+        CaptureClients.unregister(clientRegistration)
+        submitModelWork { if (CaptureClients.noneRegistered()) modelLifecycle.release() }
         modelWorker.shutdown()
     }
 
@@ -115,13 +129,37 @@ internal class MicCapture(
         update(value, note)
     }
 
-    private fun complete(ticket: Ticket, note: String? = null, text: String? = null) = main.post {
+    private fun enterTranscribing(ticket: Ticket) {
+        if (active !== ticket || ticket.cancelled) return
+        if (phase != SpeechPhase.Transcribing) publish(SpeechPhase.Transcribing)
+        if (!ticket.cloudWarmed && ticket.options.aiRewrite && ticket.options.allowCloudRewrite) {
+            ticket.cloudWarmed = true
+            onWarmupCloud?.invoke()
+        }
+    }
+
+    private fun complete(ticket: Ticket, note: String? = null, result: RewriteResult? = null) = main.post {
         if (active === ticket) {
             active = null
             publish(SpeechPhase.Idle, note)
-            if (text != null) insert(text)
+            if (result != null && !result.text.isNullOrEmpty()) onResult(result)
             if (!closed) scheduleIdleUnload()
         }
+    }
+
+    private fun captureBuffer(count: Int): ShortArray {
+        val existing = capturePcm
+        if (existing == null) {
+            return ShortArray(INITIAL_CAPTURE_SAMPLES).also { capturePcm = it }
+        }
+        if (count < existing.size || existing.size >= MAX_CAPTURE_SAMPLES) return existing
+        val grown = existing.copyOf(minOf(existing.size * 2, MAX_CAPTURE_SAMPLES))
+        capturePcm = grown
+        return grown
+    }
+
+    private fun clearCaptureBuffer(count: Int) {
+        capturePcm?.fill(0, 0, minOf(count, capturePcm?.size ?: 0))
     }
 
     // No audio-focus request, playback stream, device selection or communication mode.
@@ -129,77 +167,85 @@ internal class MicCapture(
     @SuppressLint("MissingPermission")
     private fun recordAndDecode(ticket: Ticket) {
         if (ticket.cancelled) return
-        val rate = 16_000
+        val rate = SAMPLE_RATE
         val block = rate / 25
         val minBuffer = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         check(minBuffer > 0)
-        val pcm = ShortArray(rate * 60)
         val record = AudioRecord.Builder()
             .setAudioSource(MediaRecorder.AudioSource.MIC)
             .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_IN_MONO)
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
             .setBufferSizeInBytes(maxOf(minBuffer, block * 2 * 4)).build()
         var count = 0
-        var voiced = 0
         var lastUpdate = 0L
+        val voice = VoiceActivityTracker(rate)
         try {
-            check(record.state == AudioRecord.STATE_INITIALIZED)
-            if (!ticket.cancelled && !ticket.finish) {
-                record.startRecording()
-                check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING)
-                main.post { if (active === ticket && !ticket.finish) publish(SpeechPhase.Listening) }
-            }
-            while (!ticket.finish && !ticket.cancelled && count < pcm.size) {
-                val n = record.read(pcm, count, minOf(block, pcm.size - count), AudioRecord.READ_BLOCKING)
-                check(n > 0)
-                var energy = 0.0
-                for (i in count until count + n) energy += pcm[i].toDouble() * pcm[i]
-                val rms = sqrt(energy / n) / 32768.0
-                if (rms > .004) voiced += n
-                count += n
-                val now = SystemClock.elapsedRealtime()
-                if (now - lastUpdate >= 40) {
-                    lastUpdate = now
-                    main.post { if (active === ticket && phase == SpeechPhase.Listening) meter(rms.toFloat()) }
-                }
-            }
-        } finally {
             try {
-                if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) record.stop()
-            } finally { record.release() }
+                check(record.state == AudioRecord.STATE_INITIALIZED)
+                if (!ticket.cancelled && !ticket.finish) {
+                    record.startRecording()
+                    check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+                    main.post { if (active === ticket && !ticket.finish) publish(SpeechPhase.Listening) }
+                }
+                while (!ticket.finish && !ticket.cancelled && count < MAX_CAPTURE_SAMPLES) {
+                    val pcm = captureBuffer(count)
+                    if (count >= pcm.size) break
+                    val n = record.read(pcm, count, minOf(block, pcm.size - count), AudioRecord.READ_BLOCKING)
+                    check(n > 0)
+                    val energy = voice.accept(pcm, count, n)
+                    val rms = sqrt(energy.toDouble() / n) / 32768.0
+                    count += n
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastUpdate >= 40) {
+                        lastUpdate = now
+                        main.post { if (active === ticket && phase == SpeechPhase.Listening) meter(rms.toFloat()) }
+                    }
+                }
+            } finally {
+                try {
+                    if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) record.stop()
+                } finally { record.release() }
+            }
+            if (ticket.cancelled) return
+            val trimmed = voice.finish(count)
+            if (voice.voicedSamples < rate / 10 || count < rate / 4 || trimmed.isEmpty()) {
+                complete(ticket, "No speech heard")
+                return
+            }
+            main.post { enterTranscribing(ticket) }
+            val rawCount = trimmed.last - trimmed.first + 1
+            val pcm = capturePcm ?: return
+            val options = ticket.options
+            val prompt = WhisperPromptBuilder.build(options)
+            val raw = recognizer.decode(pcm, trimmed.first, rawCount, rate, options.spoken.code, options.translate,
+                prompt, ticket.generation)
+            if (ticket.cancelled) return
+            if (raw == null) {
+                complete(ticket, "Couldn’t transcribe. Try again.")
+                return
+            }
+            val language = if (options.translate) "en" else options.spoken.code
+            val result = DictationPostProcessor.processDetailed(
+                raw = raw,
+                options = options,
+                rewriter = rewriter,
+                cancel = ticket.rewriteCancel,
+                onStructuring = { main.post { if (active === ticket && !ticket.cancelled) publish(SpeechPhase.Structuring) } },
+                isCommonWord = { word -> isCommonWord(language, word) },
+            )
+            if (ticket.cancelled) return
+            if (result.text.isNullOrEmpty()) complete(ticket, "No speech heard") else complete(ticket, result = result)
+        } finally {
+            clearCaptureBuffer(count)
         }
-        if (ticket.cancelled) return
-        if (voiced < rate / 10 || count < rate / 4) {
-            complete(ticket, "No speech heard")
-            return
-        }
-        main.post { if (active === ticket && phase != SpeechPhase.Transcribing) publish(SpeechPhase.Transcribing) }
-        val trimmed = AudioTrim.trim(pcm, count, rate)
-        if (trimmed.isEmpty()) {
-            complete(ticket, "No speech heard")
-            return
-        }
-        val rawCount = trimmed.last - trimmed.first + 1
-        val decodeCount = maxOf(rawCount, rate)
-        val samples = if (trimmed.first == 0 && rawCount == decodeCount) pcm else ShortArray(decodeCount).also {
-            pcm.copyInto(it, 0, trimmed.first, trimmed.last + 1)
-        }
-        val options = ticket.options
-        val raw = recognizer.decode(samples, decodeCount, options.spoken.code, options.translate,
-            options.vocabulary.takeIf { it.isNotEmpty() }?.joinToString(", "), ticket.generation)
-        if (ticket.cancelled) return
-        if (raw == null) {
-            complete(ticket, "Couldn’t transcribe. Try again.")
-            return
-        }
-        val text = DictationPostProcessor.process(raw, options, rewriter, ticket.rewriteCancel) {
-            main.post { if (active === ticket && !ticket.cancelled) publish(SpeechPhase.Structuring) }
-        }
-        if (ticket.cancelled) return
-        if (text.isEmpty()) complete(ticket, "No speech heard") else complete(ticket, text = text)
     }
 
     companion object {
+        internal const val SAMPLE_RATE = 16_000
+        internal const val INITIAL_CAPTURE_SECONDS = 16
+        internal const val MAX_CAPTURE_SECONDS = 60
+        internal const val INITIAL_CAPTURE_SAMPLES = SAMPLE_RATE * INITIAL_CAPTURE_SECONDS
+        internal const val MAX_CAPTURE_SAMPLES = SAMPLE_RATE * MAX_CAPTURE_SECONDS
         internal const val IDLE_UNLOAD_MS = 180_000L
         internal const val ORUKEET_IDLE_UNLOAD_MS = 45_000L
     }

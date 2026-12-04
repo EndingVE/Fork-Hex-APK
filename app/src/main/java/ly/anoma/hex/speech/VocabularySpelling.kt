@@ -21,6 +21,7 @@ internal object VocabularySpelling {
     private class Word(val start: Int, val end: Int, val key: String, val apostrophe: Boolean,
         val possessive: String?, val stemKey: String?, val stemApostrophe: Boolean)
     private class Match(val count: Int, val spelling: String, val possessive: String?)
+    private class Fuzzy(val key: String, val phonetic: String, val spelling: Spelling)
 
     /** The letters and digits that decide whether two terms are the same word, so a term is
      * judged the same way in settings, the editor and dictation. */
@@ -42,9 +43,16 @@ internal object VocabularySpelling {
         return result
     }
 
-    fun apply(terms: List<String>, text: String): String {
+    fun apply(terms: List<String>, text: String): String = applyInternal(terms, text, null)
+
+    /** Exact spelling plus a deliberately narrow Spanish phonetic rescue for uncommon words. */
+    fun apply(terms: List<String>, text: String, isCommonWord: (String) -> Boolean): String =
+        applyInternal(terms, text, isCommonWord)
+
+    private fun applyInternal(terms: List<String>, text: String, isCommonWord: ((String) -> Boolean)?): String {
         val glued = HashMap<String, Spelling>()
         val phrases = HashMap<List<String>, Spelling>()
+        val fuzzy = ArrayList<Fuzzy>()
         for (term in terms) {
             val key = normalize(term)
             if (length(key) < 2 || key in glued) continue
@@ -52,6 +60,9 @@ internal object VocabularySpelling {
             glued[key] = spelling
             val keys = termWordKeys(term)
             if (keys.size > 1) phrases[keys] = spelling
+            if (isCommonWord != null && length(key) >= 5) {
+                fuzzy += Fuzzy(key, phoneticKey(key), spelling)
+            }
         }
         if (glued.isEmpty() || text.isEmpty()) return text
         val words = words(text)
@@ -61,7 +72,7 @@ internal object VocabularySpelling {
         var copied = 0
         var i = 0
         while (i < words.size) {
-            val m = match(i, words, text, glued, phrases)
+            val m = match(i, words, text, glued, phrases, fuzzy, isCommonWord)
             if (m == null) { i++; continue }
             val last = i + m.count - 1
             out.append(text, copied, words[i].start).append(m.spelling).append(m.possessive ?: "")
@@ -72,7 +83,8 @@ internal object VocabularySpelling {
     }
 
     private fun match(i: Int, words: List<Word>, text: String,
-                      glued: Map<String, Spelling>, phrases: Map<List<String>, Spelling>): Match? {
+                      glued: Map<String, Spelling>, phrases: Map<List<String>, Spelling>,
+                      fuzzy: List<Fuzzy>, isCommonWord: ((String) -> Boolean)?): Match? {
         for (count in minOf(maxWindow, words.size - i) downTo 1) {
             if (!joinable(i, count, words, text)) continue
             val window = words.subList(i, i + count)
@@ -95,8 +107,71 @@ internal object VocabularySpelling {
                 ?.takeIf { accepts(it, apostrophe, count > 1) }?.let { return Match(count, it.text, null) }
             if (stemKeys != null && possessive != null) glued[stemKeys.joinToString("")]
                 ?.takeIf { accepts(it, stemApostrophe, count > 1) }?.let { return Match(count, it.text, possessive) }
+            fuzzyMatch(count, window, text, fuzzy, isCommonWord)?.let { return it }
         }
         return null
+    }
+
+    private fun fuzzyMatch(
+        count: Int,
+        window: List<Word>,
+        text: String,
+        fuzzy: List<Fuzzy>,
+        isCommonWord: ((String) -> Boolean)?,
+    ): Match? {
+        if (fuzzy.isEmpty() || isCommonWord == null) return null
+        if (window.any { it.possessive != null || it.apostrophe }) return null
+        val tokens = window.map { text.substring(it.start, it.end).lowercase(Locale.ROOT) }
+        if (tokens.any(isCommonWord)) return null
+        val joined = window.joinToString("") { it.key }
+        val phonetic = phoneticKey(joined)
+        val hit = fuzzy.firstOrNull { withinOneDamerau(joined, it.key) || phonetic == it.phonetic }
+        return hit?.let { Match(count, it.spelling.text, null) }
+    }
+
+    /** True only for one substitution, insertion, deletion, or adjacent transposition. */
+    private fun withinOneDamerau(a: String, b: String): Boolean {
+        if (kotlin.math.abs(a.length - b.length) > 1) return false
+        var i = 0
+        var j = 0
+        var edits = 0
+        while (i < a.length && j < b.length) {
+            if (a[i] == b[j]) {
+                i++; j++
+                continue
+            }
+            edits++
+            if (edits > 1) return false
+            if (i + 1 < a.length && j + 1 < b.length && a[i + 1] == b[j] && a[i] == b[j + 1]) {
+                i += 2; j += 2
+            } else if (a.length > b.length) {
+                i++
+            } else if (b.length > a.length) {
+                j++
+            } else {
+                i++; j++
+            }
+        }
+        return edits + (a.length - i) + (b.length - j) <= 1
+    }
+
+    /** Bounded Spanish sound folding for ASR near-misses: b/v, c/s/z, ll/y and g/j. */
+    private fun phoneticKey(key: String): String {
+        val folded = Normalizer.normalize(key.lowercase(Locale.ROOT), Normalizer.Form.NFD)
+            .filter { Character.getType(it) != Character.NON_SPACING_MARK.toInt() }
+            .replace("ll", "y")
+        return buildString(folded.length) {
+            for (c in folded) {
+                append(
+                    when (c) {
+                        'v' -> 'b'
+                        'c', 'z' -> 's'
+                        'g' -> 'j'
+                        else -> c
+                    }
+                )
+            }
+        }
     }
 
     // "she'll" never matches "Shell"; a possessive goes through its stem, whose apostrophe is

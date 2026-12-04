@@ -28,6 +28,10 @@ import kotlin.math.roundToInt
 internal class KeyCap(context: Context, fill: Int, description: String, private val haptics: () -> Boolean,
                       private val look: KeyboardLook, click: () -> Unit) : FrameLayout(context) {
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private val audioManager: AudioManager? = context.getSystemService(AudioManager::class.java)
+    private var fillColor = fill
+    private val isTransparent = fill == android.graphics.Color.TRANSPARENT
+    private val isModifier = !isTransparent && fill == look.modifier && look.modifier != look.key
     var label: TextView? = null
     val face = FrameLayout(context)
     /** The system's key click this key plays as it goes down, when the system's Touch sounds are on. */
@@ -50,14 +54,60 @@ internal class KeyCap(context: Context, fill: Int, description: String, private 
         isFocusable = true; isSoundEffectsEnabled = false; setOnClickListener { click() }
         face.isDuplicateParentStateEnabled = true
         face.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        if (!look.flat) {
-            val paints = StateListDrawable()
-            fun shape(c: Int) = GradientDrawable().apply { cornerRadius = KeyboardMetrics.CORNER * resources.displayMetrics.density; setColor(c) }
-            paints.addState(intArrayOf(android.R.attr.state_pressed), shape(look.pressed))
-            paints.addState(intArrayOf(), shape(fill))
-            face.background = paints
-        }
+        applyFaceBackground()
         addView(face, LayoutParams(-1, -1))
+    }
+
+    private fun applyFaceBackground() {
+        if (look.flat || isTransparent) {
+            face.background = null
+            return
+        }
+        val d = resources.displayMetrics.density
+        val radius = when (look.keyStyle) {
+            KeyStyle.FlatMinimal -> KeyboardMetrics.CORNER * d
+            KeyStyle.SoftKeycap -> KeyboardMetrics.KEYCAP_SOFT_CORNER * d
+            KeyStyle.OutlinedGlass -> KeyboardMetrics.KEYCAP_GLASS_CORNER * d
+            KeyStyle.Pill -> 999f * d
+        }
+        val strokePx = if (look.keyStyle == KeyStyle.OutlinedGlass) {
+            (maxOf(1, look.keyStroke) * d).roundToInt()
+        } else {
+            0
+        }
+        fun shape(color: Int) = GradientDrawable().apply {
+            cornerRadius = radius
+            setColor(color)
+            if (strokePx > 0) setStroke(strokePx, look.panelEdge)
+        }
+        val paints = StateListDrawable()
+        paints.addState(intArrayOf(android.R.attr.state_pressed), shape(look.pressed))
+        paints.addState(intArrayOf(), shape(fillColor))
+        face.background = paints
+    }
+
+    fun applyLook(nextRest: Int = look.letter) {
+        fillColor = when {
+            isTransparent -> android.graphics.Color.TRANSPARENT
+            isModifier -> look.modifier
+            else -> look.key
+        }
+        applyFaceBackground()
+        rest = nextRest
+        accentLine?.setBackgroundColor(look.accent)
+        hint?.setTextColor(look.quiet)
+        label?.let { look.shadowed(it) }
+        if (!look.flat) {
+            for (g in glyphs) {
+                when (g) {
+                    is TextView -> g.setTextColor(rest)
+                    is ImageView -> g.imageTintList = ColorStateList.valueOf(rest)
+                    else -> g.setBackgroundColor(rest)
+                }
+            }
+        } else {
+            paint()
+        }
     }
 
     /** Adds [view] to the glyphs the press animation colours and scales. */
@@ -120,7 +170,7 @@ internal class KeyCap(context: Context, fill: Int, description: String, private 
         if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
             downAt = event.eventTime
             if (vibrates()) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-            context.getSystemService(AudioManager::class.java)?.playSoundEffect(sound)
+            audioManager?.playSoundEffect(sound)
         }
         if (event.actionMasked == MotionEvent.ACTION_UP) liftAt = event.eventTime
         return super.dispatchTouchEvent(event)
@@ -203,9 +253,9 @@ internal class KeyCaps(private val context: Context, val look: KeyboardLook, pri
     private fun dp(value: Int) = (value * context.resources.displayMetrics.density).roundToInt()
     private fun dp(value: Float) = (value * context.resources.displayMetrics.density).roundToInt()
     val flat get() = look.flat
-    val ink = look.letter
-    val key = look.key
-    val modifier = look.modifier
+    val ink get() = look.letter
+    val key get() = look.key
+    val modifier get() = look.modifier
     /** The keyboard's height setting scales every glyph by this (see [HeightFit.glyph]): text sizes, icons, the lines under them. */
     val fit = look.fit(context)
     val glyph = fit.glyph

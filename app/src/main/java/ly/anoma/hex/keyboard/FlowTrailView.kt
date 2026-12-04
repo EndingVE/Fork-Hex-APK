@@ -79,10 +79,10 @@ internal class FlowTrailView(context: Context, private val look: KeyboardLook) :
         val reduced = !ValueAnimator.areAnimatorsEnabled()
         if (!reduced) {
             val cutoff = now - TRAIL_LIFE_MS
-            while (points.size > 1 && points.peekFirst().timeMs < cutoff) {
+            while (points.size > 1 && (points.peekFirst()?.timeMs ?: Long.MAX_VALUE) < cutoff) {
                 points.removeFirst()
             }
-            if (!active && points.size == 1 && points.peekFirst().timeMs < cutoff) {
+            if (!active && points.size == 1 && (points.peekFirst()?.timeMs ?: Long.MAX_VALUE) < cutoff) {
                 points.clear()
                 return
             }
@@ -99,32 +99,37 @@ internal class FlowTrailView(context: Context, private val look: KeyboardLook) :
         val baseAlpha = (Color.alpha(accent).coerceAtLeast(180))
 
         // Draw segmented quadratic curves so width & alpha taper smoothly from tail to finger.
-        val ordered = points.toTypedArray()
-        val count = ordered.size
-        for (i in 1 until count) {
-            val p0 = ordered[i - 1]
-            val p1 = ordered[i]
-            val frac = i.toFloat() / (count - 1).coerceAtLeast(1)
-            val ageAlpha = if (reduced) 1f else (1f - (now - p1.timeMs).coerceAtLeast(0L).toFloat() / TRAIL_LIFE_MS).coerceIn(0f, 1f)
-            val alpha = (baseAlpha * frac * ageAlpha).toInt().coerceIn(0, 255)
-            if (alpha <= 2) continue
-
-            paint.color = Color.argb(alpha, r, g, b)
-            paint.strokeWidth = (1.5f + 5.0f * frac) * density
-            path.reset()
-            if (i == 1) {
-                path.moveTo(p0.x, p0.y)
-                path.lineTo((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f)
-            } else {
-                val prev = ordered[i - 2]
-                val mx0 = (prev.x + p0.x) * 0.5f
-                val my0 = (prev.y + p0.y) * 0.5f
-                val mx1 = (p0.x + p1.x) * 0.5f
-                val my1 = (p0.y + p1.y) * 0.5f
-                path.moveTo(mx0, my0)
-                path.quadTo(p0.x, p0.y, mx1, my1)
+        val count = points.size
+        val denom = (count - 1).coerceAtLeast(1).toFloat()
+        var prev: TrailPoint? = null
+        var p0: TrailPoint? = null
+        var i = 0
+        for (p1 in points) {
+            if (i >= 1 && p0 != null) {
+                val frac = i.toFloat() / denom
+                val ageAlpha = if (reduced) 1f else (1f - (now - p1.timeMs).coerceAtLeast(0L).toFloat() / TRAIL_LIFE_MS).coerceIn(0f, 1f)
+                val alpha = (baseAlpha * frac * ageAlpha).toInt().coerceIn(0, 255)
+                if (alpha > 2) {
+                    paint.color = Color.argb(alpha, r, g, b)
+                    paint.strokeWidth = (1.5f + 5.0f * frac) * density
+                    path.reset()
+                    if (i == 1 || prev == null) {
+                        path.moveTo(p0.x, p0.y)
+                        path.lineTo((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f)
+                    } else {
+                        val mx0 = (prev.x + p0.x) * 0.5f
+                        val my0 = (prev.y + p0.y) * 0.5f
+                        val mx1 = (p0.x + p1.x) * 0.5f
+                        val my1 = (p0.y + p1.y) * 0.5f
+                        path.moveTo(mx0, my0)
+                        path.quadTo(p0.x, p0.y, mx1, my1)
+                    }
+                    canvas.drawPath(path, paint)
+                }
             }
-            canvas.drawPath(path, paint)
+            prev = p0
+            p0 = p1
+            i++
         }
 
         if (!reduced && points.isNotEmpty()) {

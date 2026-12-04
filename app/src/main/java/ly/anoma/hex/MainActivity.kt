@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
@@ -40,6 +41,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextAlign
 import ly.anoma.hex.speech.*
 import ly.anoma.hex.typing.TypingPreferences
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 internal data class Setup(val mic: Boolean = false, val enabled: Boolean = false, val chosen: Boolean = false,
                          val micNeedsSettings: Boolean = false) {
@@ -61,6 +64,11 @@ class MainActivity : ComponentActivity() {
         override fun onChange(selfChange: Boolean) = refresh()
     }
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { refresh() }
+    private val modelRefreshExecutor = Executors.newSingleThreadExecutor {
+        Thread(it, "Hex model refresh").apply { isDaemon = true }
+    }
+    private var lastLifecycleRefreshAt = Long.MIN_VALUE
+    private var lastModelRefreshAt = Long.MIN_VALUE
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -73,7 +81,7 @@ class MainActivity : ComponentActivity() {
         for (name in listOf(Settings.Secure.DEFAULT_INPUT_METHOD, Settings.Secure.ENABLED_INPUT_METHODS))
             contentResolver.registerContentObserver(Settings.Secure.getUriFor(name), false, changed)
         refresh()
-        ModelStore.refresh(this)
+        refreshModelStore()
         setContent {
             HexTheme {
                 BackHandler(page in 1..2) { go(page - 1) }
@@ -132,10 +140,32 @@ class MainActivity : ComponentActivity() {
             permission.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
-    override fun onResume() { super.onResume(); refresh(); ModelStore.refresh(this) }
-    override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus) refresh() }
+    private fun refreshFromLifecycle() {
+        val now = SystemClock.elapsedRealtime()
+        if (lastLifecycleRefreshAt != Long.MIN_VALUE && now - lastLifecycleRefreshAt < 100L) return
+        lastLifecycleRefreshAt = now
+        refresh()
+    }
+
+    private fun refreshModelStore() {
+        val now = SystemClock.elapsedRealtime()
+        if (lastModelRefreshAt != Long.MIN_VALUE && now - lastModelRefreshAt < 100L) return
+        lastModelRefreshAt = now
+        try {
+            modelRefreshExecutor.execute { ModelStore.refresh(applicationContext) }
+        } catch (_: RejectedExecutionException) {
+        }
+    }
+
+    override fun onResume() { super.onResume(); refreshFromLifecycle(); refreshModelStore() }
+    override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus) refreshFromLifecycle() }
     override fun onStop() { capture.cancel(); super.onStop() }
-    override fun onDestroy() { capture.close(); contentResolver.unregisterContentObserver(changed); super.onDestroy() }
+    override fun onDestroy() {
+        capture.close()
+        contentResolver.unregisterContentObserver(changed)
+        modelRefreshExecutor.shutdown()
+        super.onDestroy()
+    }
 }
 
 @Composable

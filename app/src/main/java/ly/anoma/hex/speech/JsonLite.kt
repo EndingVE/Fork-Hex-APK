@@ -36,8 +36,9 @@ internal object JsonLite {
         maxTokens: Int,
         temperature: Double,
         reasoningEffort: String?,
+        stream: Boolean = false,
     ): String {
-        val safeTemp = if (temperature.isFinite()) temperature else 0.2
+        val safeTemp = if (temperature.isFinite()) temperature else 0.15
         return buildString(systemPrompt.length + userPrompt.length + 160) {
             append("{\"model\":")
             append(quote(model))
@@ -53,6 +54,7 @@ internal object JsonLite {
                 append(",\"reasoning_effort\":")
                 append(quote(reasoningEffort))
             }
+            if (stream) append(",\"stream\":true")
             append('}')
         }
     }
@@ -65,6 +67,34 @@ internal object JsonLite {
             throw IllegalArgumentException("Unexpected trailing JSON content at index ${parser.pos}")
         }
         return value
+    }
+
+    /** Extracts one incremental chat completion delta. Accepts either a raw SSE JSON payload or a
+     * whole `data: {...}` line; `[DONE]`, heartbeats, and non-text deltas return null. */
+    fun extractDeltaContent(event: String): String? {
+        val payload = event.trim().removePrefix("data:").trim()
+        if (payload.isEmpty() || payload == "[DONE]") return null
+        val root = runCatching { parse(payload) as? Map<*, *> }.getOrNull() ?: return null
+        val choices = root["choices"] as? List<*> ?: return null
+        val first = choices.firstOrNull() as? Map<*, *> ?: return null
+        val delta = first["delta"] as? Map<*, *> ?: return null
+        return when (val content = delta["content"]) {
+            is String -> content
+            is List<*> -> {
+                val sb = StringBuilder()
+                var sawText = false
+                for (part in content) {
+                    val map = part as? Map<*, *> ?: continue
+                    val type = map["type"] as? String
+                    if (type != null && type != "text") continue
+                    val text = map["text"] as? String ?: continue
+                    sb.append(text)
+                    sawText = true
+                }
+                if (sawText) sb.toString() else null
+            }
+            else -> null
+        }
     }
 
     fun extractChatContent(body: String): String? {

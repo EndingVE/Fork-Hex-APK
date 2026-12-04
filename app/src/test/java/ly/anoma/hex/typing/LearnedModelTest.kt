@@ -68,7 +68,6 @@ class LearnedModelTest {
     @Test fun learnedWordBoostsFlowDecoder() {
         val m = model("en")
         val lm = LearnedModel(File(temp.root, "learned.bin"))
-        repeat(4) { lm.recordWord("en", "Zorbex") }
         val decoder = FlowDecoder(m, learned = lm)
 
         val rows = KeyboardLetters.rows("en").take(3)
@@ -83,6 +82,8 @@ class LearnedModelTest {
         }
         val grid = KeyGrid(centres, pitchX, pitchY)
         val path = "zorbex".map { centres.getValue(it) }
+        decoder.decode(grid, path)
+        repeat(4) { lm.recordWord("en", "Zorbex") }
         val candidates = decoder.decode(grid, path)
         assertTrue("Expected Zorbex in ${candidates.map { it.text }}", candidates.any { it.text == "Zorbex" })
     }
@@ -146,6 +147,36 @@ class LearnedModelTest {
         val decision = decoder.decide("zorbec", taps, previous = -1, swears = false)
         assertTrue("Expected Zorbex in ${decision.readings.map { it.text }}",
             decision.replace == "Zorbex" || decision.readings.any { it.text == "Zorbex" })
+    }
+
+    @Test fun wordsOfLengthUsesTheLengthIndexAndFiltersSingleUses() {
+        val lm = LearnedModel(File(temp.root, "lengths.bin"))
+        repeat(2) { lm.recordWord("en", "alpha") }
+        repeat(2) { lm.recordWord("en", "zebra") }
+        lm.recordWord("en", "gamma")
+
+        val five = lm.wordsOfLength("en", 5)
+        assertTrue(five.any { it.first == "alpha" })
+        assertTrue(five.any { it.first == "zebra" })
+        assertFalse(five.any { it.first == "gamma" })
+        assertTrue(five.all { it.first.length == 5 && it.second >= 2 })
+    }
+
+    @Test fun loadSyncSkipsAnAlreadyLoadedModelUnlessForced() {
+        val file = File(temp.root, "reload.bin")
+        val lm = LearnedModel(file)
+        repeat(2) { lm.recordWord("en", "before") }
+        lm.flush()
+
+        val reloaded = LearnedModel(file)
+        reloaded.loadSync()
+        assertTrue(reloaded.isLearned("en", "before"))
+        file.writeText("HXLM\t1\nU\ten\tforced\tForced\t2\t1\n", Charsets.UTF_8)
+
+        reloaded.loadSync()
+        assertFalse(reloaded.isLearned("en", "forced"))
+        reloaded.loadSync(force = true)
+        assertTrue(reloaded.isLearned("en", "forced"))
     }
 
 }

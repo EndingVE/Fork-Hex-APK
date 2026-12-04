@@ -8,11 +8,19 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <sys/stat.h>
 #include <vector>
+#ifdef __linux__
+#include <dirent.h>
+#include <sched.h>
+#include <unistd.h>
+#endif
 
 namespace {
 std::mutex g_model_mutex;
@@ -42,6 +50,52 @@ void release_locked() {
     g_context_key.clear();
 }
 
+#ifdef __linux__
+void apply_performance_core_affinity() {
+    struct CpuFrequency {
+        int cpu;
+        long long frequency;
+    };
+    DIR *dir = opendir("/sys/devices/system/cpu");
+    if (!dir) return;
+    std::vector<CpuFrequency> cpus;
+    while (dirent *entry = readdir(dir)) {
+        const char *name = entry->d_name;
+        if (strncmp(name, "cpu", 3) != 0 || name[3] < '0' || name[3] > '9') continue;
+        const int cpu = atoi(name + 3);
+        if (cpu < 0 || cpu >= CPU_SETSIZE) continue;
+        const std::string path = std::string("/sys/devices/system/cpu/") + name + "/cpufreq/cpuinfo_max_freq";
+        FILE *file = fopen(path.c_str(), "r");
+        if (!file) continue;
+        long long frequency = -1;
+        if (fscanf(file, "%lld", &frequency) != 1) frequency = -1;
+        fclose(file);
+        if (frequency > 0) cpus.push_back({cpu, frequency});
+    }
+    closedir(dir);
+    if (cpus.empty()) return;
+
+    const auto minmax = std::minmax_element(cpus.begin(), cpus.end(),
+        [](const CpuFrequency &a, const CpuFrequency &b) { return a.frequency < b.frequency; });
+    const long long slowest = minmax.first->frequency;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    int selected = 0;
+    for (const CpuFrequency &cpu : cpus) {
+        if (cpu.frequency > slowest) {
+            CPU_SET(cpu.cpu, &set);
+            selected++;
+        }
+    }
+    if (selected == 0) {
+        for (const CpuFrequency &cpu : cpus) CPU_SET(cpu.cpu, &set);
+    }
+    (void)sched_setaffinity(0, sizeof(set), &set);
+}
+#else
+void apply_performance_core_affinity() {}
+#endif
+
 std::string file_key(const char *path) {
     struct stat info {};
     if (::stat(path, &info) != 0) return {};
@@ -49,9 +103,10 @@ std::string file_key(const char *path) {
            ":" + std::to_string(static_cast<long long>(info.st_mtime));
 }
 
-whisper_context *context_for(JNIEnv *env, jobject assets, jstring file) {
+whisper_context *context_for(JNIEnv *env, jobject assets, jstring file, int64_t generation) {
     auto options = whisper_context_default_params();
     options.use_gpu = false;
+    options.flash_attn = true;
     if (file) {
         const char *chars = env->GetStringUTFChars(file, nullptr);
         if (!chars) return nullptr;
@@ -61,8 +116,13 @@ whisper_context *context_for(JNIEnv *env, jobject assets, jstring file) {
         if (key.empty()) return nullptr;
         if (g_context && g_context_key == key) return g_context;
         release_locked();
+        if (generation_is_cancelled(generation)) return nullptr;
         whisper_context *loaded = whisper_init_from_file_with_params(path.c_str(), options);
         if (!loaded) return nullptr;
+        if (generation_is_cancelled(generation)) {
+            whisper_free(loaded);
+            return nullptr;
+        }
         g_context = loaded;
         g_context_key = key;
         return g_context;
@@ -71,6 +131,7 @@ whisper_context *context_for(JNIEnv *env, jobject assets, jstring file) {
     const std::string key = "asset:whisper-tiny.bin";
     if (g_context && g_context_key == key) return g_context;
     release_locked();
+    if (generation_is_cancelled(generation)) return nullptr;
     auto manager = AAssetManager_fromJava(env, assets);
     if (!manager) return nullptr;
     std::unique_ptr<AAsset, decltype(&AAsset_close)> model(
@@ -80,6 +141,10 @@ whisper_context *context_for(JNIEnv *env, jobject assets, jstring file) {
     if (!data) return nullptr;
     whisper_context *loaded = whisper_init_from_buffer_with_params(data, AAsset_getLength(model.get()), options);
     if (!loaded) return nullptr;
+    if (generation_is_cancelled(generation)) {
+        whisper_free(loaded);
+        return nullptr;
+    }
     g_context = loaded;
     g_context_key = key;
     return g_context;
@@ -87,7 +152,7 @@ whisper_context *context_for(JNIEnv *env, jobject assets, jstring file) {
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_ly_anoma_hex_speech_Whisper_prewarm(JNIEnv *env, jobject, jobject assets, jstring file) {
+Java_ly_anoma_hex_speech_Whisper_prewarm(JNIEnv *env, jobject, jobject assets, jstring file, jlong generation) {
 #ifdef NDEBUG
     static const bool quiet = [] {
         whisper_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
@@ -95,8 +160,12 @@ Java_ly_anoma_hex_speech_Whisper_prewarm(JNIEnv *env, jobject, jobject assets, j
     }();
     (void)quiet;
 #endif
+    const int64_t ticket_generation = static_cast<int64_t>(generation);
+    if (generation_is_cancelled(ticket_generation)) return JNI_FALSE;
     std::lock_guard<std::mutex> lock(g_model_mutex);
-    return context_for(env, assets, file) != nullptr;
+    if (generation_is_cancelled(ticket_generation)) return JNI_FALSE;
+    const bool loaded = context_for(env, assets, file, ticket_generation) != nullptr;
+    return loaded && !generation_is_cancelled(ticket_generation) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -112,9 +181,12 @@ Java_ly_anoma_hex_speech_Whisper_release(JNIEnv *, jobject) {
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jobject assets, jstring file,
-                                         jshortArray samples, jint count, jint threads, jstring language,
-                                         jboolean translate, jstring prompt, jlong generation) {
-    if (count < 1 || count > env->GetArrayLength(samples)) return nullptr;
+                                         jshortArray samples, jint offset, jint count, jint min_samples,
+                                         jint threads, jstring language, jboolean translate, jstring prompt,
+                                         jlong generation) {
+    const jsize available = env->GetArrayLength(samples);
+    if (count < 1 || offset < 0 || count > available - offset || min_samples < 0) return nullptr;
+    const int input_count = std::max(count, min_samples);
     int64_t ticket_generation = static_cast<int64_t>(generation);
     if (generation_is_cancelled(ticket_generation)) return nullptr;
 #ifdef NDEBUG
@@ -126,21 +198,22 @@ Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jobject assets, js
     (void)quiet;
 #endif
 
-    std::vector<float> pcm(count);
+    std::vector<float> pcm(input_count, 0.0f);
     jshort page[2048];
     for (int i = 0; i < count; i += 2048) {
         const int n = std::min(2048, count - i);
-        env->GetShortArrayRegion(samples, i, n, page);
+        env->GetShortArrayRegion(samples, offset + i, n, page);
         if (env->ExceptionCheck()) return nullptr;
-        for (int j = 0; j < n; ++j) pcm[i + j] = page[j] / 32768.0f;
+        for (int j = 0; j < n; ++j) pcm[i + j] = page[j] * (1.0f / 32768.0f);
     }
     if (generation_is_cancelled(ticket_generation)) return nullptr;
 
     std::lock_guard<std::mutex> lock(g_model_mutex);
     if (generation_is_cancelled(ticket_generation)) return nullptr;
-    whisper_context *ctx = context_for(env, assets, file);
+    whisper_context *ctx = context_for(env, assets, file, ticket_generation);
     if (!ctx || generation_is_cancelled(ticket_generation)) return nullptr;
 
+    apply_performance_core_affinity();
     auto params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     params.n_threads = std::clamp<int>(threads, 1, 4);
     const char *code = env->GetStringUTFChars(language, nullptr);
@@ -158,7 +231,7 @@ Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jobject assets, js
         env->ReleaseStringUTFChars(prompt, chars);
     }
     if (!hint.empty()) params.initial_prompt = hint.c_str();
-    const int needed_frames = (count + 319) / 320 + 64;
+    const int needed_frames = (input_count + 319) / 320 + 64;
     int audio_ctx = ((needed_frames + 63) / 64) * 64;
     if (audio_ctx < 256) audio_ctx = 256;
     if (audio_ctx >= 1500) params.audio_ctx = 0;
@@ -172,7 +245,7 @@ Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jobject assets, js
     params.no_timestamps = true;
     params.print_progress = params.print_realtime = params.print_timestamps = params.print_special = false;
     params.suppress_nst = true;
-    if (whisper_full(ctx, params, pcm.data(), count) != 0) return nullptr;
+    if (whisper_full(ctx, params, pcm.data(), input_count) != 0) return nullptr;
 #ifndef NDEBUG
     // Diagnostics identify the engine and task only; no audio or recognized text is logged.
     __android_log_print(ANDROID_LOG_DEBUG, "HexSpeech", "%s %s complete",

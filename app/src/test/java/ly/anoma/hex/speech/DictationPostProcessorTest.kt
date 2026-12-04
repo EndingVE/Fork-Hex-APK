@@ -56,7 +56,7 @@ class DictationPostProcessorTest {
     @Test fun appliesLowercaseAfterAiRewrite() {
         val fake = FakeRewriter { "Hola, cómo estás." }
         val out = DictationPostProcessor.process(
-            raw = "hola como estas por alla",
+            raw = "eh hola como estas por alla",
             options = opts(lowercase = true),
             rewriter = fake,
             cancel = RewriteCancel(),
@@ -67,22 +67,22 @@ class DictationPostProcessorTest {
     @Test fun fallsBackToSpokenTextWhenRewriterReturnsNullOrBlank() {
         val fake = FakeRewriter { null }
         val out = DictationPostProcessor.process(
-            raw = "hola mundo esto es una prueba",
+            raw = "eh hola mundo esto es una prueba",
             options = opts(),
             rewriter = fake,
             cancel = RewriteCancel(),
         )
         assertEquals(1, fake.calls)
-        assertEquals(SpokenText.format("hola mundo esto es una prueba", opts()), out)
+        assertEquals(SpokenText.format("eh hola mundo esto es una prueba", opts()), out)
 
         val blankFake = FakeRewriter { "   " }
         val outBlank = DictationPostProcessor.process(
-            raw = "hola mundo esto es una prueba",
+            raw = "eh hola mundo esto es una prueba",
             options = opts(),
             rewriter = blankFake,
             cancel = RewriteCancel(),
         )
-        assertEquals(SpokenText.format("hola mundo esto es una prueba", opts()), outBlank)
+        assertEquals(SpokenText.format("eh hola mundo esto es una prueba", opts()), outBlank)
     }
 
     @Test fun bypassesRewriterForVerbatimShortUtterancesAndIncognito() {
@@ -126,7 +126,7 @@ class DictationPostProcessorTest {
     @Test fun singleLineRewriteCollapsesAccidentalNewlinesIntoSpaces() {
         val fake = FakeRewriter { "Primera línea.\n\nSegunda línea." }
         val out = DictationPostProcessor.process(
-            raw = "primera línea y también segunda línea por favor",
+            raw = "eh primera línea y también segunda línea por favor",
             options = opts(editorContext = AiEditorContext.SingleLine),
             rewriter = fake,
             cancel = RewriteCancel(),
@@ -143,4 +143,52 @@ class DictationPostProcessorTest {
         assertEquals("- [ ] Buy milk", SpokenText.continuing("- [ ] Buy milk", "and", "en"))
         assertEquals("the plan", SpokenText.continuing("The plan", "and", "en"))
     }
+
+    @Test fun processDetailedReportsAiContextAndFallbackReason() {
+        val contextualFake = object : TranscriptRewriter {
+            override fun rewrite(transcript: String, options: SpeechOptions, cancel: RewriteCancel): String? = "unused"
+            override fun rewriteDetailed(transcript: String, options: SpeechOptions, cancel: RewriteCancel): RewriteResult =
+                RewriteResult("Respuesta estructurada.", aiUsedContext = true)
+        }
+        val ai = DictationPostProcessor.processDetailed(
+            raw = "eh hola mundo esto es una prueba",
+            options = opts(),
+            rewriter = contextualFake,
+            cancel = RewriteCancel(),
+        )
+        assertEquals("Respuesta estructurada.", ai.text)
+        assertTrue(ai.aiUsedContext)
+        assertEquals(null, ai.fallbackReason)
+
+        val failingFake = object : TranscriptRewriter {
+            override fun rewrite(transcript: String, options: SpeechOptions, cancel: RewriteCancel): String? = null
+            override fun rewriteDetailed(transcript: String, options: SpeechOptions, cancel: RewriteCancel): RewriteResult =
+                RewriteResult(null, fallbackReason = FallbackReason.Timeout)
+        }
+        val local = DictationPostProcessor.processDetailed(
+            raw = "eh hola mundo esto es una prueba",
+            options = opts(),
+            rewriter = failingFake,
+            cancel = RewriteCancel(),
+        )
+        assertEquals(SpokenText.format("eh hola mundo esto es una prueba", opts()), local.text)
+        assertFalse(local.aiUsedContext)
+        assertEquals(FallbackReason.Timeout, local.fallbackReason)
+    }
+
+    @Test fun smartLocalBypassDoesNotCallRewriterOrStructuringCallback() {
+        val fake = FakeRewriter { "SHOULD NOT BE CALLED" }
+        var structuringCalled = false
+        val out = DictationPostProcessor.process(
+            raw = "hola que tal",
+            options = opts(),
+            rewriter = fake,
+            cancel = RewriteCancel(),
+            onStructuring = { structuringCalled = true },
+        )
+        assertEquals(0, fake.calls)
+        assertFalse(structuringCalled)
+        assertEquals("Hola que tal.", out)
+    }
+
 }

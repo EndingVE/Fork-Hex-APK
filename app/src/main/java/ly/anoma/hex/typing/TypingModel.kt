@@ -4,6 +4,7 @@ import android.content.res.AssetManager
 import java.io.File
 import java.io.FileInputStream
 import java.io.Reader
+import java.io.StringReader
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
@@ -287,6 +288,8 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
             return TypingModel(model, language, valid, list, capitals?.let(::Capitals))
         }
         private val assetCache = java.util.concurrent.ConcurrentHashMap<String, TypingModel>()
+        private val neverSuggestTextCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+        private fun neverSuggestText(key: String, read: () -> String): String = neverSuggestTextCache.getOrPut(key, read)
         fun asset(assets: AssetManager, language: String): TypingModel =
             assetCache.getOrPut(language) { loadAsset(assets, language) }
         private fun loadAsset(assets: AssetManager, language: String): TypingModel {
@@ -296,17 +299,18 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
             val names = assets.list("typing").orEmpty()
             val capitals = if (language + ".capitals" in names) read(language + ".capitals") else null
             val valid = if (language + ".valid" in names) read(language + ".valid") else null
-            return assets.open("typing/never-suggest.tsv").bufferedReader().use { list ->
-                open(read(language + ".hextm"), language, valid, list, capitals)
+            val listText = neverSuggestText("asset") {
+                assets.open("typing/never-suggest.tsv").bufferedReader().use { it.readText() }
             }
+            return StringReader(listText).use { list -> open(read(language + ".hextm"), language, valid, list, capitals) }
         }
         fun file(file: File, language: String): TypingModel {
             fun read(f: File) = FileInputStream(f).use { mapped(it.channel, 0, f.length()) }
             val valid = File(file.parentFile, language + ".valid").takeIf { it.isFile }?.let(::read)
             val capitals = File(file.parentFile, language + ".capitals").takeIf { it.isFile }?.let(::read)
-            return File(file.parentFile, "never-suggest.tsv").bufferedReader().use { list ->
-                open(read(file), language, valid, list, capitals)
-            }
+            val listFile = File(file.parentFile, "never-suggest.tsv")
+            val listText = neverSuggestText(listFile.absolutePath) { listFile.readText() }
+            return StringReader(listText).use { list -> open(read(file), language, valid, list, capitals) }
         }
     }
 }

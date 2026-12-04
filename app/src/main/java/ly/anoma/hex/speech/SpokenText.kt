@@ -110,7 +110,7 @@ internal object SpokenText {
         return line + if (ideographic(last)) "。" else "."
     }
 
-    private val abbreviations = setOf("mr", "mrs", "ms", "dr", "st", "jr", "sr", "prof", "vs", "etc", "inc", "ltd", "approx", "e.g", "i.e")
+    private val abbreviations = setOf("mr", "mrs", "ms", "dr", "st", "jr", "sr", "prof", "vs", "etc", "inc", "ltd", "approx", "e.g", "i.e", "sra", "srta", "dra", "ud", "uds", "atte", "ej", "pág", "núm", "tel", "av", "lic", "ing", "arq")
 
     /** [line] without the full stop that ends it; an ellipsis, "etc." or "U.S." keeps it. */
     fun droppingFinalFullStop(line: String): String {

@@ -159,4 +159,72 @@ class ThemePaletteTest {
         assertFalse(ThemePalette.isLowContrast(0xFFE5322D.toInt(), KeyboardTheme.White, 50, false, 0f))
         assertTrue(ThemePalette.isLowContrast(0xFF2A2A2A.toInt(), KeyboardTheme.Transparent, 50, false, 0f))
     }
+    @Test fun newThemesUseTheirExactPresetColorsAndKeyStyles() {
+        val expected: Map<KeyboardTheme, List<Int?>> = mapOf(
+            KeyboardTheme.FrostedGlass to listOf(0xCC141418.toInt(), 0x442A2A32.toInt(), 0xFFE5E7EB.toInt(), 0xFFFFFFFF.toInt(), 0xFFB4B8C2.toInt(), 0xFF60A5FA.toInt(), 0xE618181E.toInt(), 0x33FFFFFF, 0xFFF3F4F6.toInt(), 0x33FFFFFF),
+            KeyboardTheme.Carbon to listOf(0xFF111317.toInt(), 0xFF1E2229.toInt(), 0xFFD8DEE9.toInt(), 0xFFFFFFFF.toInt(), 0xFF94A3B8.toInt(), 0xFF38BDF8.toInt(), 0xFF181C22.toInt(), 0xFF2D3340.toInt(), 0xFFE5E9F0.toInt(), 0x33FFFFFF),
+            KeyboardTheme.Nord to listOf(0xFF242933.toInt(), 0xFF2E3440.toInt(), 0xFFD8DEE9.toInt(), 0xFFECEFF4.toInt(), 0xFF9AA5B8.toInt(), 0xFF88C0D0.toInt(), 0xFF2E3440.toInt(), 0xFF3B4252.toInt(), 0xFFECEFF4.toInt(), 0x33FFFFFF),
+            KeyboardTheme.WarmPaper to listOf(0xFFEFE9DC.toInt(), 0xFFFCF9F2.toInt(), 0xFF2F2923.toInt(), 0xFF14110E.toInt(), 0xFF6B6257.toInt(), 0xFFC84B28.toInt(), 0xFFF5F0E6.toInt(), 0xFFDED5C4.toInt(), 0xFF2F2923.toInt(), 0x1F000000),
+            KeyboardTheme.Forest to listOf(0xFF0B1612.toInt(), 0xFF142820.toInt(), 0xFFD1EAE0.toInt(), 0xFFFFFFFF.toInt(), 0xFF7FA897.toInt(), 0xFF34D399.toInt(), 0xFF11221B.toInt(), 0xFF224436.toInt(), 0xFFE2F5ED.toInt(), 0x33FFFFFF),
+            KeyboardTheme.Sunset to listOf(0xFF1B1214.toInt(), 0xFF2B1C20.toInt(), 0xFFF5DFDA.toInt(), 0xFFFFFFFF.toInt(), 0xFFC49A94.toInt(), 0xFFFB7185.toInt(), 0xFF24171B.toInt(), 0xFF432B32.toInt(), 0xFFFAEEEB.toInt(), 0x33FFFFFF)
+        )
+        val styles = mapOf(
+            KeyboardTheme.FrostedGlass to KeyStyle.OutlinedGlass,
+            KeyboardTheme.Carbon to KeyStyle.SoftKeycap,
+            KeyboardTheme.Nord to KeyStyle.SoftKeycap,
+            KeyboardTheme.WarmPaper to KeyStyle.SoftKeycap,
+            KeyboardTheme.Forest to KeyStyle.OutlinedGlass,
+            KeyboardTheme.Sunset to KeyStyle.SoftKeycap
+        )
+        for ((theme, hexes) in expected) {
+            val p = checkNotNull(ThemePalette.of(theme, 50, hasImage = false, imageLuma = 0f))
+            assertEquals(theme.name, hexes, listOf(p.background, p.keyFill, p.letter, p.active, p.quiet, p.accent, p.panel, p.panelEdge, p.panelInk, p.highlight))
+            assertEquals(theme.name, styles[theme], p.keyStyle)
+            assertFalse(p.flat)
+        }
+        assertEquals(1, checkNotNull(ThemePalette.of(KeyboardTheme.FrostedGlass, 50, false, 0f)).keyStroke)
+        assertEquals(12, checkNotNull(ThemePalette.of(KeyboardTheme.FrostedGlass, 50, false, 0f)).blurRadiusDp)
+    }
+
+    @Test fun newThemeTextColorsMeetWcagAAOnTheirKeySurfaces() {
+        val themes = listOf(
+            KeyboardTheme.MaterialYou, KeyboardTheme.FrostedGlass, KeyboardTheme.Carbon, KeyboardTheme.Nord,
+            KeyboardTheme.WarmPaper, KeyboardTheme.Forest, KeyboardTheme.Sunset)
+        for (theme in themes) {
+            val p = checkNotNull(ThemePalette.of(theme, 50, hasImage = false, imageLuma = 0f))
+            val keySurface = p.keyFill ?: p.background
+            assertTrue("$theme letter", contrast(p.letter, keySurface) >= 4.5)
+            assertTrue("$theme active", contrast(p.active, keySurface) >= 4.5)
+            assertTrue("$theme quiet", contrast(p.quiet, keySurface) >= 4.5)
+            assertTrue("$theme panelInk", contrast(p.panelInk, p.panel) >= 4.5)
+            assertTrue("$theme accent", contrast(p.accent, keySurface) >= 3.0)
+        }
+    }
+
+    @Test fun materialYouHasADeterministicFallbackAndAPureJvmDynamicContract() {
+        val fallback = checkNotNull(ThemePalette.of(KeyboardTheme.MaterialYou, 50, false, 0f))
+        assertEquals(0xFF141218.toInt(), fallback.background)
+        assertEquals(0xFF2B2930.toInt(), fallback.keyFill)
+        assertEquals(0xFFE6E0E9.toInt(), fallback.letter)
+        assertEquals(0xFFFFFFFF.toInt(), fallback.active)
+        assertEquals(0xFFCAC4D0.toInt(), fallback.quiet)
+        assertEquals(0xFFD0BCFF.toInt(), fallback.accent)
+        assertEquals(KeyStyle.Pill, fallback.keyStyle)
+
+        val dynamic = ThemePalette.dynamic(
+            background = 0xFF101010.toInt(), keyFill = 0xFF202020.toInt(), letter = 0xFFE0E0E0.toInt(),
+            active = 0xFFFFFFFF.toInt(), quiet = 0xFFB0B0B0.toInt(), accent = 0xFF80CBC4.toInt())
+        assertEquals(0xFF101010.toInt(), dynamic.background)
+        assertEquals(0xFF202020.toInt(), dynamic.keyFill)
+        assertEquals(0xFF80CBC4.toInt(), dynamic.accent)
+    }
+
+    @Test fun keyFillIsTheContrastSurfaceWhenAKeycapHasOne() {
+        val carbon = checkNotNull(ThemePalette.of(KeyboardTheme.Carbon, 50, false, 0f))
+        assertEquals(
+            contrast(carbon.letter, carbon.keyFill!!),
+            ThemePalette.contrastRatio(carbon.letter, KeyboardTheme.Carbon, 50, false, 0f),
+            0.001)
+    }
+
 }

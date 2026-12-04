@@ -26,8 +26,16 @@ internal class FlowDecoder(
         val lastKeyCode: Int,
     )
     private data class RawCandidate(val text: String, val lmCost: Double, val isUser: Boolean)
+    private data class EndpointWord(val order: Int, val text: String, val count: Int)
+    private data class EndpointIndex(val keyCodes: Set<Int>, val buckets: HashMap<Long, ArrayList<EndpointWord>>)
 
     private val lmWeight = if (model.language == "en") 0.45 else 0.40
+    private val endpointCacheLock = Any()
+    private var personalIndexOwner: PersonalWords? = null
+    private var personalIndex: EndpointIndex? = null
+    private var learnedIndexOwner: LearnedModel? = null
+    private var learnedIndexRevision = -1
+    private var learnedIndex: EndpointIndex? = null
 
     fun decode(
         grid: KeyGrid,
@@ -170,28 +178,25 @@ internal class FlowDecoder(
             }
         }
 
-        // Also include matching PersonalWords and LearnedModel words whose start & end keys match
+        // Also include matching PersonalWords and LearnedModel words whose start & end keys match.
+        // Endpoint indexes keep those scans out of the per-glide hot path without changing which
+        // words reach DTW or their original ordering.
         val startKeySet = startKeys.take(3).toSet()
-        fun baseOfChar(ch: Char): Int {
-            val c = model.code(ch.lowercaseChar())
-            return if (c == 0) 0 else if (c in keyNorm) c else model.bases[c]
-        }
+        val keyCodes = keyNorm.keys.toSet()
         personal?.let { pw ->
-            for (i in 0 until pw.size) {
-                val w = pw.text(i)
-                if (w.length < 2) continue
-                if (baseOfChar(w.first()) in startKeySet && baseOfChar(w.last()) in endKeys) {
-                    rawFound[w] = RawCandidate(w, USER_LM_COST, isUser = true)
-                }
+            val index = personalEndpointIndex(pw, keyNorm, keyCodes)
+            for (word in matchingEndpointWords(index, startKeySet, endKeys)) {
+                rawFound[word.text] = RawCandidate(word.text, USER_LM_COST, isUser = true)
             }
         }
-        learned?.allWords(model.language)?.forEach { (w, count) ->
-            if (w.length >= 2 && baseOfChar(w.first()) in startKeySet && baseOfChar(w.last()) in endKeys) {
-                val bonus = minOf(4.5, 0.7 * kotlin.math.ln(1.0 + count))
-                val lm = (USER_LM_COST - bonus).coerceAtLeast(1.5)
-                val existing = rawFound[w]
-                if (existing == null || lm < existing.lmCost) {
-                    rawFound[w] = RawCandidate(w, lm, isUser = true)
+        learned?.let { lm ->
+            val index = learnedEndpointIndex(lm, keyNorm, keyCodes)
+            for (word in matchingEndpointWords(index, startKeySet, endKeys)) {
+                val bonus = minOf(4.5, 0.7 * kotlin.math.ln(1.0 + word.count))
+                val lmCost = (USER_LM_COST - bonus).coerceAtLeast(1.5)
+                val existing = rawFound[word.text]
+                if (existing == null || lmCost < existing.lmCost) {
+                    rawFound[word.text] = RawCandidate(word.text, lmCost, isUser = true)
                 }
             }
         }
@@ -204,7 +209,7 @@ internal class FlowDecoder(
             val idealPts = ArrayList<NormPt>(cand.text.length)
             var ok = true
             for (ch in cand.text) {
-                val b = baseOfChar(ch)
+                val b = baseOfChar(ch, keyNorm)
                 val kp = keyNorm[b]
                 if (kp == null) { ok = false; break }
                 if (idealPts.isEmpty() || idealPts.last() != kp) idealPts.add(kp)
@@ -230,6 +235,60 @@ internal class FlowDecoder(
         }
         return out
     }
+
+    private fun baseOfChar(ch: Char, keyNorm: Map<Int, NormPt>): Int {
+        val c = model.code(ch.lowercaseChar())
+        return if (c == 0) 0 else if (c in keyNorm) c else model.bases[c]
+    }
+
+    private fun endpointKey(first: Int, last: Int) = (first.toLong() shl 32) or (last.toLong() and 0xffffffffL)
+
+    private fun buildEndpointIndex(words: List<Pair<String, Int>>, keyNorm: Map<Int, NormPt>, keyCodes: Set<Int>): EndpointIndex {
+        val buckets = HashMap<Long, ArrayList<EndpointWord>>()
+        words.forEachIndexed { order, item ->
+            val text = item.first
+            if (text.length < 2) return@forEachIndexed
+            val first = baseOfChar(text.first(), keyNorm)
+            val last = baseOfChar(text.last(), keyNorm)
+            if (first == 0 || last == 0) return@forEachIndexed
+            buckets.getOrPut(endpointKey(first, last)) { ArrayList() }.add(EndpointWord(order, text, item.second))
+        }
+        return EndpointIndex(keyCodes, buckets)
+    }
+
+    private fun matchingEndpointWords(index: EndpointIndex, startKeys: Set<Int>, endKeys: Set<Int>): List<EndpointWord> {
+        val out = ArrayList<EndpointWord>()
+        for (first in startKeys) for (last in endKeys) {
+            index.buckets[endpointKey(first, last)]?.let(out::addAll)
+        }
+        return out.sortedBy { it.order }
+    }
+
+    private fun personalEndpointIndex(pw: PersonalWords, keyNorm: Map<Int, NormPt>, keyCodes: Set<Int>): EndpointIndex =
+        synchronized(endpointCacheLock) {
+            var index = personalIndex
+            if (personalIndexOwner !== pw || index?.keyCodes != keyCodes) {
+                val words = ArrayList<Pair<String, Int>>(pw.size)
+                for (i in 0 until pw.size) words.add(pw.text(i) to 0)
+                index = buildEndpointIndex(words, keyNorm, keyCodes)
+                personalIndexOwner = pw
+                personalIndex = index
+            }
+            index!!
+        }
+
+    private fun learnedEndpointIndex(lm: LearnedModel, keyNorm: Map<Int, NormPt>, keyCodes: Set<Int>): EndpointIndex =
+        synchronized(endpointCacheLock) {
+            var index = learnedIndex
+            if (learnedIndexOwner !== lm || learnedIndexRevision != lm.revision || index?.keyCodes != keyCodes) {
+                val copiedRevision = lm.revision
+                index = buildEndpointIndex(lm.allWords(model.language), keyNorm, keyCodes)
+                learnedIndexOwner = lm
+                learnedIndexRevision = copiedRevision
+                learnedIndex = index
+            }
+            index!!
+        }
 
     private fun applyCase(word: String, isUser: Boolean, capitalize: Boolean, allCaps: Boolean): String {
         if (allCaps) return word.uppercase()

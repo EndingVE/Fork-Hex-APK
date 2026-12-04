@@ -35,7 +35,40 @@ class ThemeSettingsTest {
     }
 
     @Test fun idsAreStableBecauseTheyArePersisted() {
-        assertEquals(listOf("oled", "transparent", "white", "classic"), KeyboardTheme.entries.map { it.id })
+        assertEquals(listOf("oled", "transparent", "white", "classic"), KeyboardTheme.entries.take(4).map { it.id })
+        assertTrue(KeyboardTheme.entries.map { it.id }.containsAll(listOf(
+            "material_you", "frosted_glass", "carbon", "nord", "warm_paper", "forest", "sunset")))
+    }
+
+    @Test fun keyStylesAreStoredPerThemeAndSurviveAReload() {
+        val store = MapStore()
+        val s = settings(store)
+        assertNull(s.keyStyle(KeyboardTheme.Carbon))
+        s.setKeyStyle(KeyboardTheme.Carbon, KeyStyle.Pill)
+        s.setKeyStyle(KeyboardTheme.FrostedGlass, KeyStyle.FlatMinimal)
+
+        val reloaded = settings(store)
+        assertEquals(KeyStyle.Pill, reloaded.keyStyle(KeyboardTheme.Carbon))
+        assertEquals(KeyStyle.FlatMinimal, reloaded.keyStyle(KeyboardTheme.FrostedGlass))
+        assertNull(reloaded.keyStyle(KeyboardTheme.Nord))
+        reloaded.theme = KeyboardTheme.Carbon
+        assertEquals(KeyStyle.Pill, reloaded.palette()!!.keyStyle)
+
+        reloaded.setKeyStyle(KeyboardTheme.Carbon, null)
+        assertNull(reloaded.keyStyle(KeyboardTheme.Carbon))
+    }
+
+    @Test fun blurRadiusSnapsToLevelsAndDefaultsOnlyFrostedGlassToGlassBlur() {
+        val store = MapStore()
+        val s = settings(store)
+        s.theme = KeyboardTheme.Carbon
+        assertEquals(0, s.blurRadiusDp)
+        s.theme = KeyboardTheme.FrostedGlass
+        assertEquals(12, s.blurRadiusDp)
+        s.blurRadiusDp = 19
+        assertEquals(24, settings(store).blurRadiusDp)
+        s.blurRadiusDp = 4
+        assertEquals(0, settings(store).blurRadiusDp)
     }
 
     @Test fun opacityOffersFiveLevelsAndSnapsToTheNearest() {
@@ -106,7 +139,9 @@ class ThemeSettingsTest {
         s.highContrast = true; seen += s.signature
         s.setGlyphColor(KeyboardTheme.White, 0xFF112233.toInt()); seen += s.signature
         s.setAccentColor(KeyboardTheme.White, 0xFF38BDF8.toInt()); seen += s.signature
-        assertEquals(9, seen.size)
+        s.setKeyStyle(KeyboardTheme.White, KeyStyle.Pill); seen += s.signature
+        s.blurRadiusDp = 24; seen += s.signature
+        assertEquals(11, seen.size)
         assertEquals(s.signature, settings(store).signature)
         assertNotEquals("", s.signature)
     }

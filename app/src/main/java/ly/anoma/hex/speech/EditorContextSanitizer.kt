@@ -1,0 +1,142 @@
+package ly.anoma.hex.speech
+
+import java.util.Locale
+
+/** Privacy and prompt-injection guardrails for editor context. Pure JVM so every rule is unit-testable. */
+internal object EditorContextSanitizer {
+    private val tokenPatterns = listOf(
+        Regex("sk-[A-Za-z0-9_-]{12,}"),
+        Regex("ghp_[A-Za-z0-9]{20,}"),
+        Regex("""(?i)Bearer\s+\S{12,}"""),
+    )
+    private val sensitiveValue = Regex(
+        """(?iu)\b(?:otp|pin|cvv|cvc|clave|c[oó]digo|token)\b\s*(?::|=|-|\bes\b)?\s*\S+"""
+    )
+    private val sensitiveFieldMeta = Regex(
+        """(?iu)(?:\b(?:password|passcode|pin|otp|cvv|cvc|2fa|token|clave|c[oó]digo|secret|tarjeta|card)\b|\bverif\w*)"""
+    )
+    private val echoWord = Regex("""[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)?""")
+
+    fun sanitizeBeforeCursor(raw: String?, maxChars: Int = 360): String? {
+        if (raw.isNullOrEmpty()) return null
+        var text = redactSensitive(raw)
+        if (text.length > maxChars) text = tailAtWordBoundary(text, maxChars)
+        return neutralizeTagDelimiters(text).ifEmpty { null }
+    }
+
+    fun sanitizeFieldMeta(hint: String?, label: String?): Pair<String?, String?> =
+        cleanMeta(hint, 80) to cleanMeta(label, 40)
+
+    fun neutralizeTagDelimiters(text: String): String =
+        text.replace('<', '‹').replace('>', '›')
+
+    /** Removes a repeated editor-context suffix from the start of a model answer. Matching is
+     * word-based so punctuation and capitalization noise cannot keep an echo, while the word count
+     * and length floors keep ordinary short continuations intact. */
+    fun stripBeforeCursorEcho(beforeCursor: String?, output: String, originalTranscript: String = ""): String {
+        if (beforeCursor.isNullOrBlank() || output.isBlank()) return output
+        val beforeWords = words(beforeCursor)
+        val outputWords = words(output)
+        if (beforeWords.size < 3 || outputWords.size < 3) return output
+        val transcriptWords = words(originalTranscript).map { it.text }
+        val maxCount = minOf(beforeWords.size, outputWords.size)
+        for (count in maxCount downTo 3) {
+            val suffix = beforeWords.subList(beforeWords.size - count, beforeWords.size)
+            if (suffix.last().end - suffix.first().start < 16) continue
+            val keys = suffix.map { it.text }
+            if (transcriptWords.size >= count && transcriptWords.subList(0, count) == keys) continue
+            if (outputWords.subList(0, count).map { it.text } != keys) continue
+            var cut = outputWords[count - 1].end
+            while (cut < output.length && (output[cut].isWhitespace() || output[cut] in ",.;:!?…)]}\"”’")) cut++
+            return output.substring(cut).trimStart()
+        }
+        return output
+    }
+
+    private data class Word(val start: Int, val end: Int, val text: String)
+
+    private fun words(text: String): List<Word> = echoWord.findAll(text).map {
+        Word(it.range.first, it.range.last + 1, it.value.lowercase(Locale.ROOT))
+    }.toList()
+
+    private fun cleanMeta(raw: String?, maxChars: Int): String? {
+        if (raw.isNullOrBlank()) return null
+        val collapsed = raw.replace(Regex("""[\r\n\t]+"""), " ").trim()
+        if (collapsed.isEmpty() || sensitiveFieldMeta.containsMatchIn(collapsed)) return null
+        return neutralizeTagDelimiters(collapsed.take(maxChars))
+    }
+
+    private fun redactSensitive(text: String): String {
+        var out = redactCards(text)
+        for (pattern in tokenPatterns) out = pattern.replace(out, "[REDACTED]")
+        return sensitiveValue.replace(out, "[REDACTED]")
+    }
+
+
+    /** Redacts the first Luhn-valid 13-19 digit run at each candidate start. A manual scan avoids
+     * greedy regexes swallowing unrelated digits after a card and missing the valid card prefix. */
+    private fun redactCards(text: String): String {
+        val out = StringBuilder(text.length)
+        var i = 0
+        while (i < text.length) {
+            if (!text[i].isDigit() || (i > 0 && text[i - 1].isDigit())) {
+                out.append(text[i])
+                i++
+                continue
+            }
+            val digits = StringBuilder()
+            var j = i
+            var redactEnd = -1
+            while (j < text.length) {
+                val c = text[j]
+                if (c.isDigit()) {
+                    digits.append(c)
+                    j++
+                    val end = j
+                    if (digits.length in 13..19 && (end == text.length || !text[end].isDigit()) && luhnValid(digits.toString())) {
+                        redactEnd = end
+                    }
+                    if (digits.length >= 19) break
+                } else if ((c == ' ' || c == '-') && j + 1 < text.length && text[j + 1].isDigit() && digits.length < 19) {
+                    j++
+                } else {
+                    break
+                }
+            }
+            if (redactEnd >= 0) {
+                out.append("[REDACTED]")
+                i = redactEnd
+            } else {
+                out.append(text[i])
+                i++
+            }
+        }
+        return out.toString()
+    }
+
+    private fun luhnValid(digits: String): Boolean {
+        var sum = 0
+        var doubleDigit = false
+        for (i in digits.length - 1 downTo 0) {
+            var n = digits[i] - '0'
+            if (doubleDigit) {
+                n *= 2
+                if (n > 9) n -= 9
+            }
+            sum += n
+            doubleDigit = !doubleDigit
+        }
+        return sum % 10 == 0
+    }
+
+    private fun tailAtWordBoundary(text: String, maxChars: Int): String {
+        if (text.length <= maxChars) return text
+        var start = text.length - maxChars
+        if (start > 0 && !text[start - 1].isWhitespace()) {
+            var boundary = start
+            while (boundary < text.length && text[boundary] != ' ' && text[boundary] != '\n' && text[boundary] != '\r') boundary++
+            start = if (boundary < text.length) boundary + 1 else start
+        }
+        return text.substring(start)
+    }
+}
