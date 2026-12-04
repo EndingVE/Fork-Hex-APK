@@ -20,7 +20,17 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
     var themeSignature = ime.feedback.theme.signature
         private set
     val look = KeyboardLook.load(context, ime.feedback.theme)
-    private val backgroundLayer = View(context)
+    private val backgroundLayer = object : View(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val w = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(widthMeasureSpec) else 0
+            val h = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(heightMeasureSpec) else 0
+            setMeasuredDimension(w, h)
+        }
+    }.apply {
+        isClickable = false
+        isFocusable = false
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
     private val contentColumn = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         layoutDirection = View.LAYOUT_DIRECTION_LTR
@@ -35,6 +45,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
 
     init {
         layoutDirection = View.LAYOUT_DIRECTION_LTR
+        clipChildren = true
         backgroundLayer.background = look.background
         addView(backgroundLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         // On edge-to-edge IME windows the system draws its back and switcher buttons and the
@@ -58,6 +69,24 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         applyBackgroundBlur()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        measureChildWithMargins(contentColumn, widthMeasureSpec, 0, heightMeasureSpec, 0)
+        val lp = contentColumn.layoutParams as MarginLayoutParams
+        val w = resolveSize(
+            contentColumn.measuredWidth + paddingLeft + paddingRight + lp.leftMargin + lp.rightMargin,
+            widthMeasureSpec,
+        )
+        val h = resolveSize(
+            contentColumn.measuredHeight + paddingTop + paddingBottom + lp.topMargin + lp.bottomMargin,
+            heightMeasureSpec,
+        )
+        backgroundLayer.measure(
+            MeasureSpec.makeMeasureSpec((w - paddingLeft - paddingRight).coerceAtLeast(0), MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec((h - paddingTop - paddingBottom).coerceAtLeast(0), MeasureSpec.EXACTLY),
+        )
+        setMeasuredDimension(w, h)
     }
 
     fun canApplyInPlace(nextLook: KeyboardLook): Boolean =
