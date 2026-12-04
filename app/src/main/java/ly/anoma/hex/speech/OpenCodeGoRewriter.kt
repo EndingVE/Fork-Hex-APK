@@ -15,6 +15,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import ly.anoma.hex.R
 
 internal object AiConfig {
     const val BASE_URL = "https://opencode.ai/zen/go/v1"
@@ -78,6 +79,14 @@ internal class RewriteCancel {
 
 internal enum class FallbackReason { MissingKey, AuthRejected, RateLimited, Timeout, NetworkError, InvalidResponse, Cancelled }
 
+internal fun FallbackReason?.toNoticeString(context: Context): String? = when (this) {
+    FallbackReason.AuthRejected -> context.getString(R.string.keyboard_ai_key_rejected)
+    FallbackReason.RateLimited -> context.getString(R.string.keyboard_ai_rate_limited)
+    FallbackReason.Timeout -> context.getString(R.string.keyboard_ai_timed_out)
+    FallbackReason.NetworkError, FallbackReason.InvalidResponse -> context.getString(R.string.keyboard_ai_unavailable)
+    FallbackReason.MissingKey, FallbackReason.Cancelled, null -> null
+}
+
 internal data class RewriteResult(
     val text: String?,
     val aiUsedContext: Boolean = false,
@@ -140,7 +149,7 @@ internal object RewritePolicy {
     }
 
     fun shouldRewrite(raw: String, options: SpeechOptions): Boolean {
-        if (!options.aiRewrite || !options.allowCloudRewrite || options.style == Style.Verbatim) return false
+        if (!options.aiRewrite || !options.allowCloudRewrite) return false
         val trimmed = raw.trim()
         if (trimmed.isEmpty() || trimmed.none(Char::isLetter)) return false
         val words = trimmed.split(whitespace).filter(String::isNotEmpty)
@@ -241,11 +250,7 @@ internal object RewritePolicy {
                 AiEditorContext.Notes -> " Target field: notes app. Use short paragraphs (\\n\\n), or \"- \" / \"- [ ] \" items only when listing points or tasks."
                 AiEditorContext.Prompt -> " Target field: AI prompt. Put the goal first, organize requirements with concise bullets or paragraphs, and keep technical identifiers exactly."
                 AiEditorContext.SingleLine -> " Target field: single-line input. Output one clean line with no line breaks."
-                AiEditorContext.General -> when (options.style) {
-                    Style.Casual -> " Target field: general text. Keep it concise and conversational."
-                    Style.Notes -> " Target field: general text. Organize points cleanly into short lines or \"- \" bullets."
-                    else -> " Target field: general text. Use clean prose with paragraph breaks (\\n\\n) on topic shifts."
-                }
+                AiEditorContext.General -> " Target field: general text. Use clean prose with paragraph breaks (\\n\\n) on topic shifts."
             }
             options.editorContext == AiEditorContext.SingleLine ->
                 " Target field: single-line input. Output one clean line with no line breaks."
@@ -268,11 +273,6 @@ internal object RewritePolicy {
                 append("List formatting is enabled: convert spoken bullets, numbering, and enumerations into clean lines or bullets. ")
             } else {
                 append("List formatting is disabled: do not infer list markup unless the speaker explicitly dictates punctuation or line breaks. ")
-            }
-            if (options.style == Style.Casual && options.aiPreset == AiPreset.Auto &&
-                options.editorContext in setOf(AiEditorContext.Chat, AiEditorContext.General)
-            ) {
-                append("Casual style: use natural lowercase sentence initials and omit the final period in short messages. ")
             }
             append(presetRule)
             append(contextHint)
@@ -481,9 +481,7 @@ internal class OpenCodeGoRewriter(
         resetCircuit()
         val cleanModel = model.trim().ifEmpty { AiConfig.DEFAULT_MODEL }
         val testOptions = SpeechOptions(
-            style = Style.Polished,
             spoken = DictationLanguage.Spanish,
-            clean = false,
             translate = false,
             aiRewrite = true,
             aiModel = cleanModel,

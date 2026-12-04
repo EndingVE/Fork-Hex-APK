@@ -14,9 +14,7 @@ class WhisperPromptBuilderTest {
         localBeforeCursor: String? = null,
         cloudBeforeCursor: String? = null,
     ) = SpeechOptions(
-        style = Style.Polished,
         spoken = spoken,
-        clean = false,
         translate = translate,
         vocabulary = vocabulary,
         localBeforeCursor = localBeforeCursor,

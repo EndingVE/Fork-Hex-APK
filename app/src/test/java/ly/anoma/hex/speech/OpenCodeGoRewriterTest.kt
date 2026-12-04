@@ -148,7 +148,6 @@ class OpenCodeGoRewriterTest {
     }
 
     private fun options(
-        style: Style = Style.Polished,
         aiRewrite: Boolean = true,
         allowCloudRewrite: Boolean = true,
         model: String = "deepseek-v4.1-flash",
@@ -161,9 +160,7 @@ class OpenCodeGoRewriterTest {
         vocabulary: List<String> = emptyList(),
         aiInstructions: String = "",
     ) = SpeechOptions(
-        style = style,
         spoken = DictationLanguage.Spanish,
-        clean = false,
         translate = false,
         aiRewrite = aiRewrite,
         aiModel = model,
@@ -410,7 +407,7 @@ class OpenCodeGoRewriterTest {
         }
     }
 
-    @Test fun systemPromptAutoUsesEditorContextAndGeneralStyleTieBreakers() {
+    @Test fun systemPromptAutoUsesEditorContextAndGeneralCleanProse() {
         assertTrue(RewritePolicy.systemPrompt(options(editorContext = AiEditorContext.Chat))
             .contains(" Target field: chat message. Keep it concise, natural, and conversational"))
         assertTrue(RewritePolicy.systemPrompt(options(editorContext = AiEditorContext.Email))
@@ -421,11 +418,7 @@ class OpenCodeGoRewriterTest {
             .contains(" Target field: AI prompt. Put the goal first"))
         assertTrue(RewritePolicy.systemPrompt(options(editorContext = AiEditorContext.SingleLine))
             .contains(" Target field: single-line input. Output one clean line with no line breaks."))
-        assertTrue(RewritePolicy.systemPrompt(options(style = Style.Casual))
-            .contains(" Target field: general text. Keep it concise and conversational."))
-        assertTrue(RewritePolicy.systemPrompt(options(style = Style.Notes))
-            .contains(" Target field: general text. Organize points cleanly into short lines or \"- \" bullets."))
-        assertTrue(RewritePolicy.systemPrompt(options(style = Style.Polished))
+        assertTrue(RewritePolicy.systemPrompt(options(editorContext = AiEditorContext.General))
             .contains(" Target field: general text. Use clean prose with paragraph breaks"))
     }
 
@@ -476,7 +469,7 @@ class OpenCodeGoRewriterTest {
         assertTrue(RewritePolicy.shouldRewrite("a ver si quedo", options()))
         assertTrue(RewritePolicy.shouldRewrite("eh hola que tal", options()))
         assertFalse(RewritePolicy.shouldRewrite("123 456 789 012", options()))
-        assertFalse(RewritePolicy.shouldRewrite("uno dos tres cuatro", options(style = Style.Verbatim)))
+        assertFalse(RewritePolicy.shouldRewrite("uno dos tres cuatro", options(aiRewrite = false)))
         assertFalse(RewritePolicy.shouldRewrite("uno dos tres cuatro", options(allowCloudRewrite = false)))
 
         assertFalse(RewritePolicy.isValidRewrite("tengo 2500 pesos disponibles", "Tengo pesos disponibles."))

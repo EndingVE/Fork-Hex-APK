@@ -2,8 +2,8 @@ package ly.anoma.hex.speech
 
 import java.util.Locale
 
-/** French typography's spaces before ? ! ; : and inside « », the pipeline's last step in every
- * style but Verbatim (iOS FrenchSpacing). France: a narrow no-break space (U+202F) before ? ! ;
+/** French typography's spaces before ? ! ; : and inside « », the pipeline's last step
+ * (iOS FrenchSpacing). France: a narrow no-break space (U+202F) before ? ! ;
  * and a no-break space (U+00A0) before : and inside « ». Canada (OQLF): none before ? ! ;.
  * Switzerland: narrow ones inside « » too. Whatever space was there becomes exactly that one, and
  * only a mark that ends a word is spaced, so 10:30, URLs, addresses, emoticons, code in backticks

@@ -2,20 +2,28 @@ package ly.anoma.hex.speech
 
 import java.util.Locale
 
+internal enum class LocalFormat { Prose, Notes }
+
 /** iOS's DictationPipeline and TranscriptFormatter: string rules only, no learned or remote rewriting. */
 internal object SpokenText {
-    /** Custom vocabulary, spoken symbols and counts, cleanup, the style, the vocabulary's spellings
-     * again (a style can capitalize "iPhone"), then Lowercase, the same wherever Hex dictates.
+    /** Custom vocabulary, spoken symbols and counts, deterministic cleanup, the local format, the
+     * vocabulary's spellings again (formatting can capitalize "iPhone"), then Lowercase.
      * Translation already happened in Whisper, so a translated dictation is English. */
     fun format(raw: String, options: SpeechOptions): String {
+        if (raw.isBlank()) return ""
         val language = if (options.translate) "en" else options.spoken.code
         val spelled = VocabularySpelling.apply(options.vocabulary, raw)
-        if (options.style == Style.Verbatim || raw.isBlank()) return finished(style(spelled, options.style, language), options)
         val spoken = SpokenCleanup.counts(SpokenCleanup.symbols(spelled.trim(), language), language)
-        val cleaned = if (options.clean) SpokenCleanup.clean(spoken, language) else spoken
-        val styled = style(cleaned, options.style, language, options.endWithPeriod, options.formatLists, options.spokenPunctuation)
-        // French spacing goes last, since every style takes the spaces before marks out; Verbatim keeps the model's.
-        return FrenchSpacing.apply(finished(styled, options), language)
+        val cleaned = SpokenCleanup.clean(spoken, language)
+        val format = if (options.aiPreset == AiPreset.Checklist && options.editorContext != AiEditorContext.SingleLine) {
+            LocalFormat.Notes
+        } else {
+            LocalFormat.Prose
+        }
+        val styled = style(cleaned, format, language, options.endWithPeriod, options.formatLists, options.spokenPunctuation)
+        val singleLine = collapseIfSingleLine(styled, options.editorContext)
+        // French spacing goes last, since formatting takes the spaces before marks out.
+        return FrenchSpacing.apply(finished(singleLine, options), language)
     }
 
     /** Final deterministic guardrails after an AI rewrite: period rule, vocabulary spellings, lowercase, French spacing. */
@@ -23,12 +31,8 @@ internal object SpokenText {
         val trimmed = rewritten.trim()
         if (trimmed.isEmpty()) return ""
         val language = if (options.translate) "en" else options.spoken.code
-        val singleLine = if (options.editorContext == AiEditorContext.SingleLine) {
-            trimmed.replace(Regex("[ \\t]*[\\r\\n]+[ \\t]*"), " ").trim()
-        } else {
-            trimmed
-        }
-        val withPeriodRule = if (!options.endWithPeriod && options.style != Style.Verbatim) {
+        val singleLine = collapseIfSingleLine(trimmed, options.editorContext)
+        val withPeriodRule = if (!options.endWithPeriod) {
             singleLine.split('\n').joinToString("\n", transform = ::droppingFinalFullStop)
         } else {
             singleLine
@@ -36,34 +40,39 @@ internal object SpokenText {
         return FrenchSpacing.apply(finished(withPeriodRule, options), language)
     }
 
+    private fun collapseIfSingleLine(text: String, editorContext: AiEditorContext): String =
+        if (editorContext == AiEditorContext.SingleLine) {
+            text.replace(Regex("[ \\t]*[\\r\\n]+[ \\t]*"), " ").trim()
+        } else {
+            text
+        }
+
     private fun finished(styled: String, options: SpeechOptions): String {
         val text = VocabularySpelling.apply(options.vocabulary, styled)
         return if (options.lowercase) text.lowercase(Locale.ROOT) else text
     }
 
     /** TranscriptFormatter.format. [lists] (SpokenLists) then [punctuation] (SpokenPunctuation) run
-     * after the fillers, in every style but Verbatim. With [endsWithPeriod] off no line ends with a
-     * full stop, though "?" and "!" stay; Verbatim keeps the model's. */
-    fun style(raw: String, style: Style, language: String? = null, endsWithPeriod: Boolean = true,
+     * after the fillers. With [endsWithPeriod] off no line ends with a full stop, though "?" and
+     * "!" stay. */
+    fun style(raw: String, format: LocalFormat = LocalFormat.Prose, language: String? = null, endsWithPeriod: Boolean = true,
               lists: Boolean = false, punctuation: Boolean = false): String {
-        val styled = styled(raw, style, language, lists, punctuation)
-        if (endsWithPeriod || style == Style.Verbatim) return styled
+        val styled = styled(raw, format, language, lists, punctuation)
+        if (endsWithPeriod) return styled
         return styled.split('\n').joinToString("\n", transform = ::droppingFinalFullStop)
     }
 
-    private fun styled(raw: String, style: Style, language: String?, lists: Boolean, punctuation: Boolean): String {
+    private fun styled(raw: String, format: LocalFormat, language: String?, lists: Boolean, punctuation: Boolean): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return ""
         val english = code(language) == "en"
-        if (style == Style.Verbatim) return collapse(trimmed)
         // Lists first, so "dash … dash …" stays a list and "comma, new line" keeps its comma.
         val stripped = stripFillers(trimmed, fillers(language))
         val listed = if (lists) SpokenLists.format(stripped, language) else stripped
         val cleaned = if (punctuation) SpokenPunctuation.format(listed, language) else listed
-        return when (style) {
-            Style.Polished -> polish(cleaned, english)
-            Style.Casual -> casual(cleaned, english)
-            else -> notes(cleaned, english)
+        return when (format) {
+            LocalFormat.Prose -> polish(cleaned, english)
+            LocalFormat.Notes -> notes(cleaned, english)
         }
     }
 
@@ -90,7 +99,7 @@ internal object SpokenText {
         .replace(Regex("\\s+([,.;:!?])(?!-?[()])"), "$1")
         .replace(Regex("^[,;:]+\\s*"), "").trim()
 
-    // Polished
+    // Prose
 
     private fun polish(text: String, english: Boolean): String {
         if (text.isEmpty()) return ""
@@ -211,77 +220,6 @@ internal object SpokenText {
             end++
         }
         return false
-    }
-
-    // Casual
-
-    private val interjections = setOf("yeah", "yes", "yep", "yup", "no", "nope", "nah", "ok", "okay", "oh", "hey",
-        "hi", "hello", "so", "well", "sure", "alright", "cool", "thanks")
-
-    private fun casual(text: String, english: Boolean): String {
-        var message = fixSpacing(collapse(text))
-        if (english) message = droppingInterjectionCommas(message)
-        message = lowercasingSentenceStarts(message)
-        if (english) message = recasingI(message, "I", "i")
-        val sentences = message.indices.count { endsSentence(message, it) }
-        if ('\n' !in message && sentences <= 3 && message.lastOrNull().let { it == '.' || it == '。' })
-            message = message.dropLast(1)
-        return message.trim()
-    }
-
-    private fun droppingInterjectionCommas(text: String): String {
-        val words = text.split(' ').toMutableList()
-        var atStart = true
-        for (i in words.indices) {
-            val word = words[i]
-            if (atStart && word.endsWith(',') && i + 1 < words.size &&
-                word.dropLast(1).lowercase(Locale.ROOT) in interjections) words[i] = word.dropLast(1)
-            atStart = '\n' in word || (word.isNotEmpty() && endsSentence("$word ", word.length - 1))
-        }
-        return words.joinToString(" ")
-    }
-
-    private fun lowercasingSentenceStarts(text: String): String {
-        val chars = text.toCharArray()
-        var atStart = true
-        var i = 0
-        while (i < chars.size) {
-            if (i == 0 || chars[i - 1] == '\n') {
-                val marker = listMarkerLength(chars, i)
-                if (marker != null) { i += marker; atStart = false; continue }
-            }
-            val c = chars[i]
-            if (atStart && c.isLetter()) {
-                var end = i
-                while (end < chars.size && (chars[end].isLetter() || chars[end] == '\'' || chars[end] == '’')) end++
-                val word = String(chars, i, end - i)
-                // Lowering never changes the length of the first letter or of "OK".
-                if (!keepsCapital(word) && !isAddress(chars, i)) chars[i] = chars[i].lowercaseChar()
-                if (word == "OK") chars[i + 1] = 'k'
-                atStart = false
-                i = end
-                continue
-            }
-            if (c == '\n' || endsSentence(text, i)) atStart = true
-            else if (!c.isWhitespace() && c !in "\"“'‘(¿¡”’)]") atStart = false
-            i++
-        }
-        return String(chars)
-    }
-
-    private fun listMarkerLength(chars: CharArray, i: Int): Int? {
-        if (i + 1 < chars.size && (chars[i] == '-' || chars[i] == '•') && chars[i + 1] == ' ') return 2
-        var end = i
-        while (end < chars.size && end - i < 2 && chars[end] in '0'..'9') end++
-        if (end == i || end + 1 >= chars.size || chars[end] != '.' || chars[end + 1] != ' ') return null
-        return end + 2 - i
-    }
-
-    private fun keepsCapital(word: String): Boolean {
-        if (word == "OK") return false
-        val letters = word.filter(Char::isLetter)
-        if (letters.length >= 2 && letters == letters.uppercase(Locale.ROOT)) return true
-        return letters.drop(1).any(Char::isUpperCase)
     }
 
     // Notes

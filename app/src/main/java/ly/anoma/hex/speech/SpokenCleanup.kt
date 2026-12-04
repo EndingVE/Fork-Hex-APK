@@ -178,8 +178,7 @@ internal object SpokenCleanup {
         return if (words == input) text else words.joinToString(" ")
     }
 
-    // Spoken symbols and counts (iOS SpokenCleanupRules.spokenSymbols/spokenCounts): English only,
-    // in every style but Verbatim, with Clean up what I say on or off.
+    // Spoken symbols and counts (iOS SpokenCleanupRules.spokenSymbols/spokenCounts): English only.
     private class Token(val word: String, val start: Int, val end: Int)
     private fun tokens(text: String) = Regex("\\S+").findAll(text).map { Token(it.value, it.range.first, it.range.last + 1) }.toList()
     private fun core(word: String) = word.trimEnd { it in close }

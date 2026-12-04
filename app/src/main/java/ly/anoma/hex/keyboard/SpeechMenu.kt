@@ -18,7 +18,6 @@ import ly.anoma.hex.R
 import ly.anoma.hex.speech.AiPreset
 import ly.anoma.hex.speech.DictationLanguage
 import ly.anoma.hex.speech.OpenCodeGoRewriter
-import ly.anoma.hex.speech.Style
 import ly.anoma.hex.useInter
 import kotlin.math.roundToInt
 
@@ -32,7 +31,6 @@ internal class SpeechMenu(
 ) : ScrollView(context) {
     private enum class Page(val title: Int) {
         Home(R.string.keyboard_menu),
-        Style(R.string.keyboard_menu_style),
         Language(R.string.keyboard_menu_language),
         NextDictation(R.string.keyboard_menu_next_dictation),
         Feedback(R.string.keyboard_menu_feedback),
@@ -41,7 +39,7 @@ internal class SpeechMenu(
     }
 
     private enum class MenuIcon {
-        Style, Ai, Preset, Language, Translate, Clean, Feedback, NextIme
+        Ai, Preset, Language, Translate, Feedback, NextIme
     }
 
     private val body = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
@@ -95,7 +93,6 @@ internal class SpeechMenu(
         when (next) {
             Page.Home -> {
                 sectionHeader(s(R.string.keyboard_menu_section_dictation))
-                row(s(R.string.keyboard_menu_style), more(prefs.style.name), MenuIcon.Style) { show(Page.Style) }
                 if (prefs.hasApiKey()) {
                     row(s(R.string.keyboard_menu_ai_structuring), onOff(prefs.aiRewrite), MenuIcon.Ai) {
                         prefs.aiRewrite = !prefs.aiRewrite
@@ -120,10 +117,6 @@ internal class SpeechMenu(
                         MenuIcon.Translate,
                     ) { show(Page.NextDictation) }
                 }
-                row(s(R.string.keyboard_menu_clean), onOff(prefs.clean), MenuIcon.Clean) {
-                    prefs.clean = !prefs.clean
-                    show(Page.Home, resetScroll = false)
-                }
                 row(s(R.string.keyboard_menu_translate), onOff(prefs.translation), MenuIcon.Translate) {
                     prefs.translation = !prefs.translation
                     ime.nextEnglish = null
@@ -140,12 +133,6 @@ internal class SpeechMenu(
                 val f = ime.feedback
                 row(s(R.string.keyboard_menu_popups), onOff(f.popups)) { f.popups = !f.popups; show(next, resetScroll = false) }
                 row(s(R.string.keyboard_menu_haptics), onOff(f.haptics)) { f.haptics = !f.haptics; show(next, resetScroll = false) }
-            }
-            Page.Style -> Style.entries.forEach { value ->
-                row(value.name, if (prefs.style == value) chosen else "") {
-                    prefs.style = value
-                    home()
-                }
             }
             Page.Language -> (listOf(null) + DictationLanguage.entries).forEach { value ->
                 row(value?.label ?: s(R.string.keyboard_menu_automatic), if (prefs.language == value) chosen else "") {
@@ -260,11 +247,6 @@ internal class SpeechMenu(
             canvas.scale(s, s)
             paint.strokeWidth = 1.55f
             when (icon) {
-                MenuIcon.Style -> {
-                    canvas.drawLine(3f, 5f, 15f, 5f, paint)
-                    canvas.drawLine(3f, 9f, 12f, 9f, paint)
-                    canvas.drawLine(3f, 13f, 14f, 13f, paint)
-                }
                 MenuIcon.Ai -> {
                     canvas.drawLine(9f, 2.5f, 9f, 15.5f, paint)
                     canvas.drawLine(2.5f, 9f, 15.5f, 9f, paint)
@@ -290,12 +272,6 @@ internal class SpeechMenu(
                     canvas.drawLine(14.5f, 12f, 4.5f, 12f, paint)
                     canvas.drawLine(7f, 9.5f, 4.5f, 12f, paint)
                     canvas.drawLine(7f, 14.5f, 4.5f, 12f, paint)
-                }
-                MenuIcon.Clean -> {
-                    canvas.drawLine(4f, 14f, 14f, 4f, paint)
-                    canvas.drawLine(4.5f, 4.5f, 6f, 4.5f, paint)
-                    canvas.drawLine(5.25f, 3.75f, 5.25f, 5.25f, paint)
-                    canvas.drawLine(12.5f, 12.5f, 14f, 12.5f, paint)
                 }
                 MenuIcon.Feedback -> {
                     box.set(3.5f, 5f, 14.5f, 13f)

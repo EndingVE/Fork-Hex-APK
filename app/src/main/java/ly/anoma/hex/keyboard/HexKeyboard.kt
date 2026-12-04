@@ -18,7 +18,6 @@ import java.io.File
 import java.util.concurrent.Executors
 import ly.anoma.hex.R
 import ly.anoma.hex.media.GifCache
-import ly.anoma.hex.speech.FallbackReason
 import ly.anoma.hex.speech.LocalSpeech
 import ly.anoma.hex.speech.MicCapture
 import ly.anoma.hex.speech.OpenCodeGoRewriter
@@ -28,6 +27,7 @@ import ly.anoma.hex.speech.SpeechOptions
 import ly.anoma.hex.speech.SpeechPhase
 import ly.anoma.hex.speech.SpeechPreferences
 import ly.anoma.hex.speech.Spoken
+import ly.anoma.hex.speech.toNoticeString
 import ly.anoma.hex.typing.EmojiFrequencyStore
 import ly.anoma.hex.typing.EmojiLexicon
 import ly.anoma.hex.typing.EmojiPredictor
@@ -263,15 +263,7 @@ class HexKeyboard : InputMethodService() {
             aiUsedContext = result.aiUsedContext,
         )
         view?.dictationDone()
-        fallbackNotice(result.fallbackReason)?.let { view?.showNotice(it) }
-    }
-
-    private fun fallbackNotice(reason: FallbackReason?): String? = when (reason) {
-        FallbackReason.AuthRejected -> getString(R.string.keyboard_ai_key_rejected)
-        FallbackReason.RateLimited -> getString(R.string.keyboard_ai_rate_limited)
-        FallbackReason.Timeout -> getString(R.string.keyboard_ai_timed_out)
-        FallbackReason.NetworkError, FallbackReason.InvalidResponse -> getString(R.string.keyboard_ai_unavailable)
-        FallbackReason.MissingKey, FallbackReason.Cancelled, null -> null
+        result.fallbackReason.toNoticeString(this)?.let { view?.showNotice(it) }
     }
 
     private fun leaveEditor() {

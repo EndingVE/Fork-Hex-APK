@@ -14,7 +14,6 @@ import ly.anoma.hex.speech.FallbackReason
 import ly.anoma.hex.speech.RewriteCancel
 import ly.anoma.hex.speech.SpeechOptions
 import ly.anoma.hex.speech.Spoken
-import ly.anoma.hex.speech.Style
 import ly.anoma.hex.speech.TranscriptRewriter
 import ly.anoma.hex.typing.EmojiFrequencyStore
 import ly.anoma.hex.typing.EmojiLexicon
@@ -188,9 +187,7 @@ class KeyboardEngineOla2Test {
             }
         }
         val opts = SpeechOptions(
-            style = Style.Polished,
             spoken = DictationLanguage.Spanish,
-            clean = false,
             translate = false,
             vocabulary = listOf("Vocalia"),
             aiRewrite = true,
