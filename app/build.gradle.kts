@@ -51,6 +51,21 @@ val uploadProperties = providers.environmentVariable("HEX_ANDROID_KEYSTORE_PROPE
 val upload = Properties().apply {
     if (uploadProperties.isFile) uploadProperties.inputStream().use(::load)
 }
+
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) file.inputStream().use(::load)
+}
+
+fun optionalKey(name: String): String =
+    localProperties.getProperty(name)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv(name)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: ""
+
+fun buildConfigString(value: String): String =
+    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"")
+        .replace("\r", "\\r").replace("\n", "\\n") + "\""
+
 val requireUploadKey by tasks.registering {
     doLast {
         check(listOf("storeFile", "storePassword", "keyAlias", "keyPassword").all { !upload.getProperty(it).isNullOrBlank() } &&
@@ -71,6 +86,8 @@ android {
         targetSdk = 36
         versionCode = 3
         versionName = "0.1.2"
+        buildConfigField("String", "KLIPY_API_KEY", buildConfigString(optionalKey("KLIPY_API_KEY")))
+        buildConfigField("String", "GIPHY_API_KEY", buildConfigString(optionalKey("GIPHY_API_KEY")))
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild.cmake {
             arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
@@ -100,7 +117,10 @@ android {
         }
     }
     packaging.resources.excludes += "DebugProbesKt.bin"
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     androidResources { noCompress += listOf("bin", "hextm", "valid", "capitals") }
     sourceSets["main"].assets.srcDir(modelAssets)
     // The same plain-text Android policy ships in Settings and in the Play listing drafts.
@@ -202,5 +222,6 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     // The keyboard's emoji panel (Apache 2.0): categories, recents and skin tones, all kept on the device.
     implementation("androidx.emoji2:emoji2-emojipicker:1.7.0")
+    implementation("androidx.recyclerview:recyclerview:1.4.0")
     testImplementation("junit:junit:4.13.2")
 }
