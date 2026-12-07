@@ -66,6 +66,7 @@ internal class LocalSpeech(private val app: Context) : Recognizer {
         val threads = PerformanceCores.count()
         val whisperSmall = ModelStore.whisperSmallFile(app)
         val orukeetDir = ModelStore.orukeetDir(app)
+        val cohereNano = ModelStore.cohereNanoFile(app)
         val selected = SpeechPreferences(app).effectiveSpeechModel(app)
         val target = SpeechModelRouter.resolveForDecode(
             selected = selected,
@@ -73,11 +74,14 @@ internal class LocalSpeech(private val app: Context) : Recognizer {
             translate = translate,
             whisperSmallInstalled = whisperSmall != null,
             orukeetInstalled = orukeetDir != null,
+            cohereNanoInstalled = cohereNano != null,
         )
         val retainOrukeet = shouldRetainOrukeet(selected, language, translate, orukeetDir != null)
+        val retainCohereNano = shouldRetainCohereNano(selected, language, translate, cohereNano != null)
         return when (target) {
             SpeechModel.Orukeet -> {
                 Whisper.release()
+                CohereEngine.release()
                 if (orukeetDir != null) {
                     val text = OrukeetEngine.decode(orukeetDir, pcm, offset, count, minSamples, threads, generation)
                     if (text != null) return text
@@ -85,12 +89,24 @@ internal class LocalSpeech(private val app: Context) : Recognizer {
                 }
                 decodeWhisper(whisperSmall, pcm, offset, count, minSamples, threads, language, translate, prompt, generation)
             }
+            SpeechModel.CohereNano -> {
+                Whisper.release()
+                OrukeetEngine.release()
+                if (cohereNano != null) {
+                    val text = CohereEngine.decode(cohereNano, pcm, offset, count, minSamples, threads, language, generation)
+                    if (text != null) return text
+                    if (SpeechGenerationCancel.isCancelled(generation)) return null
+                }
+                decodeWhisper(whisperSmall, pcm, offset, count, minSamples, threads, language, translate, prompt, generation)
+            }
             SpeechModel.WhisperSmall -> {
                 if (!retainOrukeet) OrukeetEngine.release()
+                if (!retainCohereNano) CohereEngine.release()
                 decodeWhisper(whisperSmall, pcm, offset, count, minSamples, threads, language, translate, prompt, generation)
             }
             SpeechModel.WhisperTiny -> {
                 if (!retainOrukeet) OrukeetEngine.release()
+                if (!retainCohereNano) CohereEngine.release()
                 decodeWhisper(null, pcm, offset, count, minSamples, threads, language, translate, prompt, generation)
             }
         }
@@ -102,28 +118,41 @@ internal class LocalSpeech(private val app: Context) : Recognizer {
         val prefs = SpeechPreferences(app)
         val whisperSmall = ModelStore.whisperSmallFile(app)
         val orukeetDir = ModelStore.orukeetDir(app)
+        val cohereNano = ModelStore.cohereNanoFile(app)
+        val selected = prefs.effectiveSpeechModel(app)
         val target = SpeechModelRouter.resolveForPrewarm(
-            selected = prefs.effectiveSpeechModel(app),
+            selected = selected,
             language = prefs.spoken.code,
             translate = prefs.translation,
             whisperSmallInstalled = whisperSmall != null,
             orukeetInstalled = orukeetDir != null,
+            cohereNanoInstalled = cohereNano != null,
         )
-        val retainOrukeet = shouldRetainOrukeet(prefs.effectiveSpeechModel(app), prefs.spoken.code, prefs.translation,
-            orukeetDir != null)
+        val retainOrukeet = shouldRetainOrukeet(selected, prefs.spoken.code, prefs.translation, orukeetDir != null)
+        val retainCohereNano = shouldRetainCohereNano(selected, prefs.spoken.code, prefs.translation, cohereNano != null)
         return when (target) {
             SpeechModel.Orukeet -> {
                 Whisper.release()
+                CohereEngine.release()
                 if (SpeechGenerationCancel.isCancelled(generation)) return false
                 if (orukeetDir != null && OrukeetEngine.prewarm(orukeetDir, threads, generation)) true
                 else prewarmWhisper(whisperSmall, generation)
             }
+            SpeechModel.CohereNano -> {
+                Whisper.release()
+                OrukeetEngine.release()
+                if (SpeechGenerationCancel.isCancelled(generation)) return false
+                if (cohereNano != null && CohereEngine.prewarm(cohereNano, threads, generation)) true
+                else prewarmWhisper(whisperSmall, generation)
+            }
             SpeechModel.WhisperSmall -> {
                 if (!retainOrukeet) OrukeetEngine.release()
+                if (!retainCohereNano) CohereEngine.release()
                 prewarmWhisper(whisperSmall, generation)
             }
             SpeechModel.WhisperTiny -> {
                 if (!retainOrukeet) OrukeetEngine.release()
+                if (!retainCohereNano) CohereEngine.release()
                 prewarmWhisper(null, generation)
             }
         }
@@ -133,11 +162,13 @@ internal class LocalSpeech(private val app: Context) : Recognizer {
         SpeechGenerationCancel.cancel(generation)
         Whisper.cancel(generation)
         OrukeetEngine.cancel(generation)
+        CohereEngine.cancel(generation)
     }
 
     override fun release() {
         Whisper.release()
         OrukeetEngine.release()
+        CohereEngine.release()
     }
 
     private fun decodeWhisper(
@@ -172,6 +203,11 @@ internal class LocalSpeech(private val app: Context) : Recognizer {
     private fun shouldRetainOrukeet(selected: SpeechModel, language: String, translate: Boolean,
                                     orukeetInstalled: Boolean): Boolean =
         selected == SpeechModel.Orukeet && orukeetInstalled && (translate || language == "no") &&
+            SpeechMemoryPolicy.retainOrukeetForWhisper(memoryState().availMem)
+
+    private fun shouldRetainCohereNano(selected: SpeechModel, language: String, translate: Boolean,
+                                       cohereNanoInstalled: Boolean): Boolean =
+        selected == SpeechModel.CohereNano && cohereNanoInstalled && (translate || language == "no") &&
             SpeechMemoryPolicy.retainOrukeetForWhisper(memoryState().availMem)
 
     private fun memoryState(): MemoryState = try {

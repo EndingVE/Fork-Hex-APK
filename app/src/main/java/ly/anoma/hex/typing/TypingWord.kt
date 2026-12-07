@@ -82,7 +82,7 @@ internal class TypingWord(
         val upper = capitalize ?: startsSentence(text)
         val out = ArrayList<String>(3)
         for (w in words) {
-            val shown = if (upper) w.replaceFirstChar { it.uppercase() } else displayed(w)
+            val shown = if (upper) w.replaceFirstChar { it.uppercase() } else displayed(stripStrayCapital(w))
             if (out.none { it.equals(shown, ignoreCase = true) }) out.add(shown)
             if (out.size == 3) break
         }
@@ -125,7 +125,7 @@ internal class TypingWord(
         val personalCompletions = if (token.length >= 2) decoder.personal?.completions(token).orEmpty() else emptyList()
         val learnedCompletions = if (token.length >= 2) learned?.completions(model.language, token, 3).orEmpty() else emptyList()
         personalCompletions.firstOrNull()?.let { add(yours(it)) }
-        learnedCompletions.firstOrNull()?.let { add(it) }
+        learnedCompletions.firstOrNull()?.let { add(casedLearned(it)) }
         val short = if (token.length <= 3) model.completionsAfter(lower, previous, suggestSwearWords).map { shown(model.text(it)) } else emptyList()
         if (fix == null) short.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
         val readings = autocorrect && spatial && token.length >= 2 && !protected()
@@ -134,7 +134,7 @@ internal class TypingWord(
         for (s in short) add(s)
         // Your own words before the rest of the dictionary's (iOS lists UILexicon terms with them).
         personalCompletions.forEach { add(yours(it)) }
-        learnedCompletions.forEach { add(it) }
+        learnedCompletions.forEach { add(casedLearned(it)) }
         for (w in model.completions(lower, suggestSwearWords, previous)) add(shown(model.text(w)))
         if (readings && token.length < 3) for (r in decision().readings) add(reading(r.text))
         if (pool.isEmpty()) return listOf(typed)
@@ -144,7 +144,10 @@ internal class TypingWord(
     }
 
     // A candidate cased as the word was typed, with the capital the strip shows for names.
-    private fun shown(word: String) = matchCase(token, if (token.firstOrNull()?.isUpperCase() == true) word else displayed(word))
+    private fun shown(word: String): String {
+        val clean = stripStrayCapital(word)
+        return matchCase(token, if (token.firstOrNull()?.isUpperCase() == true) clean else displayed(clean))
+    }
     fun letter(text: String, x: Double, y: Double, grid: KeyGrid) {
         token += text; decision = null
         if (spatial && !literalOnly && taps.size < MAX_LENGTH) taps.add(decoder.score(grid, x, y))
@@ -206,7 +209,14 @@ internal class TypingWord(
     fun textReplacement(before: String): Correction? = decoder.personal?.replacement(before)
     // A capitalised word of yours that is also an ordinary lowercase word ("Will", "Bill") stays
     // lowercase when typed so, as iOS's withoutStrayCapital.
-    private fun ordinary(word: String) = word.lowercase().let { model.index(it) >= 0 && (model.capitals?.percent(it) ?: -1) < 95 }
+    private fun ordinary(word: String) = word.lowercase().let {
+        (model.index(it) >= 0 || model.known(it)) && (model.capitals?.percent(it) ?: -1) < 95
+    }
+    private fun isSimpleTitleCase(word: String) =
+        word.isNotEmpty() && word[0].isUpperCase() && word.drop(1).none { it.isUpperCase() }
+    private fun stripStrayCapital(word: String): String =
+        if (isSimpleTitleCase(word) && ordinary(word)) word.lowercase() else word
+    private fun casedLearned(word: String): String = matchCase(token, stripStrayCapital(word))
     private fun yours(word: String): String =
         if (token.firstOrNull()?.isUpperCase() != true && word.drop(1).none { it.isUpperCase() } && ordinary(word)) word.lowercase()
         else matchCase(token, word)
@@ -240,8 +250,16 @@ internal class TypingWord(
         // A name, day or place typed in lowercase takes its capital ("mary" -> "Mary"), and so does a
         // German noun ("haus" -> "Haus"), as the capitals list beside the model says.
         val fix = decision().replace?.let {
-            val shown = if (decoder.personal?.owns(it) == true) yours(it) else cased(it)
-            learned?.display(model.language, shown.lowercase())?.takeIf { d -> d.equals(shown, ignoreCase = true) } ?: shown
+            val base = if (decoder.personal?.owns(it) == true) yours(it) else casedLearned(it)
+            val learnedDisplay = learned?.display(model.language, base.lowercase())
+                ?.takeIf { d -> d.equals(base, ignoreCase = true) }
+                ?.let(::casedLearned)
+            if (learnedDisplay != null &&
+                (learnedDisplay.drop(1).any { c -> c.isUpperCase() } || !ordinary(learnedDisplay))) {
+                learnedDisplay
+            } else {
+                base
+            }
         } ?: return capitalised(token)
         // A missed space after English "i" ("iwant") gives "I want", as "i" alone does.
         if (model.language == "en" && ' ' in fix) return fix.split(' ').joinToString(" ") { if (it == "i") "I" else it }

@@ -182,6 +182,7 @@ class SpeechModelTest {
             assertTrue(ModelStore.isInstalled(tempDir, SpeechModel.WhisperTiny))
             assertFalse(ModelStore.isInstalled(tempDir, SpeechModel.WhisperSmall))
             assertFalse(ModelStore.isInstalled(tempDir, SpeechModel.Orukeet))
+            assertFalse(ModelStore.isInstalled(tempDir, SpeechModel.CohereNano))
 
             val payloadA = "encoder-bytes".toByteArray()
             val payloadB = "tokens-bytes".toByteArray()
@@ -206,6 +207,12 @@ class SpeechModelTest {
             ModelStore.deleteFiles(tempDir, SpeechModel.Orukeet)
             assertFalse(orukeetDir.exists())
 
+            val cohereDir = ModelStore.modelDir(tempDir, SpeechModel.CohereNano).apply { mkdirs() }
+            File(cohereDir, ModelStore.COHERE_NANO_FILES[0].name).writeBytes(ByteArray(100))
+            assertFalse(ModelStore.isInstalled(tempDir, SpeechModel.CohereNano))
+            ModelStore.deleteFiles(tempDir, SpeechModel.CohereNano)
+            assertFalse(cohereDir.exists())
+
             val whisperFile = File(tempDir, ModelStore.WHISPER_SMALL_FILES[0].name).apply { writeText("partial") }
             val whisperPart = File(tempDir, "${ModelStore.WHISPER_SMALL_FILES[0].name}.part").apply { writeText("part") }
             ModelStore.deleteFiles(tempDir, SpeechModel.WhisperSmall)
@@ -218,7 +225,7 @@ class SpeechModelTest {
 
     @Test fun pinnedModelManifestHashesAndSizesAreValid() {
         val hex64 = Regex("^[0-9a-f]{64}$")
-        val allSpecs = ModelStore.WHISPER_SMALL_FILES + ModelStore.ORUKEET_FILES
+        val allSpecs = ModelStore.WHISPER_SMALL_FILES + ModelStore.ORUKEET_FILES + ModelStore.COHERE_NANO_FILES
         for (spec in allSpecs) {
             assertTrue("Expected HTTPS URL for ${spec.name}", spec.url.startsWith("https://"))
             assertTrue("Expected positive size for ${spec.name}", spec.size > 0L)
@@ -226,6 +233,95 @@ class SpeechModelTest {
         }
         assertEquals(4, ModelStore.ORUKEET_FILES.size)
         assertEquals(671_476_984L, ModelStore.ORUKEET_FILES.sumOf { it.size })
+        assertEquals(1, ModelStore.COHERE_NANO_FILES.size)
+        assertEquals(385_788_960L, ModelStore.COHERE_NANO_FILES.sumOf { it.size })
+    }
+
+    @Test fun resolveForDecodeAndFallbackSupportCohereNano() {
+        for (lang in listOf("es", "en", "de", "fr", "it")) {
+            assertEquals(
+                SpeechModel.CohereNano,
+                SpeechModelRouter.resolveForDecode(
+                    selected = SpeechModel.CohereNano,
+                    language = lang,
+                    translate = false,
+                    whisperSmallInstalled = true,
+                    orukeetInstalled = true,
+                    cohereNanoInstalled = true,
+                ),
+            )
+        }
+        assertEquals(
+            SpeechModel.WhisperSmall,
+            SpeechModelRouter.resolveForDecode(
+                selected = SpeechModel.CohereNano,
+                language = "no",
+                translate = false,
+                whisperSmallInstalled = true,
+                orukeetInstalled = true,
+                cohereNanoInstalled = true,
+            ),
+        )
+        assertEquals(
+            SpeechModel.WhisperTiny,
+            SpeechModelRouter.resolveForDecode(
+                selected = SpeechModel.CohereNano,
+                language = "es",
+                translate = true,
+                whisperSmallInstalled = false,
+                orukeetInstalled = true,
+                cohereNanoInstalled = true,
+            ),
+        )
+        assertEquals(
+            SpeechModel.WhisperSmall,
+            SpeechModelRouter.resolveForDecode(
+                selected = SpeechModel.CohereNano,
+                language = "es",
+                translate = false,
+                whisperSmallInstalled = true,
+                orukeetInstalled = false,
+                cohereNanoInstalled = false,
+            ),
+        )
+        assertEquals(
+            SpeechModel.Orukeet,
+            SpeechModelRouter.fallbackAfterDelete(
+                deleted = SpeechModel.CohereNano,
+                active = SpeechModel.CohereNano,
+                whisperSmallInstalled = false,
+                orukeetInstalled = true,
+                cohereNanoInstalled = false,
+            ),
+        )
+        assertEquals(
+            SpeechModel.CohereNano,
+            SpeechModelRouter.fallbackAfterDelete(
+                deleted = SpeechModel.WhisperSmall,
+                active = SpeechModel.WhisperSmall,
+                whisperSmallInstalled = false,
+                orukeetInstalled = false,
+                cohereNanoInstalled = true,
+            ),
+        )
+        assertEquals(
+            SpeechModel.CohereNano,
+            SpeechModelRouter.defaultSelected(
+                stored = SpeechModel.CohereNano,
+                whisperSmallInstalled = true,
+                orukeetInstalled = false,
+                cohereNanoInstalled = true,
+            ),
+        )
+        assertEquals(
+            SpeechModel.WhisperSmall,
+            SpeechModelRouter.defaultSelected(
+                stored = SpeechModel.CohereNano,
+                whisperSmallInstalled = true,
+                orukeetInstalled = false,
+                cohereNanoInstalled = false,
+            ),
+        )
     }
 
     @Test fun idleUnloadIsLongOnlyWhenMemoryIsComfortable() {
