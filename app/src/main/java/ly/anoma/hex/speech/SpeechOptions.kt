@@ -75,6 +75,7 @@ internal class SpeechPreferences(context: Context) {
         speechModel,
         ModelStore.isInstalled(context, SpeechModel.WhisperSmall),
         ModelStore.isInstalled(context, SpeechModel.Orukeet),
+        ModelStore.isInstalled(context, SpeechModel.CohereNano),
     )
     var translation: Boolean
         get() = prefs.getBoolean("translation", false)

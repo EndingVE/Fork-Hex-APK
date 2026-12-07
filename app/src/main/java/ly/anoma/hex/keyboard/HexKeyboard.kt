@@ -199,11 +199,16 @@ class HexKeyboard : InputMethodService() {
 
     private fun shouldPrewarmSpeech(): Boolean {
         val model = preferences.effectiveSpeechModel(applicationContext)
-        if (model != SpeechModel.Orukeet) return true
+        if (model != SpeechModel.Orukeet && model != SpeechModel.CohereNano) return true
         val am = getSystemService(ActivityManager::class.java) ?: return false
         val info = ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)
-        return !info.lowMemory && info.availMem >= ORUKEET_PREWARM_MIN_AVAIL_BYTES
+        val minAvail = if (model == SpeechModel.Orukeet) {
+            ORUKEET_PREWARM_MIN_AVAIL_BYTES
+        } else {
+            COHERE_NANO_PREWARM_MIN_AVAIL_BYTES
+        }
+        return !info.lowMemory && info.availMem >= minAvail
     }
 
     internal fun nextIme() {
@@ -320,5 +325,6 @@ class HexKeyboard : InputMethodService() {
 
     private companion object {
         const val ORUKEET_PREWARM_MIN_AVAIL_BYTES = 1_536L * 1024 * 1024
+        const val COHERE_NANO_PREWARM_MIN_AVAIL_BYTES = 1_000L * 1024 * 1024
     }
 }

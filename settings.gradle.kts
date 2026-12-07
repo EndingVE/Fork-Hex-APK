@@ -7,3 +7,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "Hex"
 include(":app")
+include(":cohere")

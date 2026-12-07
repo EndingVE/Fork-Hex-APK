@@ -715,13 +715,15 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                     Page.Models -> {
                         val ink = colorResource(R.color.ink)
                         val track = colorResource(R.color.modifier)
-                        listOf(SpeechModel.Orukeet, SpeechModel.WhisperSmall, SpeechModel.WhisperTiny).forEach { candidate ->
+                        listOf(SpeechModel.Orukeet, SpeechModel.CohereNano, SpeechModel.WhisperSmall, SpeechModel.WhisperTiny).forEach { candidate ->
                             val state = modelStates[candidate]
                                 ?: if (candidate.downloadable) ModelStore.State.Available else ModelStore.State.Ready
                             val isActive = candidate == activeModel
                             val note = when (candidate) {
                                 SpeechModel.Orukeet ->
                                     "Highest accuracy & speed · 25 languages · 671 MB (~1.4 GB RAM). Translation & Norwegian fall back to Whisper."
+                                SpeechModel.CohereNano ->
+                                    "Experimental · 14 languages · 386 MB (~520 MB RAM) · clean dictation. Translation & Norwegian fall back to Whisper."
                                 SpeechModel.WhisperSmall ->
                                     "Balanced accuracy · 4 languages + Spanish-to-English translation · 190 MB (~344 MB RAM)."
                                 SpeechModel.WhisperTiny ->
@@ -829,8 +831,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                                             .clickable(enabled = !isActive, role = Role.Button) {
                                                                 speech.speechModel = candidate
                                                                 scope.launch(Dispatchers.IO) {
-                                                                    if (candidate == SpeechModel.Orukeet) Whisper.release()
-                                                                    else OrukeetEngine.release()
+                                                                    if (candidate != SpeechModel.Orukeet) OrukeetEngine.release()
+                                                                    if (candidate != SpeechModel.CohereNano) CohereEngine.release()
+                                                                    if (candidate != SpeechModel.WhisperSmall && candidate != SpeechModel.WhisperTiny) Whisper.release()
                                                                 }
                                                             },
                                                         contentAlignment = Alignment.Center,
@@ -861,7 +864,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             }
                         }
                         Label(
-                            "All speech models run locally on this device. When Orukeet is selected, Spanish-to-English translation and Norwegian automatically use Whisper.",
+                            "All speech models run locally on this device. When Orukeet or Cohere Transcribe 2 Nano is selected, Spanish-to-English translation and Norwegian automatically use Whisper.",
                             size = 13,
                             muted = true,
                             lines = 4,

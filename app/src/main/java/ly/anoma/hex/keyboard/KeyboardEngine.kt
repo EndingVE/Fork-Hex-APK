@@ -522,7 +522,7 @@ internal class KeyboardEngine(
         val committed = try { activeTarget.commit(commitText) } finally { activeTarget.endBatch() }
         if (!committed) return
         flowState = FlowState(best, leadingSpace, cands.map { it.text })
-        if (canLearn) learned?.recordWord(lang, best, prevText)
+        if (canLearn) learned?.recordWord(lang, best, prevText, sentenceStart = TypingWord.startsSentence(effectiveBefore))
         surface?.suggestions(cands.map { Suggestion(it.text, Suggestion.Kind.Word) })
         updateEmojiPrediction(b + commitText, afterSpace = false)
         inputDone()
@@ -541,8 +541,9 @@ internal class KeyboardEngine(
                 flowState = fs.copy(word = text)
                 val lang = word?.decoder?.model?.language ?: layoutLanguage().layoutCode
                 if (canLearn) {
-                    val prevText = TypingWord.previousWord(b.dropLast(fs.word.length)).takeIf { it.isNotEmpty() }
-                    learned?.recordWord(lang, text, prevText, weight = 2)
+                    val beforeWord = b.dropLast(fs.word.length)
+                    val prevText = TypingWord.previousWord(beforeWord).takeIf { it.isNotEmpty() }
+                    learned?.recordWord(lang, text, prevText, weight = 2, sentenceStart = TypingWord.startsSentence(beforeWord))
                 }
                 val slots = listOf(Suggestion(text, Suggestion.Kind.Word)) +
                     fs.alternatives.filter { !it.equals(text, ignoreCase = true) }.take(2).map { Suggestion(it, Suggestion.Kind.Word) }
@@ -584,10 +585,12 @@ internal class KeyboardEngine(
         val insertion = if (holds) text else "$text "
         if (replace(old, insertion, b)) {
             if (canLearn) {
-                val prevText = TypingWord.previousWord(b.dropLast(old.length)).takeIf { it.isNotEmpty() }
+                val beforeWord = b.dropLast(old.length)
+                val prevText = TypingWord.previousWord(beforeWord).takeIf { it.isNotEmpty() }
                 val lang = w.decoder.model.language
-                if (old.isNotEmpty() && text == old) learned?.recordLiteralAcceptance(lang, text, prevText)
-                else learned?.recordWord(lang, text, prevText)
+                val sentenceStart = TypingWord.startsSentence(beforeWord)
+                if (old.isNotEmpty() && text == old) learned?.recordLiteralAcceptance(lang, text, prevText, sentenceStart = sentenceStart)
+                else learned?.recordWord(lang, text, prevText, sentenceStart = sentenceStart)
             }
             resetTyping()
             b = b.dropLast(old.length) + insertion
@@ -609,7 +612,7 @@ internal class KeyboardEngine(
             pickedAnchor != null && pickedAnchor == b -> { clearSpaces(); spaceAnchor = b; spaceAt = now; showPredictions(b, around.after); updateEmojiPrediction(b, afterSpace = true); return }
             word != null && spaceAnchor == b && now - spaceAt <= SpaceRules.DOUBLE_SPACE_MS && SpaceRules.periodFits(b) -> {
                 clearSpaces()
-                if (replace(" ", ". ", b)) { val nb = b.dropLast(1) + ". "; resetTyping(); showPredictions(nb, around.after); surface?.emojiPrediction(null); inputDone(); return }
+                if (replace(" ", ". ", b)) { val nb = b.dropLast(1) + ". "; resetTyping(); showPredictions(nb, around.after); surface?.emojiPrediction(null); inputDone(); refreshCaps(); return }
             }
         }
         clearSpaces()
@@ -627,8 +630,9 @@ internal class KeyboardEngine(
                 if (fix != null && !feedback.blocked(lang, fix.original, fix.replacement) && replace(fix.original, fix.replacement + " ", b)) {
                     cancelChip()
                     if (canLearn) {
-                        val prevText = TypingWord.previousWord(b.dropLast(fix.original.length)).takeIf { it.isNotEmpty() }
-                        learned?.recordWord(lang, fix.replacement, prevText)
+                        val beforeWord = b.dropLast(fix.original.length)
+                        val prevText = TypingWord.previousWord(beforeWord).takeIf { it.isNotEmpty() }
+                        learned?.recordWord(lang, fix.replacement, prevText, sentenceStart = TypingWord.startsSentence(beforeWord))
                     }
                     undo = Undo(lang, fix.original, fix.replacement)
                     if (expectedCaret >= 0) expectedCaret += fix.replacement.length + 1 - fix.original.length
@@ -637,8 +641,9 @@ internal class KeyboardEngine(
                 }
             }
             if (canLearn && old.isNotEmpty()) {
-                val prevText = TypingWord.previousWord(b.dropLast(old.length)).takeIf { it.isNotEmpty() }
-                learned?.recordWord(lang, old, prevText)
+                val beforeWord = b.dropLast(old.length)
+                val prevText = TypingWord.previousWord(beforeWord).takeIf { it.isNotEmpty() }
+                learned?.recordWord(lang, old, prevText, sentenceStart = TypingWord.startsSentence(beforeWord))
             }
         }
         activeTarget.commit(" "); resetTyping(); afterSpace(now, b + " ", around.after)
@@ -656,6 +661,7 @@ internal class KeyboardEngine(
         showPredictions(beforeText, afterText)
         updateEmojiPrediction(beforeText, afterSpace = true)
         inputDone()
+        refreshCaps()
     }
 
     fun type(value: String) = type(value, null)
@@ -680,23 +686,25 @@ internal class KeyboardEngine(
         if (mark && w != null && !symbols && canEndWord(around.after)) {
             val swap = w.textReplacement(text)
             if (swap != null && replace(swap.original, swap.replacement + value, text)) {
-                resetTyping(); showPredictions(text.dropLast(swap.original.length) + swap.replacement + value, around.after); surface?.emojiPrediction(null); inputDone(); return
+                resetTyping(); showPredictions(text.dropLast(swap.original.length) + swap.replacement + value, around.after); surface?.emojiPrediction(null); inputDone(); refreshCaps(); return
             }
             if (feedback.autocorrect && w.token.isNotEmpty() && endsWith(text, prefix + w.token)) {
                 val fix = w.finish(value[0])
                 if (fix != null && !feedback.blocked(w.decoder.model.language, fix.original, fix.replacement) &&
                     replace(fix.original, fix.replacement + value, text)) {
                     if (canLearn) {
-                        val prevText = TypingWord.previousWord(text.dropLast(fix.original.length)).takeIf { it.isNotEmpty() }
-                        learned?.recordWord(w.decoder.model.language, fix.replacement, prevText)
+                        val beforeWord = text.dropLast(fix.original.length)
+                        val prevText = TypingWord.previousWord(beforeWord).takeIf { it.isNotEmpty() }
+                        learned?.recordWord(w.decoder.model.language, fix.replacement, prevText, sentenceStart = TypingWord.startsSentence(beforeWord))
                     }
                     undo = Undo(w.decoder.model.language, fix.original, fix.replacement)
-                    resetTyping(); showPredictions(text.dropLast(fix.original.length) + fix.replacement + value, around.after); surface?.emojiPrediction(null); inputDone(); return
+                    resetTyping(); showPredictions(text.dropLast(fix.original.length) + fix.replacement + value, around.after); surface?.emojiPrediction(null); inputDone(); refreshCaps(); return
                 }
             }
             if (canLearn && w.token.isNotEmpty()) {
-                val prevText = TypingWord.previousWord(text.dropLast(w.token.length)).takeIf { it.isNotEmpty() }
-                learned?.recordWord(w.decoder.model.language, w.token, prevText)
+                val beforeWord = text.dropLast(w.token.length)
+                val prevText = TypingWord.previousWord(beforeWord).takeIf { it.isNotEmpty() }
+                learned?.recordWord(w.decoder.model.language, w.token, prevText, sentenceStart = TypingWord.startsSentence(beforeWord))
             }
         }
         resetTyping(); activeTarget.commit(value)
@@ -704,6 +712,7 @@ internal class KeyboardEngine(
         if (!showPersonalSuggestions(afterCommit)) showPredictions(if (w != null) afterCommit else null, around.after)
         updateEmojiPrediction(afterCommit, afterSpace = false)
         inputDone()
+        if (mark || '\n' in value) refreshCaps()
     }
     fun delete() {
         if (!activeTarget.connected) return
@@ -728,8 +737,9 @@ internal class KeyboardEngine(
             val typed = last.original.substringAfterLast(' ')
             b = b.dropLast(last.replacement.length + 1) + last.original
             if (canLearn) {
-                val prevText = TypingWord.previousWord(b.dropLast(typed.length)).takeIf { it.isNotEmpty() }
-                learned?.recordLiteralAcceptance(last.language, typed, prevText)
+                val beforeWord = b.dropLast(typed.length)
+                val prevText = TypingWord.previousWord(beforeWord).takeIf { it.isNotEmpty() }
+                learned?.recordLiteralAcceptance(last.language, typed, prevText, sentenceStart = TypingWord.startsSentence(beforeWord))
             }
             prefix = b.dropLast(typed.length).takeLast(40); word?.restored(typed, prefix)
             if (expectedCaret >= 0) expectedCaret += last.original.length - last.replacement.length - 1

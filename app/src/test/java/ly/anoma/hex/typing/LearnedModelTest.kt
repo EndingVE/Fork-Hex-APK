@@ -179,4 +179,30 @@ class LearnedModelTest {
         assertTrue(reloaded.isLearned("en", "forced"))
     }
 
+    @Test fun sentenceStartTitleCaseStoresLowercaseWhileInternalCapsStay() {
+        val lm = LearnedModel(File(temp.root, "sentence_case.bin"))
+        lm.recordWord("es", "Cuando", sentenceStart = true)
+        lm.recordWord("es", "Porque", sentenceStart = true)
+        lm.recordWord("es", "GanaderiAPP", sentenceStart = true)
+        assertEquals("cuando", lm.display("es", "cuando"))
+        assertEquals("porque", lm.display("es", "porque"))
+        assertEquals("GanaderiAPP", lm.display("es", "ganaderiapp"))
+    }
+
+    @Test fun healsPoisonedDiskTitleCaseEntryOnLowercaseOrSentenceStartRecord() {
+        val file = File(temp.root, "poisoned.bin")
+        file.writeText(
+            "HXLM\t1\nU\tes\tporque\tPorque\t5\t1\nU\tes\tcuando\tCuando\t3\t1\n",
+            Charsets.UTF_8,
+        )
+        val lm = LearnedModel(file)
+        lm.loadSync()
+        assertEquals("Porque", lm.display("es", "porque"))
+
+        lm.recordWord("es", "porque", sentenceStart = false)
+        lm.recordWord("es", "Cuando", sentenceStart = true)
+        assertEquals("porque", lm.display("es", "porque"))
+        assertEquals("cuando", lm.display("es", "cuando"))
+    }
+
 }

@@ -290,10 +290,18 @@ internal class FlowDecoder(
             index!!
         }
 
+    private fun isSimpleTitleCase(word: String): Boolean =
+        word.isNotEmpty() && word[0].isUpperCase() && word.drop(1).none { it.isUpperCase() }
+
+    private fun ordinary(word: String): Boolean = word.lowercase().let {
+        (model.index(it) >= 0 || model.known(it)) && (model.capitals?.percent(it) ?: -1) < 95
+    }
+
     private fun applyCase(word: String, isUser: Boolean, capitalize: Boolean, allCaps: Boolean): String {
         if (allCaps) return word.uppercase()
         if (isUser) {
-            return if (capitalize && word.firstOrNull()?.isLowerCase() == true) word.replaceFirstChar { it.uppercase() } else word
+            val base = if (isSimpleTitleCase(word) && ordinary(word)) word.lowercase() else word
+            return if (capitalize && base.firstOrNull()?.isLowerCase() == true) base.replaceFirstChar { it.uppercase() } else base
         }
         var res = word
         if (model.language == "en" && (res == "i" || res.startsWith("i'"))) res = "I" + res.drop(1)

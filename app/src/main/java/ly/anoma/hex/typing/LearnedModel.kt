@@ -204,10 +204,20 @@ internal class LearnedModel(
         scheduleFlush()
     }
 
-    fun recordWord(language: String, word: String, previousWord: String? = null, weight: Int = 1) {
+    private fun isSimpleTitleCase(word: String): Boolean =
+        word.isNotEmpty() && word[0].isUpperCase() && word.drop(1).none { it.isUpperCase() }
+
+    fun recordWord(
+        language: String,
+        word: String,
+        previousWord: String? = null,
+        weight: Int = 1,
+        sentenceStart: Boolean = false,
+    ) {
         val clean = word.trim()
         if (isBlockedToken(clean)) return
         val lower = clean.lowercase()
+        val storedDisplay = if (sentenceStart && isSimpleTitleCase(clean)) lower else clean
         val prevLower = previousWord?.trim()?.takeUnless(::isBlockedToken)?.lowercase()
         val now = clock()
         synchronized(lock) {
@@ -216,11 +226,15 @@ internal class LearnedModel(
             if (existing != null) {
                 existing.count = (existing.count + weight).coerceAtMost(100_000)
                 existing.lastUsed = now
-                if (clean != lower && (clean.any { it.isUpperCase() })) {
-                    existing.display = clean
+                if (storedDisplay == lower) {
+                    if (existing.display != lower && isSimpleTitleCase(existing.display)) {
+                        existing.display = lower
+                    }
+                } else if (!sentenceStart && !isSimpleTitleCase(storedDisplay)) {
+                    existing.display = storedDisplay
                 }
             } else {
-                langMap[lower] = Unigram(clean, weight, now)
+                langMap[lower] = Unigram(storedDisplay, weight, now)
                 unigramCount++
                 indexUnigramLocked(language, lower)
                 if (unigramCount > trimLimit(MAX_UNIGRAMS)) unigramPrunePending = true
@@ -243,8 +257,13 @@ internal class LearnedModel(
         changed()
     }
 
-    fun recordLiteralAcceptance(language: String, word: String, previousWord: String? = null) {
-        recordWord(language, word, previousWord, weight = 3)
+    fun recordLiteralAcceptance(
+        language: String,
+        word: String,
+        previousWord: String? = null,
+        sentenceStart: Boolean = false,
+    ) {
+        recordWord(language, word, previousWord, weight = 3, sentenceStart = sentenceStart)
     }
 
     fun recordEmail(raw: String) {

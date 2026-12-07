@@ -28,6 +28,9 @@ internal object ModelStore {
     private const val ORUKEET_REV = "1fb87865d4f49b9b8b805e8c70d38200a229a07d"
     private const val ORUKEET_BASE_URL = "https://huggingface.co/oruk/orukeet/resolve/$ORUKEET_REV/onnx/sherpa-v0.1.0-int8"
     private const val ORUKEET_DIR_NAME = "orukeet-v0.1.0-int8"
+    private const val COHERE_NANO_REV = "e964315c3683c5c767418452ccce0819f455ac11"
+    private const val COHERE_NANO_DIR_NAME = "cohere-transcribe-2-nano-q5km"
+    private const val COHERE_NANO_FILE_NAME = "cohere-transcribe-2.0-nano-Q5_K_M.gguf"
     private const val FREE_SPACE_MARGIN_BYTES = 32_000_000L
 
     internal val WHISPER_SMALL_FILES = listOf(
@@ -66,6 +69,15 @@ internal object ModelStore {
         ),
     )
 
+    internal val COHERE_NANO_FILES = listOf(
+        ModelFileSpec(
+            name = COHERE_NANO_FILE_NAME,
+            url = "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/$COHERE_NANO_REV/$COHERE_NANO_FILE_NAME",
+            size = 385_788_960L,
+            sha256 = "b4777c482d026ef4f9b9df26692e41abf0a214cf4324ebbee86756e97c16286f",
+        ),
+    )
+
     sealed interface State {
         data object Available : State
         data object Ready : State
@@ -96,11 +108,13 @@ internal object ModelStore {
         SpeechModel.WhisperTiny -> emptyList()
         SpeechModel.WhisperSmall -> WHISPER_SMALL_FILES
         SpeechModel.Orukeet -> ORUKEET_FILES
+        SpeechModel.CohereNano -> COHERE_NANO_FILES
     }
 
     internal fun modelDir(baseDir: File, model: SpeechModel): File = when (model) {
         SpeechModel.WhisperTiny, SpeechModel.WhisperSmall -> baseDir
         SpeechModel.Orukeet -> File(baseDir, ORUKEET_DIR_NAME)
+        SpeechModel.CohereNano -> File(baseDir, COHERE_NANO_DIR_NAME)
     }
 
     internal fun whisperSmallFile(baseDir: File): File? =
@@ -108,6 +122,11 @@ internal object ModelStore {
 
     internal fun orukeetDir(baseDir: File): File? =
         File(baseDir, ORUKEET_DIR_NAME).takeIf { filesPresent(it, ORUKEET_FILES) }
+
+    internal fun cohereNanoFile(baseDir: File): File? =
+        File(baseDir, COHERE_NANO_DIR_NAME).let { dir ->
+            File(dir, COHERE_NANO_FILE_NAME).takeIf { filesPresent(dir, COHERE_NANO_FILES) }
+        }
 
     internal fun filesPresent(dir: File, specs: List<ModelFileSpec>, verifyHash: Boolean = false): Boolean {
         if (!dir.isDirectory) return false
@@ -121,6 +140,7 @@ internal object ModelStore {
         SpeechModel.WhisperTiny -> true
         SpeechModel.WhisperSmall -> whisperSmallFile(baseDir) != null
         SpeechModel.Orukeet -> orukeetDir(baseDir) != null
+        SpeechModel.CohereNano -> cohereNanoFile(baseDir) != null
     }
 
     internal fun deleteFiles(baseDir: File, model: SpeechModel) {
@@ -134,12 +154,16 @@ internal object ModelStore {
             SpeechModel.Orukeet -> {
                 File(baseDir, ORUKEET_DIR_NAME).deleteRecursively()
             }
+            SpeechModel.CohereNano -> {
+                File(baseDir, COHERE_NANO_DIR_NAME).deleteRecursively()
+            }
         }
     }
 
     fun installed(context: Context): File? = whisperSmallFile(context.noBackupFilesDir)
     fun whisperSmallFile(context: Context): File? = whisperSmallFile(context.noBackupFilesDir)
     fun orukeetDir(context: Context): File? = orukeetDir(context.noBackupFilesDir)
+    fun cohereNanoFile(context: Context): File? = cohereNanoFile(context.noBackupFilesDir)
     fun isInstalled(context: Context, model: SpeechModel): Boolean = isInstalled(context.noBackupFilesDir, model)
 
     fun refresh(context: Context) {
@@ -213,12 +237,14 @@ internal object ModelStore {
             deleteFiles(app.noBackupFilesDir, model)
             val whisperInstalled = isInstalled(app, SpeechModel.WhisperSmall)
             val orukeetInstalled = isInstalled(app, SpeechModel.Orukeet)
+            val cohereNanoInstalled = isInstalled(app, SpeechModel.CohereNano)
             if (activeBefore == model || explicitBefore == model) {
                 prefs.speechModel = SpeechModelRouter.fallbackAfterDelete(
                     deleted = model,
                     active = model,
                     whisperSmallInstalled = whisperInstalled,
                     orukeetInstalled = orukeetInstalled,
+                    cohereNanoInstalled = cohereNanoInstalled,
                 )
             }
             updateState(model, State.Available)
@@ -229,6 +255,7 @@ internal object ModelStore {
         when (model) {
             SpeechModel.WhisperTiny, SpeechModel.WhisperSmall -> Whisper.release()
             SpeechModel.Orukeet -> OrukeetEngine.release()
+            SpeechModel.CohereNano -> CohereEngine.release()
         }
     }
 
