@@ -55,12 +55,17 @@ internal object SpokenCleanup {
     // Words a speaker repeats by stumbling ("I I think", "We, we need"); "that that" and "had had" are English.
     private val repeatable = ("i we you he she they it my your our their his her the a an to of in on at by for with from and but let's i'm it's we're you're").split(' ').toSet()
     private val fragment = Regex("[A-Za-z]{1,3}-")
+    private val whitespace = Regex("\\s+")
+    private val nonWhitespace = Regex("\\S+")
+    private val soundRegexes = sounds.mapValues { (lang, pattern) ->
+        Regex("(?i)(?:" + pattern + if (lang == "en") "|hmm+|erm|uhm|mm)" else ")")
+    }
 
     fun clean(text: String, lang: String): String {
         val r = rules[lang] ?: return text
-        val input = text.split(Regex("\\s+")).filter(String::isNotBlank)
+        val input = text.split(whitespace).filter(String::isNotBlank)
         val words = input.toMutableList()
-        val sound = Regex("(?i)(?:" + sounds.getValue(lang) + if (lang == "en") "|hmm+|erm|uhm|mm)" else ")")
+        val sound = soundRegexes.getValue(lang)
         val english = lang == "en"
         fun remove(i: Int, n: Int) {
             val terminal = words[i+n-1].last().takeIf { it in ".?!" }
@@ -180,7 +185,7 @@ internal object SpokenCleanup {
 
     // Spoken symbols and counts (iOS SpokenCleanupRules.spokenSymbols/spokenCounts): English only.
     private class Token(val word: String, val start: Int, val end: Int)
-    private fun tokens(text: String) = Regex("\\S+").findAll(text).map { Token(it.value, it.range.first, it.range.last + 1) }.toList()
+    private fun tokens(text: String) = nonWhitespace.findAll(text).map { Token(it.value, it.range.first, it.range.last + 1) }.toList()
     private fun core(word: String) = word.trimEnd { it in close }
     private fun splice(text: String, edits: List<Triple<Int, Int, String>>): String {
         if (edits.isEmpty()) return text

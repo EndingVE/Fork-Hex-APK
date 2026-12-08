@@ -1,0 +1,182 @@
+package ly.anoma.hex.speech
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.Closeable
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+
+class LearningConsolidatorTest {
+    private class LoopbackChatServer(
+        private val replyBody: String,
+        private val status: Int = 200,
+    ) : Closeable {
+        private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        private val closed = AtomicBoolean(false)
+        val requests = CopyOnWriteArrayList<String>()
+        val baseUrl: String get() = "http://127.0.0.1:${server.localPort}"
+
+        private val acceptThread = Thread({
+            while (!closed.get()) {
+                val sock = try { server.accept() } catch (_: Exception) { break }
+                sock.use { client ->
+                    val input = BufferedInputStream(client.getInputStream())
+                    val headers = readHeaders(input) ?: return@use
+                    val len = Regex("(?im)^content-length:\\s*(\\d+)").find(headers)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                    val body = ByteArray(len)
+                    var read = 0
+                    while (read < len) {
+                        val n = input.read(body, read, len - read)
+                        if (n <= 0) break
+                        read += n
+                    }
+                    requests.add(body.copyOf(read).toString(Charsets.UTF_8))
+                    val payload = replyBody.toByteArray(Charsets.UTF_8)
+                    val head = "HTTP/1.1 $status OK\r\nContent-Type: application/json\r\nContent-Length: ${payload.size}\r\nConnection: close\r\n\r\n"
+                    client.getOutputStream().apply {
+                        write(head.toByteArray(Charsets.US_ASCII))
+                        write(payload)
+                        flush()
+                    }
+                }
+            }
+        }, "consolidator-test-http").apply {
+            isDaemon = true
+            start()
+        }
+
+        private fun readHeaders(input: BufferedInputStream): String? {
+            val out = ByteArrayOutputStream()
+            var state = 0
+            while (true) {
+                val b = input.read()
+                if (b == -1) return null
+                out.write(b)
+                state = when {
+                    state == 0 && b == '\r'.code -> 1
+                    state == 1 && b == '\n'.code -> 2
+                    state == 2 && b == '\r'.code -> 3
+                    state == 3 && b == '\n'.code -> return out.toString(Charsets.US_ASCII.name())
+                    b == '\r'.code -> 1
+                    else -> 0
+                }
+            }
+        }
+
+        override fun close() {
+            closed.set(true)
+            runCatching { server.close() }
+            acceptThread.interrupt()
+        }
+    }
+
+    @Test fun parseAndValidateStripsThinkAndFencesSurvivesTruncationAndRejectsUngroundedTokens() {
+        val input = ConsolidationInput(
+            samples = listOf(
+                ConsolidationSample(
+                    timestamp = 1_000L,
+                    source = "asr",
+                    language = "es",
+                    from = "open cote",
+                    to = "OpenCode",
+                    rawAsr = "uso open cote hoy con bocalia",
+                    hexOutput = "Uso open cote hoy con bocalia.",
+                    userFinal = "Uso OpenCode hoy con Vocalia.",
+                ),
+                ConsolidationSample(
+                    timestamp = 2_000L,
+                    source = "typing",
+                    language = "es",
+                    from = "teh",
+                    to = "the",
+                ),
+            ),
+            existingStyle = "Directo",
+        )
+
+        val response = """
+            <think>Analizando muestras...</think>
+            ```tsv
+            A	open cote	OpenCode
+            A	bocalia	Vocalia
+            A	inventado	Alucinado
+            A	user@mail.com	OpenCode
+            A	bocalia	1234
+            T	teh	the
+            T	hola	OpenCode
+            V	OpenCode
+            V	NoExiste
+            S	Prefiere tono conciso y sin rodeos
+            A	truncado_sin_destino
+        """.trimIndent()
+
+        val out = LearningConsolidator.parseAndValidate(response, input) { it == "hola" }
+        assertEquals(mapOf("open cote" to "OpenCode", "bocalia" to "Vocalia"), out.asrAliases)
+        assertEquals(mapOf("teh" to "the"), out.typingPairs)
+        assertEquals(listOf("OpenCode"), out.vocabulary)
+        assertEquals("Prefiere tono conciso y sin rodeos", out.styleProfile)
+        assertEquals(2_000L, out.processedThroughTs)
+    }
+
+    @Test fun shouldAutoConsolidateEnforcesSampleThresholdsAndCooldowns() {
+        val sixHours = 6L * 3_600_000L
+        val thirtyMin = 30L * 60_000L
+        val now = 100_000_000L
+
+        assertFalse(LearningConsolidator.shouldAutoConsolidate(2, now, now - sixHours, 0L))
+        assertTrue(LearningConsolidator.shouldAutoConsolidate(3, now, now - sixHours, 0L))
+        assertTrue(LearningConsolidator.shouldAutoConsolidate(8, now, now - sixHours, 0L))
+        assertFalse(LearningConsolidator.shouldAutoConsolidate(10, now, now - (sixHours - 1L), 0L))
+        assertFalse(LearningConsolidator.shouldAutoConsolidate(10, now, now - sixHours, now - (thirtyMin - 1L)))
+        assertTrue(LearningConsolidator.shouldAutoConsolidate(8, now, now - sixHours, now - thirtyMin))
+    }
+
+    @Test fun consolidateCallsCompleteTextOverLoopbackAndRedactsSecretsInPrompt() {
+        val tsv = "A\topen cote\tOpenCode\nV\tOpenCode\nS\tDirecto y claro"
+        val replyJson = """{"choices":[{"message":{"content":${JsonLite.quote(tsv)}}}]}"""
+        LoopbackChatServer(replyJson).use { server ->
+            val rewriter = OpenCodeGoRewriter(
+                keyProvider = { "sk-test-key" },
+                baseUrl = server.baseUrl,
+                allowLoopbackHttp = true,
+            )
+            val input = ConsolidationInput(
+                samples = listOf(
+                    ConsolidationSample(
+                        timestamp = 5_000L,
+                        source = "asr",
+                        language = "es",
+                        from = "open cote",
+                        to = "OpenCode",
+                        rawAsr = "usa open cote con sk-secret1234567890",
+                        userFinal = "usa OpenCode",
+                    ),
+                ),
+            )
+            val status = LearningConsolidator.consolidate(input, rewriter)
+            assertTrue(status is ConsolidationStatus.Ok)
+            val ok = status as ConsolidationStatus.Ok
+            assertEquals(mapOf("open cote" to "OpenCode"), ok.output.asrAliases)
+            assertEquals(listOf("OpenCode"), ok.output.vocabulary)
+            assertEquals("Directo y claro", ok.output.styleProfile)
+            assertEquals(3, ok.rulesApplied)
+
+            assertEquals(1, server.requests.size)
+            val reqJson = JsonLite.parse(server.requests[0]) as Map<*, *>
+            assertEquals(AiConfig.DEFAULT_MODEL, reqJson["model"])
+            assertEquals(600.0, reqJson["max_tokens"] as Double, 1e-9)
+            assertEquals(0.1, reqJson["temperature"] as Double, 1e-9)
+            val userContent = ((reqJson["messages"] as List<*>)[1] as Map<*, *>)["content"] as String
+            assertTrue(userContent.length <= 4_000)
+            assertFalse(userContent.contains("sk-secret1234567890"))
+            assertTrue(userContent.contains("[REDACTED]"))
+        }
+    }
+}

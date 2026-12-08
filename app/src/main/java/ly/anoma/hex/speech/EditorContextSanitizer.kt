@@ -6,16 +6,41 @@ import java.util.Locale
 internal object EditorContextSanitizer {
     private val tokenPatterns = listOf(
         Regex("sk-[A-Za-z0-9_-]{12,}"),
+        Regex("sk_live_[A-Za-z0-9]{12,}"),
         Regex("ghp_[A-Za-z0-9]{20,}"),
+        Regex("(?:gho|github_pat)_[A-Za-z0-9_]{20,}"),
+        Regex("AIza[0-9A-Za-z_-]{30,}"),
+        Regex("AKIA[0-9A-Z]{16}"),
+        Regex("xox[baprs]-[A-Za-z0-9-]{10,}"),
+        Regex("""eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+)?"""),
+        Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----"),
         Regex("""(?i)Bearer\s+\S{12,}"""),
     )
     private val sensitiveValue = Regex(
-        """(?iu)\b(?:otp|pin|cvv|cvc|clave|c[oó]digo|token)\b\s*(?::|=|-|\bes\b)?\s*\S+"""
+        """(?iu)\b(?:otp|pin|cvv|cvc|clave|c[oó]digo|token|password|contrase[nñ]a|secret|passcode)\b\s*(?::|=|-|\bes\b|\bis\b)?\s*(?:\d(?:[\s-]?\d){5,7}|\S+)"""
     )
     private val sensitiveFieldMeta = Regex(
         """(?iu)(?:\b(?:password|passcode|pin|otp|cvv|cvc|2fa|token|clave|c[oó]digo|secret|tarjeta|card)\b|\bverif\w*)"""
     )
+    private val styleUrlOrEmail = Regex("""(?i)(?:https?://\S+|www\.\S+|\S+@\S+|@\S*)""")
+    private val styleCollapseWhitespace = Regex("""\s+""")
+    private val styleInjectionPhrase = Regex(
+        """(?i)(?:\bignore\s+(?:all\s+)?previous\b|\bdisregard\b|\bsystem\s*:|\bassistant\s*:|\breveal\b|\bjailbreak\b)"""
+    )
     private val echoWord = Regex("""[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)?""")
+
+    internal fun sanitizeStyleProfile(raw: String, maxChars: Int = 320): String {
+        if (raw.isBlank() || maxChars <= 0) return ""
+        val stripped = raw
+            .replace('<', ' ')
+            .replace('>', ' ')
+            .replace('\r', ' ')
+            .replace('\n', ' ')
+        val withoutLinks = styleUrlOrEmail.replace(stripped, " ").replace('@', ' ')
+        val collapsed = styleCollapseWhitespace.replace(withoutLinks, " ").trim()
+        if (collapsed.isEmpty() || styleInjectionPhrase.containsMatchIn(collapsed)) return ""
+        return collapsed.take(maxChars).trim()
+    }
 
     fun sanitizeBeforeCursor(raw: String?, maxChars: Int = 360): String? {
         if (raw.isNullOrEmpty()) return null
@@ -129,7 +154,7 @@ internal object EditorContextSanitizer {
         return sum % 10 == 0
     }
 
-    private fun tailAtWordBoundary(text: String, maxChars: Int): String {
+    internal fun tailAtWordBoundary(text: String, maxChars: Int): String {
         if (text.length <= maxChars) return text
         var start = text.length - maxChars
         if (start > 0 && !text[start - 1].isWhitespace()) {

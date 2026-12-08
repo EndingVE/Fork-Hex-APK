@@ -1,6 +1,5 @@
 package ly.anoma.hex.speech
 
-import java.text.Normalizer
 import java.util.Locale
 
 /** Punctuation said by name ("comma", "question mark", "open quote") written as the mark, with
@@ -16,10 +15,8 @@ internal object SpokenPunctuation {
         return Writer(tokenize(text), table).write()
     }
 
-    private val diacritics = Regex("\\p{Mn}+")
     /** Lowercased, accents folded, curly apostrophes straight: "D’Interrogation" reads "d'interrogation". */
-    private fun fold(s: String) =
-        diacritics.replace(Normalizer.normalize(s.lowercase(Locale.ROOT), Normalizer.Form.NFD), "").replace('’', '\'')
+    private fun fold(s: String) = VocabularySpelling.foldDiacritics(s).replace('’', '\'')
 
     private class Token(val text: String, val isWord: Boolean) {
         val folded = if (isWord) fold(text) else text
