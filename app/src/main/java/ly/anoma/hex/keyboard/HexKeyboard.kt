@@ -55,6 +55,7 @@ class HexKeyboard : InputMethodService() {
         private set
     @Volatile private var emojiPredictor: EmojiPredictor? = null
     private var prewarmScheduled = false
+    private var editorActive = false
     private val prewarmIdleHandler = MessageQueue.IdleHandler {
         prewarmScheduled = false
         if (isInputViewShown) prewarmSpeech()
@@ -153,6 +154,7 @@ class HexKeyboard : InputMethodService() {
 
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        editorActive = true
         nextEnglish = null
         capture.cancel() // Even a different field in the same app must not receive an old result.
         engine.startInput(attribute)
@@ -160,6 +162,7 @@ class HexKeyboard : InputMethodService() {
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        editorActive = true
         refreshTheme()
         view?.cancelGestures()
         engine.configureTyping()
@@ -272,6 +275,8 @@ class HexKeyboard : InputMethodService() {
     }
 
     private fun leaveEditor() {
+        if (!editorActive) return
+        editorActive = false
         cancelPrewarmIdle()
         view?.reset()
         view?.cancelGestures()

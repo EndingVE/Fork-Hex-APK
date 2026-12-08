@@ -155,7 +155,7 @@ class KeyboardEngineOla2Test {
         assertNull(incognito.fieldLabel)
         assertFalse(engine.allowNetworkMedia)
 
-        // Sensitive editor (OTP hint): no cloud rewrite, no metadata, no network media, localBeforeCursor still allowed locally.
+        // Sensitive editor (OTP hint): no cloud rewrite, no metadata, no network media, no localBeforeCursor.
         engine.startInput(EditorInfo().apply {
             inputType = InputType.TYPE_CLASS_TEXT
             hintText = "Código OTP"
@@ -163,7 +163,7 @@ class KeyboardEngineOla2Test {
         })
         val sensitive = engine.dictationContext()
         assertFalse(sensitive.allowCloudRewrite)
-        assertNotNull(sensitive.localBeforeCursor)
+        assertNull(sensitive.localBeforeCursor)
         assertNull(sensitive.fieldHint)
         assertNull(sensitive.fieldLabel)
         assertFalse(engine.allowNetworkMedia)
