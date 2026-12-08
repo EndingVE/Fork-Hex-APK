@@ -116,7 +116,8 @@ internal class FlowDecoder(
                     if (!model.neverSuggest.blocks(s.lo, swears, previous)) {
                         val text = model.text(s.lo)
                         val lm = model.languageCost(previous, s.lo) - (learned?.unigramBonus(model.language, text) ?: 0.0) -
-                            (learned?.bigramBonus(model.language, previousText, text) ?: 0.0)
+                            (learned?.bigramBonus(model.language, previousText, text) ?: 0.0) +
+                            (learned?.demotionPenalty(model.language, text) ?: 0.0)
                         val prev = rawFound[text]
                         if (prev == null || lm < prev.lmCost) rawFound[text] = RawCandidate(text, lm, isUser = false)
                     }
@@ -172,7 +173,8 @@ internal class FlowDecoder(
                 if (!model.neverSuggest.blocks(s.lo, swears, previous)) {
                     val text = model.text(s.lo)
                     val lm = model.languageCost(previous, s.lo) - (learned?.unigramBonus(model.language, text) ?: 0.0) -
-                        (learned?.bigramBonus(model.language, previousText, text) ?: 0.0)
+                        (learned?.bigramBonus(model.language, previousText, text) ?: 0.0) +
+                        (learned?.demotionPenalty(model.language, text) ?: 0.0)
                     rawFound.putIfAbsent(text, RawCandidate(text, lm, isUser = false))
                 }
             }
@@ -280,9 +282,10 @@ internal class FlowDecoder(
     private fun learnedEndpointIndex(lm: LearnedModel, keyNorm: Map<Int, NormPt>, keyCodes: Set<Int>): EndpointIndex =
         synchronized(endpointCacheLock) {
             var index = learnedIndex
-            if (learnedIndexOwner !== lm || learnedIndexRevision != lm.revision || index?.keyCodes != keyCodes) {
-                val copiedRevision = lm.revision
-                index = buildEndpointIndex(lm.allWords(model.language), keyNorm, keyCodes)
+            if (learnedIndexOwner !== lm || learnedIndexRevision != lm.lexiconRevision || index?.keyCodes != keyCodes) {
+                val copiedRevision = lm.lexiconRevision
+                val activeWords = lm.allWords(model.language).filter { (w, _) -> !lm.isDemoted(model.language, w) }
+                index = buildEndpointIndex(activeWords, keyNorm, keyCodes)
                 learnedIndexOwner = lm
                 learnedIndexRevision = copiedRevision
                 learnedIndex = index

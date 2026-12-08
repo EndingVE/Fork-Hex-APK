@@ -210,4 +210,38 @@ class DictationPostProcessorTest {
         assertEquals("Hola que tal.", out)
     }
 
+    @Test fun processDetailedPropagatesRawAsrAndAsrModelOnAiAndFallbackPaths() {
+        val aiFake = FakeRewriter { "Texto mejorado por IA." }
+        val ai = DictationPostProcessor.processDetailed(
+            raw = "  eh texto para la nube por favor  ",
+            options = opts(),
+            rewriter = aiFake,
+            cancel = RewriteCancel(),
+            asrModel = SpeechModel.Orukeet,
+        )
+        assertEquals("Texto mejorado por IA.", ai.text)
+        assertEquals("eh texto para la nube por favor", ai.rawAsr)
+        assertEquals(SpeechModel.Orukeet, ai.asrModel)
+
+        val fallback = DictationPostProcessor.processDetailed(
+            raw = "  hola que tal  ",
+            options = opts(),
+            rewriter = aiFake,
+            cancel = RewriteCancel(),
+            asrModel = SpeechModel.CohereNano,
+        )
+        assertEquals("Hola que tal.", fallback.text)
+        assertEquals("hola que tal", fallback.rawAsr)
+        assertEquals(SpeechModel.CohereNano, fallback.asrModel)
+    }
+
+    @Test fun recognizerDecodeDetailedDefaultDelegatesToDecode() {
+        val recognizer = object : Recognizer {
+            override fun decode(pcm: ShortArray, count: Int, language: String, translate: Boolean, prompt: String?): String? =
+                "hola mundo"
+        }
+        val decoded = recognizer.decodeDetailed(ShortArray(4), 0, 4, 4, "es", false, null, 1L)
+        assertEquals(DecodeResult("hola mundo", SpeechModel.WhisperTiny), decoded)
+    }
+
 }

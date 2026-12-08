@@ -18,6 +18,8 @@ import java.io.File
 import java.util.concurrent.Executors
 import ly.anoma.hex.R
 import ly.anoma.hex.media.GifCache
+import ly.anoma.hex.speech.AndroidApiKeyStore
+import ly.anoma.hex.speech.LearningConsolidator
 import ly.anoma.hex.speech.LocalSpeech
 import ly.anoma.hex.speech.MicCapture
 import ly.anoma.hex.speech.OpenCodeGoRewriter
@@ -55,6 +57,7 @@ class HexKeyboard : InputMethodService() {
         private set
     @Volatile private var emojiPredictor: EmojiPredictor? = null
     private var prewarmScheduled = false
+    private var editorActive = false
     private val prewarmIdleHandler = MessageQueue.IdleHandler {
         prewarmScheduled = false
         if (isInputViewShown) prewarmSpeech()
@@ -78,7 +81,7 @@ class HexKeyboard : InputMethodService() {
     }
     private val typingChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == TypingPreferences.SUGGEST_SWEAR_WORDS) engine.swearWordsChanged()
-        if (key == TypingPreferences.LEARNED_CLEARED_AT) learned.clear()
+        if (key == TypingPreferences.LEARNED_CLEARED_AT) words.execute { learned.clear() }
         if (key in ThemeSettings.KEYS) view?.post { refreshTheme() }
     }
     internal val previewAllowed get() = !engine.secure
@@ -153,6 +156,7 @@ class HexKeyboard : InputMethodService() {
 
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        editorActive = true
         nextEnglish = null
         capture.cancel() // Even a different field in the same app must not receive an old result.
         engine.startInput(attribute)
@@ -160,6 +164,7 @@ class HexKeyboard : InputMethodService() {
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        editorActive = true
         refreshTheme()
         view?.cancelGestures()
         engine.configureTyping()
@@ -241,6 +246,9 @@ class HexKeyboard : InputMethodService() {
             localBeforeCursor = ctx.localBeforeCursor,
             fieldHint = ctx.fieldHint,
             fieldLabel = ctx.fieldLabel,
+            aliases = learned.asrAliasMap(),
+            learnedTerms = learned.asrCanonicalTerms(),
+            styleProfile = learned.styleProfile(),
         ).also(capture::start)
         nextEnglish = null
         return true
@@ -266,17 +274,29 @@ class HexKeyboard : InputMethodService() {
             text = text,
             language = if (options?.translate == true) "en" else options?.spoken?.code,
             aiUsedContext = result.aiUsedContext,
+            rawAsr = result.rawAsr,
+            asrModelId = result.asrModel?.id,
         )
         view?.dictationDone()
         result.fallbackReason.toNoticeString(this)?.let { view?.showNotice(it) }
     }
 
     private fun leaveEditor() {
+        if (!editorActive) return
+        editorActive = false
         cancelPrewarmIdle()
         view?.reset()
         view?.cancelGestures()
         engine.leave()
         learned.scheduleFlush()
+        if (preferences.aiConsolidation && preferences.hasApiKey() && capture.phase == SpeechPhase.Idle) {
+            LearningConsolidator.maybeAutoConsolidate(
+                learned = learned,
+                preferences = preferences,
+                rewriter = OpenCodeGoRewriter.shared(applicationContext),
+                isCommonWord = engine::isCommonWord,
+            )
+        }
         nextEnglish = null
         capture.cancel()
     }
@@ -304,6 +324,7 @@ class HexKeyboard : InputMethodService() {
             capture.trimMemory()
             gifCache.clearMemory()
             KeyboardLook.clearBitmapCache()
+            AndroidApiKeyStore.invalidateCachedPlaintext()
         }
     }
 
@@ -320,6 +341,7 @@ class HexKeyboard : InputMethodService() {
         capture.close()
         gifCache.clearMemory()
         GifCache.purgeShareFiles(cacheDir)
+        AndroidApiKeyStore.invalidateCachedPlaintext()
         super.onDestroy()
     }
 

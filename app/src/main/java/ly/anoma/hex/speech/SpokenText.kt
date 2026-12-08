@@ -6,13 +6,23 @@ internal enum class LocalFormat { Prose, Notes }
 
 /** iOS's DictationPipeline and TranscriptFormatter: string rules only, no learned or remote rewriting. */
 internal object SpokenText {
+    private val singleLineBreaks = Regex("[ \\t]*[\\r\\n]+[ \\t]*")
+    private val horizontalSpaces = Regex("[ \\t]+")
+    private val spaceBeforePunct = Regex("\\s+([,.;:!?])(?!-?[()])")
+    private val leadingPunct = Regex("^[,;:]+\\s*")
+    private val standaloneLowercaseI = Regex("(?<![\\p{L}\\p{N}@.'’])i(?=(?:['’](?:m|ll|ve|d))?(?![\\p{L}\\p{N}@'’]|\\.\\p{L}))")
+    private val notesNewParagraph = Regex("(?i)\\bnew paragraph\\b[,.]?\\s*")
+    private val notesNewLine = Regex("(?i)\\bnew line\\b[,.]?\\s*")
+    private val notesBullet = Regex("(?i)(?:^|\\s+)(?:bullet point|next bullet|bullet)\\b[:,-]?\\s*")
+    private val fillerRegexCache = HashMap<String, Regex>()
+
     /** Custom vocabulary, spoken symbols and counts, deterministic cleanup, the local format, the
      * vocabulary's spellings again (formatting can capitalize "iPhone"), then Lowercase.
      * Translation already happened in Whisper, so a translated dictation is English. */
-    fun format(raw: String, options: SpeechOptions): String {
+    fun format(raw: String, options: SpeechOptions, alreadySpelled: Boolean = false): String {
         if (raw.isBlank()) return ""
         val language = if (options.translate) "en" else options.spoken.code
-        val spelled = VocabularySpelling.apply(options.vocabulary, raw)
+        val spelled = if (alreadySpelled) raw else VocabularySpelling.apply(options.vocabulary, raw, options.aliases)
         val spoken = SpokenCleanup.counts(SpokenCleanup.symbols(spelled.trim(), language), language)
         val cleaned = SpokenCleanup.clean(spoken, language)
         val format = if (options.aiPreset == AiPreset.Checklist && options.editorContext != AiEditorContext.SingleLine) {
@@ -42,13 +52,13 @@ internal object SpokenText {
 
     private fun collapseIfSingleLine(text: String, editorContext: AiEditorContext): String =
         if (editorContext == AiEditorContext.SingleLine) {
-            text.replace(Regex("[ \\t]*[\\r\\n]+[ \\t]*"), " ").trim()
+            text.replace(singleLineBreaks, " ").trim()
         } else {
             text
         }
 
     private fun finished(styled: String, options: SpeechOptions): String {
-        val text = VocabularySpelling.apply(options.vocabulary, styled)
+        val text = VocabularySpelling.apply(options.vocabulary, styled, options.aliases)
         return if (options.lowercase) text.lowercase(Locale.ROOT) else text
     }
 
@@ -89,15 +99,20 @@ internal object SpokenText {
 
     private fun stripFillers(text: String, fillers: String?): String {
         if (fillers == null) return collapse(text)
-        return collapse(text.replace(Regex("(?iu)(?:^|(?<=[\\s,]))(?:$fillers)(?=[\\s,.!?]|$),?\\s*"), " "))
+        val regex = synchronized(fillerRegexCache) {
+            fillerRegexCache.getOrPut(fillers) {
+                Regex("(?iu)(?:^|(?<=[\\s,]))(?:$fillers)(?=[\\s,.!?]|$),?\\s*")
+            }
+        }
+        return collapse(text.replace(regex, " "))
     }
 
     private fun collapse(text: String) =
-        text.split('\n').joinToString("\n") { it.replace(Regex("[ \\t]+"), " ").trim(' ', '\t') }.trim()
+        text.split('\n').joinToString("\n") { it.replace(horizontalSpaces, " ").trim(' ', '\t') }.trim()
 
     private fun fixSpacing(text: String) = text
-        .replace(Regex("\\s+([,.;:!?])(?!-?[()])"), "$1")
-        .replace(Regex("^[,;:]+\\s*"), "").trim()
+        .replace(spaceBeforePunct, "$1")
+        .replace(leadingPunct, "").trim()
 
     // Prose
 
@@ -189,7 +204,11 @@ internal object SpokenText {
     /** The English pronoun "I" (alone or in "I'm", "I'll", "I've", "I'd"); never "i.e." or an address. */
     private fun recasingI(text: String, from: String, to: String): String {
         if (from !in text) return text
-        return text.replace(Regex("(?<![\\p{L}\\p{N}@.'’])$from(?=(?:['’](?:m|ll|ve|d))?(?![\\p{L}\\p{N}@'’]|\\.\\p{L}))"), to)
+        return if (from == "i") {
+            text.replace(standaloneLowercaseI, to)
+        } else {
+            text.replace(Regex("(?<![\\p{L}\\p{N}@.'’])$from(?=(?:['’](?:m|ll|ve|d))?(?![\\p{L}\\p{N}@'’]|\\.\\p{L}))"), to)
+        }
     }
 
     private fun capitalizeSentenceStarts(text: String): String {
@@ -226,9 +245,9 @@ internal object SpokenText {
 
     private fun notes(text: String, english: Boolean): String {
         if (text.isEmpty()) return ""
-        val working = text.replace(Regex("(?i)\\bnew paragraph\\b[,.]?\\s*"), "\n\n")
-            .replace(Regex("(?i)\\bnew line\\b[,.]?\\s*"), "\n")
-            .replace(Regex("(?i)(?:^|\\s+)(?:bullet point|next bullet|bullet)\\b[:,-]?\\s*"), "\n- ")
+        val working = text.replace(notesNewParagraph, "\n\n")
+            .replace(notesNewLine, "\n")
+            .replace(notesBullet, "\n- ")
         var lines = working.split('\n')
         if (lines.size == 1) {
             val line = fixSpacing(collapse(lines[0]))

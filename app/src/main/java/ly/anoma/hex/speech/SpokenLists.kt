@@ -1,6 +1,5 @@
 package ly.anoma.hex.speech
 
-import java.text.Normalizer
 import java.util.Locale
 
 /** Dictated lists and line breaks as lines, in English and Spanish; other languages stay as said.
@@ -21,9 +20,8 @@ internal object SpokenLists {
 
     private class Token(val text: String, val isWord: Boolean, val folded: String)
 
-    private val marks = Regex("\\p{M}+")
     /** Lowercased, accents and "ñ" folded: "Viñeta" reads "vineta". */
-    private fun fold(s: String) = marks.replace(Normalizer.normalize(s.lowercase(Locale.ROOT), Normalizer.Form.NFD), "")
+    private fun fold(s: String) = VocabularySpelling.foldDiacritics(s)
     private fun letterOrNumber(cp: Int) = Character.isLetter(cp) || Character.getType(cp).toByte().let {
         it == Character.DECIMAL_DIGIT_NUMBER || it == Character.LETTER_NUMBER || it == Character.OTHER_NUMBER
     }

@@ -46,23 +46,43 @@ internal class SpatialDecoder(val model: TypingModel) {
     fun score(grid: KeyGrid, x: Double, y: Double): Tap {
         val costs = DoubleArray(model.alphabet + 1) { Double.POSITIVE_INFINITY }
         val sy = grid.verticalSpread
+        var min = Double.POSITIVE_INFINITY
         for ((c, p) in grid.centres) {
             val code = model.code(c)
             if (code == 0) continue
             val dx = (x - p.x) / (grid.pitchX * .29)
             val dy = (y - p.y) / sy
-            costs[code] = .5 * (dx * dx + dy * dy)
+            val d = .5 * (dx * dx + dy * dy)
+            costs[code] = d
+            if (d < min) min = d
         }
-        val min = costs.min()
         // An accented letter also comes from its base letter's key, even when it has a key of its
         // own (ä from a on QWERTZ, ñ from n): whichever is cheaper, as iOS reads it.
-        val raw = costs.copyOf()
         for (i in 1 until costs.size) {
             val base = model.bases[i]
-            if (base != i && raw[base].isFinite()) costs[i] = minOf(raw[i], raw[base] + ACCENT_COST)
+            if (base != i && costs[base].isFinite()) costs[i] = minOf(costs[i], costs[base] + ACCENT_COST)
         }
-        for (i in 1 until costs.size) costs[i] -= min
-        val choices = (1 until costs.size).filter { costs[it] <= MAX_TAP_COST }.sortedBy { costs[it] }.toIntArray()
+        var count = 0
+        for (i in 1 until costs.size) {
+            val c = costs[i] - min
+            costs[i] = c
+            if (c <= MAX_TAP_COST) count++
+        }
+        val choices = IntArray(count)
+        var n = 0
+        for (i in 1 until costs.size) {
+            if (costs[i] <= MAX_TAP_COST) choices[n++] = i
+        }
+        for (i in 1 until count) {
+            val key = choices[i]
+            val keyCost = costs[key]
+            var j = i - 1
+            while (j >= 0 && costs[choices[j]] > keyCost) {
+                choices[j + 1] = choices[j]
+                j--
+            }
+            choices[j + 1] = key
+        }
         return Tap(costs, choices, y > grid.bottomY, grid.missedSpaceCost, spaceCost(grid, x, y))
     }
 
@@ -206,7 +226,8 @@ internal class SpatialDecoder(val model: TypingModel) {
             else -> 22.0
         }
         fun learnedBonus(text: String) = (learned?.unigramBonus(model.language, text) ?: 0.0) +
-            (learned?.bigramBonus(model.language, previousText, text) ?: 0.0)
+            (learned?.bigramBonus(model.language, previousText, text) ?: 0.0) -
+            (learned?.demotionPenalty(model.language, text) ?: 0.0)
         // One of your own words scores as a moderately common one (about the 10,000th); words typed
         // often on this device score at least there, improved by their learned frequency and context.
         if (yours >= 0 || learnedTyped) lm = minOf(lm, USER_WORD_COST - learnedBonus(typed))

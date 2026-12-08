@@ -1,6 +1,7 @@
 package ly.anoma.hex.speech
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.res.Resources
 
 /** A keyboard layout's language: its keys, accents and typing model. Dictation languages are
@@ -53,16 +54,25 @@ internal data class SpeechOptions(val spoken: DictationLanguage,
                                    val shareEditorContext: Boolean = false,
                                    val cloudBeforeCursor: String? = null,
                                    val fieldHint: String? = null,
-                                   val fieldLabel: String? = null)
-internal class SpeechPreferences(context: Context) {
-    private val prefs = context.getSharedPreferences("speech", Context.MODE_PRIVATE)
-    private val keyStore: ApiKeyStore = AndroidApiKeyStore(context.applicationContext)
+                                   val fieldLabel: String? = null,
+                                   val aliases: Map<String, String> = emptyMap(),
+                                   val learnedTerms: List<String> = emptyList(),
+                                   val styleProfile: String = "")
+internal class SpeechPreferences internal constructor(
+    private val prefs: SharedPreferences,
+    private val typing: SharedPreferences,
+    private val keyStore: ApiKeyStore,
+) {
+    constructor(context: Context) : this(
+        prefs = context.getSharedPreferences("speech", Context.MODE_PRIVATE),
+        typing = context.getSharedPreferences("typing", Context.MODE_PRIVATE),
+        keyStore = AndroidApiKeyStore(context.applicationContext),
+    )
     // Null means Automatic; never save the resolved locale over that choice.
     var language: DictationLanguage?
         get() = DictationLanguage.matching(prefs.getString("spoken", null))
         set(value) { prefs.edit().putString("spoken", value?.code).apply() }
     // Keyboard › Keyboard layout when chosen there (null while the layout follows dictation).
-    private val typing = context.getSharedPreferences("typing", Context.MODE_PRIVATE)
     val spoken: DictationLanguage
         get() = language ?: Resources.getSystem().configuration.locales.let { locales ->
             DictationLanguage.automatic(Spoken.matching(typing.getString("layout", null)), (0 until locales.size()).map { locales[it].language })
@@ -131,6 +141,18 @@ internal class SpeechPreferences(context: Context) {
     var aiKeyRevision: Long
         get() = prefs.getLong("aiKeyRevision", 0L)
         private set(value) { prefs.edit().putLong("aiKeyRevision", value).apply() }
+    var aiConsolidation: Boolean
+        get() = prefs.getBoolean("aiConsolidation", true)
+        set(value) { prefs.edit().putBoolean("aiConsolidation", value).apply() }
+    var lastConsolidatedAt: Long
+        get() = prefs.getLong("lastConsolidatedAt", 0L)
+        set(value) { prefs.edit().putLong("lastConsolidatedAt", value).apply() }
+    var lastConsolidationFailedAt: Long
+        get() = prefs.getLong("lastConsolidationFailedAt", 0L)
+        set(value) { prefs.edit().putLong("lastConsolidationFailedAt", value).apply() }
+    var lastConsolidatedEventTs: Long
+        get() = prefs.getLong("lastConsolidatedEventTs", 0L)
+        set(value) { prefs.edit().putLong("lastConsolidatedEventTs", value).apply() }
 
     fun saveApiKey(raw: String?) {
         val trimmed = raw?.trim().orEmpty()
@@ -153,6 +175,9 @@ internal class SpeechPreferences(context: Context) {
         localBeforeCursor: String? = null,
         fieldHint: String? = null,
         fieldLabel: String? = null,
+        aliases: Map<String, String> = emptyMap(),
+        learnedTerms: List<String> = emptyList(),
+        styleProfile: String = "",
     ): SpeechOptions {
         val cloudContextAllowed = aiRewrite && hasApiKey() && allowCloudRewrite && aiShareEditorContext
         val cloudBefore = if (cloudContextAllowed) EditorContextSanitizer.sanitizeBeforeCursor(localBeforeCursor) else null
@@ -180,6 +205,9 @@ internal class SpeechPreferences(context: Context) {
             cloudBeforeCursor = cloudBefore,
             fieldHint = fieldMeta.first,
             fieldLabel = fieldMeta.second,
+            aliases = aliases,
+            learnedTerms = learnedTerms,
+            styleProfile = styleProfile,
         )
     }
 }

@@ -57,13 +57,22 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
             return
         }
         val plain = trimmed.toByteArray(Charsets.UTF_8)
+        var saved = false
         try {
             encryptAndSave(plain, ApiKeyMask.mask(trimmed), regenerate = false)
+            saved = true
         } catch (_: InvalidKeyException) {
             resetAlias()
-            runCatching { encryptAndSave(plain, ApiKeyMask.mask(trimmed), regenerate = true) }
+            saved = runCatching {
+                encryptAndSave(plain, ApiKeyMask.mask(trimmed), regenerate = true)
+            }.isSuccess
         } catch (_: Exception) {
             // Do not save a masked preview without ciphertext.
+        } finally {
+            plain.fill(0)
+            if (!saved) {
+                prefs.edit().remove(PREF_ENC).remove(PREF_MASK).apply()
+            }
         }
     }
 

@@ -15,13 +15,29 @@ internal object VocabularySpelling {
     const val maxTermCount = 100
     const val maxTermLength = 64
     private const val maxWindow = 4
+    private const val maxAliasTokens = 6
     private val quotes = setOf("'", "’", "‘", "\"", "“", "”", "`")
+    private val urlPattern = Regex("(?i)(?:https?://|www\\.|\\S+://)")
+    private val spaceRun = Regex("\\s+")
 
     private class Spelling(val text: String, val apostrophe: Boolean, val compound: Boolean)
     private class Word(val start: Int, val end: Int, val key: String, val apostrophe: Boolean,
         val possessive: String?, val stemKey: String?, val stemApostrophe: Boolean)
     private class Match(val count: Int, val spelling: String, val possessive: String?)
     private class Fuzzy(val key: String, val phonetic: String, val spelling: Spelling)
+    private data class CacheKey(val terms: List<String>, val aliases: Map<String, String>)
+    private class CompiledIndex(
+        val glued: Map<String, Spelling>,
+        val phrases: Map<List<String>, Spelling>,
+        val fuzzy: List<Fuzzy>,
+        val aliasGlued: Map<String, Spelling>,
+        val aliasPhrases: Map<List<String>, Spelling>,
+        val windowLimit: Int,
+    )
+
+    private val cacheLock = Any()
+    private var cacheFirst: Pair<CacheKey, CompiledIndex>? = null
+    private var cacheSecond: Pair<CacheKey, CompiledIndex>? = null
 
     /** The letters and digits that decide whether two terms are the same word, so a term is
      * judged the same way in settings, the editor and dictation. */
@@ -43,13 +59,88 @@ internal object VocabularySpelling {
         return result
     }
 
-    fun apply(terms: List<String>, text: String): String = applyInternal(terms, text, null)
+    fun apply(terms: List<String>, text: String, aliases: Map<String, String> = emptyMap()): String =
+        applyInternal(terms, text, null, aliases)
 
     /** Exact spelling plus a deliberately narrow Spanish phonetic rescue for uncommon words. */
     fun apply(terms: List<String>, text: String, isCommonWord: (String) -> Boolean): String =
-        applyInternal(terms, text, isCommonWord)
+        applyInternal(terms, text, isCommonWord, emptyMap())
 
-    private fun applyInternal(terms: List<String>, text: String, isCommonWord: ((String) -> Boolean)?): String {
+    fun apply(
+        terms: List<String>,
+        text: String,
+        isCommonWord: ((String) -> Boolean)?,
+        aliases: Map<String, String>,
+    ): String = applyInternal(terms, text, isCommonWord, aliases)
+
+    internal fun sanitizeAliases(
+        raw: Map<String, String>,
+        vocabulary: List<String>,
+        isCommonWord: ((String) -> Boolean)? = null,
+    ): Map<String, String> {
+        if (raw.isEmpty()) return emptyMap()
+        val vocabKeys = HashSet<String>(vocabulary.size)
+        for (term in vocabulary) {
+            val trimmed = term.trim()
+            if (trimmed.isEmpty()) continue
+            val key = normalize(trimmed)
+            if (length(key) >= 2) vocabKeys.add(key)
+        }
+        val accepted = LinkedHashMap<String, String>()
+        val seenFoldedFrom = HashSet<String>()
+        val acceptedSources = HashSet<String>()
+        val acceptedTargets = HashSet<String>()
+        for ((rawFrom, rawTo) in raw) {
+            val from = rawFrom.trim()
+            val to = rawTo.trim()
+            if (from.isEmpty() || to.isEmpty()) continue
+            if (length(from) > maxTermLength || length(to) > maxTermLength) continue
+            if ('@' in from || '@' in to || urlPattern.containsMatchIn(from) || urlPattern.containsMatchIn(to)) continue
+            val fromWords = termWordKeys(from)
+            if (fromWords.isEmpty() || fromWords.size > maxAliasTokens) continue
+            val fromKey = normalize(from)
+            val toKey = normalize(to)
+            if (length(fromKey) < 2 || length(toKey) < 2) continue
+            if (fromKey.all(Char::isDigit) || toKey.all(Char::isDigit)) continue
+            val foldedFrom = spaceRun.replace(foldDiacritics(from), " ").trim()
+            val foldedTo = spaceRun.replace(foldDiacritics(to), " ").trim()
+            if (foldedFrom == foldedTo) continue
+            if (fromKey in vocabKeys) continue
+            if (isCommonWord != null && fromWords.size == 1 &&
+                (isCommonWord(from.lowercase(Locale.ROOT)) || isCommonWord(fromWords[0]))
+            ) continue
+            if (foldedFrom in acceptedTargets || foldedTo in acceptedSources) continue
+            if (!seenFoldedFrom.add(foldedFrom)) continue
+            accepted[from] = to
+            acceptedSources.add(foldedFrom)
+            acceptedTargets.add(foldedTo)
+        }
+        return accepted
+    }
+
+    private fun compiledIndex(terms: List<String>, aliases: Map<String, String>): CompiledIndex {
+        val key = CacheKey(terms, aliases)
+        synchronized(cacheLock) {
+            cacheFirst?.let { if (it.first == key) return it.second }
+            cacheSecond?.let {
+                if (it.first == key) {
+                    cacheSecond = cacheFirst
+                    cacheFirst = it
+                    return it.second
+                }
+            }
+        }
+        val built = buildIndex(terms, aliases)
+        synchronized(cacheLock) {
+            val stored = CacheKey(terms.toList(), LinkedHashMap(aliases)) to built
+            cacheFirst?.let { if (it.first == key) return it.second }
+            cacheSecond = cacheFirst
+            cacheFirst = stored
+        }
+        return built
+    }
+
+    private fun buildIndex(terms: List<String>, aliases: Map<String, String>): CompiledIndex {
         val glued = HashMap<String, Spelling>()
         val phrases = HashMap<List<String>, Spelling>()
         val fuzzy = ArrayList<Fuzzy>()
@@ -60,11 +151,42 @@ internal object VocabularySpelling {
             glued[key] = spelling
             val keys = termWordKeys(term)
             if (keys.size > 1) phrases[keys] = spelling
-            if (isCommonWord != null && length(key) >= 5) {
+            if (length(key) >= 5) {
                 fuzzy += Fuzzy(key, phoneticKey(key), spelling)
             }
         }
-        if (glued.isEmpty() || text.isEmpty()) return text
+        val aliasGlued = HashMap<String, Spelling>()
+        val aliasPhrases = HashMap<List<String>, Spelling>()
+        var maxAliasCount = 0
+        for ((rawFrom, rawTo) in aliases) {
+            val from = rawFrom.trim()
+            val to = rawTo.trim()
+            if (from.isEmpty() || to.isEmpty()) continue
+            val fromKey = normalize(from)
+            if (length(fromKey) < 2) continue
+            val fromKeys = termWordKeys(from)
+            if (fromKeys.isEmpty() || fromKeys.size > maxAliasTokens) continue
+            val spelling = Spelling(to, graphemes(to).any(::apostrophe), compound(to))
+            if (fromKeys.size > 1) {
+                if (fromKeys !in aliasPhrases) aliasPhrases[fromKeys] = spelling
+            } else if (fromKey !in aliasGlued) {
+                aliasGlued[fromKey] = spelling
+            }
+            maxAliasCount = maxOf(maxAliasCount, fromKeys.size)
+        }
+        val windowLimit = maxOf(maxWindow, maxAliasCount.coerceAtMost(maxAliasTokens))
+        return CompiledIndex(glued, phrases, fuzzy, aliasGlued, aliasPhrases, windowLimit)
+    }
+
+    private fun applyInternal(
+        terms: List<String>,
+        text: String,
+        isCommonWord: ((String) -> Boolean)?,
+        aliases: Map<String, String>,
+    ): String {
+        if ((terms.isEmpty() && aliases.isEmpty()) || text.isEmpty()) return text
+        val index = compiledIndex(terms, aliases)
+        if (index.glued.isEmpty() && index.aliasGlued.isEmpty() && index.aliasPhrases.isEmpty()) return text
         val words = words(text)
         if (words.isEmpty()) return text
 
@@ -72,7 +194,7 @@ internal object VocabularySpelling {
         var copied = 0
         var i = 0
         while (i < words.size) {
-            val m = match(i, words, text, glued, phrases, fuzzy, isCommonWord)
+            val m = match(i, words, text, index, isCommonWord)
             if (m == null) { i++; continue }
             val last = i + m.count - 1
             out.append(text, copied, words[i].start).append(m.spelling).append(m.possessive ?: "")
@@ -82,10 +204,14 @@ internal object VocabularySpelling {
         return out.append(text, copied, text.length).toString()
     }
 
-    private fun match(i: Int, words: List<Word>, text: String,
-                      glued: Map<String, Spelling>, phrases: Map<List<String>, Spelling>,
-                      fuzzy: List<Fuzzy>, isCommonWord: ((String) -> Boolean)?): Match? {
-        for (count in minOf(maxWindow, words.size - i) downTo 1) {
+    private fun match(
+        i: Int,
+        words: List<Word>,
+        text: String,
+        index: CompiledIndex,
+        isCommonWord: ((String) -> Boolean)?,
+    ): Match? {
+        for (count in minOf(index.windowLimit, words.size - i) downTo 1) {
             if (!joinable(i, count, words, text)) continue
             val window = words.subList(i, i + count)
             val keys = window.map { it.key }
@@ -94,20 +220,42 @@ internal object VocabularySpelling {
             val possessive = last.possessive
             val stemKeys = last.stemKey?.let { keys.dropLast(1) + it }
             val stemApostrophe = window.dropLast(1).any { it.apostrophe } || last.stemApostrophe
+            val canGlue = count == 1 || keys.none { length(it) < 2 }
+            val joinedKey = if (canGlue) keys.joinToString("") else ""
+            val joinedStemKey = if (canGlue && stemKeys != null && possessive != null) stemKeys.joinToString("") else null
 
-            // A term that spells its own boundaries matches them exactly, even one-letter words.
+            // 1. Exact vocabulary
+            if (count <= maxWindow) {
+                if (count > 1) {
+                    index.phrases[keys]?.takeIf { accepts(it, apostrophe, false) }?.let { return Match(count, it.text, null) }
+                    if (stemKeys != null && possessive != null) index.phrases[stemKeys]
+                        ?.takeIf { accepts(it, stemApostrophe, false) }?.let { return Match(count, it.text, possessive) }
+                }
+                if (canGlue) {
+                    index.glued[joinedKey]
+                        ?.takeIf { accepts(it, apostrophe, count > 1) }?.let { return Match(count, it.text, null) }
+                    if (joinedStemKey != null) index.glued[joinedStemKey]
+                        ?.takeIf { accepts(it, stemApostrophe, count > 1) }?.let { return Match(count, it.text, possessive) }
+                }
+            }
+
+            // 2. Explicit alias
             if (count > 1) {
-                phrases[keys]?.takeIf { accepts(it, apostrophe, false) }?.let { return Match(count, it.text, null) }
-                if (stemKeys != null && possessive != null) phrases[stemKeys]
+                index.aliasPhrases[keys]?.takeIf { accepts(it, apostrophe, false) }?.let { return Match(count, it.text, null) }
+                if (stemKeys != null && possessive != null) index.aliasPhrases[stemKeys]
                     ?.takeIf { accepts(it, stemApostrophe, false) }?.let { return Match(count, it.text, possessive) }
             }
-            // A glued match never spans a one-letter word: ordinary speech would match by accident.
-            if (count > 1 && keys.any { length(it) < 2 }) continue
-            glued[keys.joinToString("")]
-                ?.takeIf { accepts(it, apostrophe, count > 1) }?.let { return Match(count, it.text, null) }
-            if (stemKeys != null && possessive != null) glued[stemKeys.joinToString("")]
-                ?.takeIf { accepts(it, stemApostrophe, count > 1) }?.let { return Match(count, it.text, possessive) }
-            fuzzyMatch(count, window, text, fuzzy, isCommonWord)?.let { return it }
+            if (canGlue) {
+                index.aliasGlued[joinedKey]
+                    ?.takeIf { accepts(it, apostrophe, count > 1) }?.let { return Match(count, it.text, null) }
+                if (joinedStemKey != null) index.aliasGlued[joinedStemKey]
+                    ?.takeIf { accepts(it, stemApostrophe, count > 1) }?.let { return Match(count, it.text, possessive) }
+            }
+
+            // 3. Narrow fuzzy phonetic rescue
+            if (count <= maxWindow && canGlue) {
+                fuzzyMatch(count, window, text, index.fuzzy, isCommonWord)?.let { return it }
+            }
         }
         return null
     }
@@ -130,7 +278,7 @@ internal object VocabularySpelling {
     }
 
     /** True only for one substitution, insertion, deletion, or adjacent transposition. */
-    private fun withinOneDamerau(a: String, b: String): Boolean {
+    internal fun withinOneDamerau(a: String, b: String): Boolean {
         if (kotlin.math.abs(a.length - b.length) > 1) return false
         var i = 0
         var j = 0
@@ -155,11 +303,18 @@ internal object VocabularySpelling {
         return edits + (a.length - i) + (b.length - j) <= 1
     }
 
+    internal fun foldDiacritics(text: String): String {
+        val normalized = Normalizer.normalize(text.lowercase(Locale.ROOT), Normalizer.Form.NFD)
+        return buildString(normalized.length) {
+            for (c in normalized) {
+                if (Character.getType(c) != Character.NON_SPACING_MARK.toInt()) append(c)
+            }
+        }
+    }
+
     /** Bounded Spanish sound folding for ASR near-misses: b/v, c/s/z, ll/y and g/j. */
     private fun phoneticKey(key: String): String {
-        val folded = Normalizer.normalize(key.lowercase(Locale.ROOT), Normalizer.Form.NFD)
-            .filter { Character.getType(it) != Character.NON_SPACING_MARK.toInt() }
-            .replace("ll", "y")
+        val folded = foldDiacritics(key).replace("ll", "y")
         return buildString(folded.length) {
             for (c in folded) {
                 append(

@@ -78,23 +78,7 @@ internal object JsonLite {
         val choices = root["choices"] as? List<*> ?: return null
         val first = choices.firstOrNull() as? Map<*, *> ?: return null
         val delta = first["delta"] as? Map<*, *> ?: return null
-        return when (val content = delta["content"]) {
-            is String -> content
-            is List<*> -> {
-                val sb = StringBuilder()
-                var sawText = false
-                for (part in content) {
-                    val map = part as? Map<*, *> ?: continue
-                    val type = map["type"] as? String
-                    if (type != null && type != "text") continue
-                    val text = map["text"] as? String ?: continue
-                    sb.append(text)
-                    sawText = true
-                }
-                if (sawText) sb.toString() else null
-            }
-            else -> null
-        }
+        return extractTextContent(delta["content"])
     }
 
     fun extractChatContent(body: String): String? {
@@ -102,24 +86,25 @@ internal object JsonLite {
         val choices = root["choices"] as? List<*> ?: return null
         val first = choices.firstOrNull() as? Map<*, *> ?: return null
         val message = first["message"] as? Map<*, *> ?: return null
-        val content = message["content"] ?: return null
-        return when (content) {
-            is String -> content
-            is List<*> -> {
-                val sb = StringBuilder()
-                var sawText = false
-                for (part in content) {
-                    val map = part as? Map<*, *> ?: continue
-                    val type = map["type"] as? String
-                    if (type != null && type != "text") continue
-                    val text = map["text"] as? String ?: continue
-                    sb.append(text)
-                    sawText = true
-                }
-                if (sawText) sb.toString() else null
+        return extractTextContent(message["content"])
+    }
+
+    private fun extractTextContent(content: Any?): String? = when (content) {
+        is String -> content
+        is List<*> -> {
+            val sb = StringBuilder()
+            var sawText = false
+            for (part in content) {
+                val map = part as? Map<*, *> ?: continue
+                val type = map["type"] as? String
+                if (type != null && type != "text") continue
+                val text = map["text"] as? String ?: continue
+                sb.append(text)
+                sawText = true
             }
-            else -> null
+            if (sawText) sb.toString() else null
         }
+        else -> null
     }
 
     fun extractModelIds(body: String): List<String> {
