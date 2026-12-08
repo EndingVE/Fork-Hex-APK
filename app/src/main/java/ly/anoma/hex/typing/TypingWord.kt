@@ -119,7 +119,10 @@ internal class TypingWord(
                 !blocked(s)) pool.add(s)
         }
         fix?.let { pool.add(it) }
-        if (autocorrect && fix == null && model.language == "en") suggestOnly[lower]?.let { add(matchCase(token, it)) }
+        if (fix == null) {
+            learned?.correctionSuggestion(model.language, token)?.let { add(matchCase(token, it)) }
+            if (autocorrect && model.language == "en") suggestOnly[lower]?.let { add(matchCase(token, it)) }
+        }
         // Your own word, completed once two letters match, before the dictionary's: a word you added is
         // likelier what you mean than a reading's runner-up ("zor" offers "Zorbex" beside the fix "or").
         val personalCompletions = if (token.length >= 2) decoder.personal?.completions(token).orEmpty() else emptyList()
@@ -231,12 +234,13 @@ internal class TypingWord(
         personal?.shortcut(token)?.let { return it }
         // Your own word: never corrected into another, and spelled your way ("github" -> "GitHub").
         personal?.index(token)?.takeIf { it >= 0 }?.let { return yours(personal.text(it)).takeIf { s -> s != token } }
-        if (learned?.isLearned(model.language, token) == true) return null
         if (literalOnly || blocked(token)) return null
         val lower = token.lowercase()
         val allCaps = token.length >= 2 && token.all { it.isUpperCase() }
         if (token.drop(1).any { it.isUpperCase() } && !allCaps) return null
         if (lower in shorthand) return null
+        learned?.correctionTarget(model.language, token)?.takeUnless(::blocked)?.let { return matchCase(token, it) }
+        if (learned?.isLearned(model.language, token) == true) return null
         // A word the same letters spell with an apostrophe or an accent, or one that sounds alike,
         // chosen by the word before when it says so clearly ("yes id" -> "yes I'd", "the id" stays).
         if (!allCaps && '\'' !in token) ContextWords.choice(model, token, previousText, null, sentenceStart)
@@ -249,7 +253,7 @@ internal class TypingWord(
         if (allCaps || !spatial) return null
         // A name, day or place typed in lowercase takes its capital ("mary" -> "Mary"), and so does a
         // German noun ("haus" -> "Haus"), as the capitals list beside the model says.
-        val fix = decision().replace?.let {
+        val fix = decision().replace?.takeUnless { learned?.isDemoted(model.language, it) == true }?.let {
             val base = if (decoder.personal?.owns(it) == true) yours(it) else casedLearned(it)
             val learnedDisplay = learned?.display(model.language, base.lowercase())
                 ?.takeIf { d -> d.equals(base, ignoreCase = true) }
