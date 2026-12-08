@@ -1,12 +1,17 @@
 package ly.anoma.hex.speech
 
+import android.content.SharedPreferences
+import ly.anoma.hex.typing.LearnedModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
+import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -14,6 +19,54 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
 class LearningConsolidatorTest {
+    @get:Rule val temp = TemporaryFolder()
+
+    private class MemorySharedPreferences : SharedPreferences {
+        private val data = HashMap<String, Any?>()
+
+        override fun getAll(): MutableMap<String, *> = HashMap(data)
+        override fun getString(key: String?, defValue: String?): String? = data[key] as? String ?: defValue
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+            (data[key] as? Set<*>)?.filterIsInstance<String>()?.toMutableSet() ?: defValues
+        override fun getInt(key: String?, defValue: Int): Int = data[key] as? Int ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = data[key] as? Long ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = data[key] as? Float ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = data[key] as? Boolean ?: defValue
+        override fun contains(key: String?): Boolean = data.containsKey(key)
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {}
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {}
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            private val pending = HashMap<String, Any?>()
+            private var clearAll = false
+            override fun putString(key: String?, value: String?) = apply { if (key != null) pending[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { if (key != null) pending[key] = values?.toSet() }
+            override fun putInt(key: String?, value: Int) = apply { if (key != null) pending[key] = value }
+            override fun putLong(key: String?, value: Long) = apply { if (key != null) pending[key] = value }
+            override fun putFloat(key: String?, value: Float) = apply { if (key != null) pending[key] = value }
+            override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
+            override fun remove(key: String?) = apply { if (key != null) pending[key] = null }
+            override fun clear() = apply { clearAll = true }
+            override fun commit(): Boolean { apply(); return true }
+            override fun apply() {
+                if (clearAll) data.clear()
+                for ((k, v) in pending) {
+                    if (v == null) data.remove(k) else data[k] = v
+                }
+            }
+        }
+    }
+
+    private fun testPreferences(hasKey: Boolean = true): SpeechPreferences {
+        val keyStore = object : ApiKeyStore {
+            private var key: String? = if (hasKey) "sk-test-key" else null
+            override fun read(): String? = key
+            override fun write(key: String?) { this.key = key }
+            override fun hasKey(): Boolean = !key.isNullOrBlank()
+            override fun maskedPreview(): String? = key?.let { "••••test" }
+        }
+        return SpeechPreferences(MemorySharedPreferences(), MemorySharedPreferences(), keyStore)
+    }
+
     private class LoopbackChatServer(
         private val replyBody: String,
         private val status: Int = 200,
@@ -177,6 +230,129 @@ class LearningConsolidatorTest {
             assertTrue(userContent.length <= 4_000)
             assertFalse(userContent.contains("sk-secret1234567890"))
             assertTrue(userContent.contains("[REDACTED]"))
+        }
+    }
+
+    @Test fun consolidateLearnedModelAppliesRulesKeepsRecordEventFalseAndUpdatesPreferences() {
+        val learned = LearnedModel(File(temp.root, "learned_ok.dat"))
+        val prefs = testPreferences()
+        prefs.language = DictationLanguage.Spanish
+
+        learned.recordCorrectionEvent(
+            LearnedModel.CorrectionEvent(
+                timestamp = 1_000L,
+                source = "asr",
+                language = "es",
+                from = "open cote",
+                to = "OpenCode",
+                rawAsr = "usa open cote con bocalia",
+                hexOutput = "Usa open cote con bocalia.",
+                userFinal = "Usa OpenCode con Vocalia.",
+                asrModel = "orukeet",
+            )
+        )
+        learned.recordCorrectionEvent(
+            LearnedModel.CorrectionEvent(
+                timestamp = 2_000L,
+                source = "typing",
+                language = "es",
+                from = "zorbexx",
+                to = "zorbex",
+            )
+        )
+        // Common Spanish word "hola" or "para" should still be blocked even without IME engine dictionary.
+        learned.recordCorrectionEvent(
+            LearnedModel.CorrectionEvent(
+                timestamp = 3_000L,
+                source = "typing",
+                language = "es",
+                from = "para",
+                to = "OpenCode",
+            )
+        )
+
+        val tsv = listOf(
+            "A\topen cote\tOpenCode",
+            "A\tpara\tOpenCode",
+            "T\tzorbexx\tzorbex",
+            "T\tpara\tOpenCode",
+            "V\tVocalia",
+            "S\tDirecto y sin rodeos",
+        ).joinToString("\n")
+        val replyJson = """{"choices":[{"message":{"content":${JsonLite.quote(tsv)}}}]}"""
+
+        LoopbackChatServer(replyJson).use { server ->
+            val rewriter = OpenCodeGoRewriter(
+                keyProvider = { "sk-test-key" },
+                baseUrl = server.baseUrl,
+                allowLoopbackHttp = true,
+            )
+            // Not forced and below threshold -> skipped without calling server.
+            val skipped = LearningConsolidator.consolidateLearnedModel(
+                learned = learned,
+                preferences = prefs,
+                rewriter = rewriter,
+                force = false,
+                nowMs = 10_000_000L,
+            )
+            assertTrue(skipped is ConsolidationStatus.Skipped)
+            assertEquals(0, server.requests.size)
+
+            val status = LearningConsolidator.consolidateLearnedModel(
+                learned = learned,
+                preferences = prefs,
+                rewriter = rewriter,
+                force = true,
+                nowMs = 20_000_000L,
+            )
+            assertTrue(status is ConsolidationStatus.Ok)
+            assertEquals(mapOf("open cote" to "OpenCode"), learned.asrAliasMap())
+            val rules = learned.typingCorrections("es")
+            assertEquals(1, rules.size)
+            assertEquals("zorbexx", rules[0].from)
+            assertEquals("zorbex", rules[0].to)
+            assertEquals("Directo y sin rodeos", learned.styleProfile())
+            assertTrue(learned.isLearned("es", "Vocalia"))
+            assertEquals("Vocalia", learned.display("es", "vocalia"))
+            // recordEvent = false: only the 3 original events remain.
+            assertEquals(3, learned.recentCorrections(20).size)
+            assertEquals(20_000_000L, prefs.lastConsolidatedAt)
+            assertEquals(3_000L, prefs.lastConsolidatedEventTs)
+            assertEquals(0L, prefs.lastConsolidationFailedAt)
+            assertEquals(0, learned.pendingConsolidationCount(prefs.lastConsolidatedEventTs))
+        }
+    }
+
+    @Test fun consolidateLearnedModelRecordsFailureTimestampOnError() {
+        val learned = LearnedModel(File(temp.root, "learned_err.dat"))
+        val prefs = testPreferences()
+        learned.recordCorrectionEvent(
+            LearnedModel.CorrectionEvent(
+                timestamp = 1_500L,
+                source = "typing",
+                language = "es",
+                from = "teh",
+                to = "the",
+            )
+        )
+
+        LoopbackChatServer("""{"error":{"message":"Server error"}}""", status = 500).use { server ->
+            val rewriter = OpenCodeGoRewriter(
+                keyProvider = { "sk-test-key" },
+                baseUrl = server.baseUrl,
+                allowLoopbackHttp = true,
+            )
+            val status = LearningConsolidator.consolidateLearnedModel(
+                learned = learned,
+                preferences = prefs,
+                rewriter = rewriter,
+                force = true,
+                nowMs = 55_000L,
+            )
+            assertTrue(status is ConsolidationStatus.Error)
+            assertEquals(55_000L, prefs.lastConsolidationFailedAt)
+            assertEquals(0L, prefs.lastConsolidatedAt)
+            assertEquals(0L, prefs.lastConsolidatedEventTs)
         }
     }
 }

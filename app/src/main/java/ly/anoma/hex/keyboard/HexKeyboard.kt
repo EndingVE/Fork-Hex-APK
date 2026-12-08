@@ -18,6 +18,8 @@ import java.io.File
 import java.util.concurrent.Executors
 import ly.anoma.hex.R
 import ly.anoma.hex.media.GifCache
+import ly.anoma.hex.speech.AndroidApiKeyStore
+import ly.anoma.hex.speech.LearningConsolidator
 import ly.anoma.hex.speech.LocalSpeech
 import ly.anoma.hex.speech.MicCapture
 import ly.anoma.hex.speech.OpenCodeGoRewriter
@@ -244,6 +246,9 @@ class HexKeyboard : InputMethodService() {
             localBeforeCursor = ctx.localBeforeCursor,
             fieldHint = ctx.fieldHint,
             fieldLabel = ctx.fieldLabel,
+            aliases = learned.asrAliasMap(),
+            learnedTerms = learned.asrCanonicalTerms(),
+            styleProfile = learned.styleProfile(),
         ).also(capture::start)
         nextEnglish = null
         return true
@@ -269,6 +274,8 @@ class HexKeyboard : InputMethodService() {
             text = text,
             language = if (options?.translate == true) "en" else options?.spoken?.code,
             aiUsedContext = result.aiUsedContext,
+            rawAsr = result.rawAsr,
+            asrModelId = result.asrModel?.id,
         )
         view?.dictationDone()
         result.fallbackReason.toNoticeString(this)?.let { view?.showNotice(it) }
@@ -282,6 +289,14 @@ class HexKeyboard : InputMethodService() {
         view?.cancelGestures()
         engine.leave()
         learned.scheduleFlush()
+        if (preferences.aiConsolidation && preferences.hasApiKey() && capture.phase == SpeechPhase.Idle) {
+            LearningConsolidator.maybeAutoConsolidate(
+                learned = learned,
+                preferences = preferences,
+                rewriter = OpenCodeGoRewriter.shared(applicationContext),
+                isCommonWord = engine::isCommonWord,
+            )
+        }
         nextEnglish = null
         capture.cancel()
     }
@@ -309,6 +324,7 @@ class HexKeyboard : InputMethodService() {
             capture.trimMemory()
             gifCache.clearMemory()
             KeyboardLook.clearBitmapCache()
+            AndroidApiKeyStore.invalidateCachedPlaintext()
         }
     }
 
@@ -325,6 +341,7 @@ class HexKeyboard : InputMethodService() {
         capture.close()
         gifCache.clearMemory()
         GifCache.purgeShareFiles(cacheDir)
+        AndroidApiKeyStore.invalidateCachedPlaintext()
         super.onDestroy()
     }
 

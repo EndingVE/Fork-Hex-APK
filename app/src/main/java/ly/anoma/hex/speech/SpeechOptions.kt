@@ -1,6 +1,7 @@
 package ly.anoma.hex.speech
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.res.Resources
 
 /** A keyboard layout's language: its keys, accents and typing model. Dictation languages are
@@ -57,15 +58,21 @@ internal data class SpeechOptions(val spoken: DictationLanguage,
                                    val aliases: Map<String, String> = emptyMap(),
                                    val learnedTerms: List<String> = emptyList(),
                                    val styleProfile: String = "")
-internal class SpeechPreferences(context: Context) {
-    private val prefs = context.getSharedPreferences("speech", Context.MODE_PRIVATE)
-    private val keyStore: ApiKeyStore = AndroidApiKeyStore(context.applicationContext)
+internal class SpeechPreferences internal constructor(
+    private val prefs: SharedPreferences,
+    private val typing: SharedPreferences,
+    private val keyStore: ApiKeyStore,
+) {
+    constructor(context: Context) : this(
+        prefs = context.getSharedPreferences("speech", Context.MODE_PRIVATE),
+        typing = context.getSharedPreferences("typing", Context.MODE_PRIVATE),
+        keyStore = AndroidApiKeyStore(context.applicationContext),
+    )
     // Null means Automatic; never save the resolved locale over that choice.
     var language: DictationLanguage?
         get() = DictationLanguage.matching(prefs.getString("spoken", null))
         set(value) { prefs.edit().putString("spoken", value?.code).apply() }
     // Keyboard › Keyboard layout when chosen there (null while the layout follows dictation).
-    private val typing = context.getSharedPreferences("typing", Context.MODE_PRIVATE)
     val spoken: DictationLanguage
         get() = language ?: Resources.getSystem().configuration.locales.let { locales ->
             DictationLanguage.automatic(Spoken.matching(typing.getString("layout", null)), (0 until locales.size()).map { locales[it].language })

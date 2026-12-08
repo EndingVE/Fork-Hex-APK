@@ -55,9 +55,14 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -85,10 +90,11 @@ private class DraftFlushFlag(var dirty: Boolean = false)
 private enum class Page(val title: String) {
     Home("Hex"), Dictation("Dictation"), Keyboard("Keyboard"), Privacy("Privacy"), Experiments("Experiments"),
     Language("Dictation language"), Layout("Keyboard layout"), Models("Speech models"), Theme("Theme"),
-    AiStructuring("AI structuring"), AiPresets("AI preset"), Policy("Privacy policy"), Licences("Open-source licences");
+    Learning("Learning"), AiStructuring("AI structuring"), AiPresets("AI preset"),
+    Policy("Privacy policy"), Licences("Open-source licences");
     val parent get() = when (this) {
         Language, Models, AiStructuring, AiPresets -> Dictation
-        Layout, Theme -> Keyboard
+        Layout, Theme, Learning -> Keyboard
         Policy, Licences -> Privacy
         else -> Home
     }
@@ -167,6 +173,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val aiPreset = remember(speechRevision) { speech.aiPreset }
     val aiModel = remember(speechRevision) { speech.aiModel }
     val aiCachedModels = remember(speechRevision) { speech.aiCachedModels }
+    val aiConsolidation = remember(speechRevision) { speech.aiConsolidation }
     val hasAiKey = remember(speechRevision) { speech.hasApiKey() }
     val aiKeyPreview = remember(speechRevision) { speech.apiKeyPreview() }
     var aiKeyDraft by remember { mutableStateOf("") }
@@ -201,10 +208,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val learnFromTyping = remember(typingRevision) { typing.learnFromTyping }
     val popups = remember(typingRevision) { typing.popups }
     val haptics = remember(typingRevision) { typing.haptics }
-    var confirmClearLearned by remember { mutableStateOf(false) }
-    var clearingLearned by remember { mutableStateOf(false) }
-    var clearedNotice by remember { mutableStateOf(false) }
     val quickModel = remember { LearnedModel.shared(context) }
+    var quickLoaded by remember { mutableStateOf(false) }
     var quickOpen by rememberSaveable { mutableStateOf(false) }
     var quickEntries by remember { mutableStateOf(emptyList<LearnedModel.QuickData>()) }
     var quickLabel by rememberSaveable { mutableStateOf("Cédula") }
@@ -220,6 +225,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     LaunchedEffect(context) {
         withContext(Dispatchers.IO) { quickModel.loadSync() }
         quickEntries = quickModel.quickData()
+        quickLoaded = true
     }
     val darkSystemTheme = isSystemInDarkTheme()
     val themeChoice = remember(themeRevision) { typing.theme.theme }
@@ -423,41 +429,13 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 }
                             }
                         }
+                        val learningSummary = remember(page, quickLoaded, speechRevision, typingRevision) {
+                            val rules = quickModel.asrAliases().size + quickModel.typingCorrections().size
+                            val pending = quickModel.pendingConsolidationCount(speech.lastConsolidatedEventTs)
+                            if (rules > 0 || pending > 0) "$rules rules · $pending pending" else "On-device rules & style"
+                        }
                         Card {
-                            if (!confirmClearLearned) {
-                                Entry(
-                                    "Clear learned data",
-                                    if (clearedNotice) "Learned words and emails cleared" else "Remove learned words, phrases and email addresses",
-                                    if (clearedNotice) "✓" else "",
-                                    action = { confirmClearLearned = true; clearedNotice = false }
-                                )
-                            } else {
-                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Label("Clear all learned words and emails?", weight = FontWeight.Medium)
-                                    Label("This removes your on-device typing history and cannot be undone.", size = 13, muted = true, lines = 2)
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Box(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
-                                            .background(colorResource(R.color.modifier))
-                                            .clickable(enabled = !clearingLearned, role = Role.Button) { confirmClearLearned = false },
-                                            contentAlignment = Alignment.Center) { Label("Cancel", size = 15) }
-                                        Box(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
-                                            .background(colorResource(R.color.ink))
-                                            .clickable(enabled = !clearingLearned, role = Role.Button) {
-                                                clearingLearned = true
-                                                scope.launch {
-                                                    withContext(Dispatchers.IO) { quickModel.clear() }
-                                                    typing.learnedClearedAt = System.currentTimeMillis()
-                                                    confirmClearLearned = false
-                                                    clearedNotice = true
-                                                    clearingLearned = false
-                                                }
-                                            },
-                                            contentAlignment = Alignment.Center) {
-                                            Label(if (clearingLearned) "Clearing…" else "Clear", size = 15, inverted = true, weight = FontWeight.Medium)
-                                        }
-                                    }
-                                }
-                            }
+                            Entry("Learning", learningSummary, "›") { open(Page.Learning) }
                         }
                         val klipyStatus = gifKeyStatus(customKlipyKey, effectiveKlipyKey)
                         val giphyStatus = gifKeyStatus(customGiphyKey, effectiveGiphyKey)
@@ -469,8 +447,6 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 action = { gifOpen = !gifOpen },
                             )
                             if (gifOpen) {
-                                val ink = colorResource(R.color.ink)
-                                val track = colorResource(R.color.modifier)
                                 Column(
                                     Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp),
                                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -482,8 +458,6 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                         draft = klipyKeyDraft,
                                         onDraftChange = { klipyKeyDraft = it.replace("\n", "").replace("\r", "") },
                                         placeholder = if (customKlipyKey != null) "Enter new KLIPY key to replace" else "Optional KLIPY API key…",
-                                        ink = ink,
-                                        track = track,
                                         onSave = {
                                             gifPreferences.customKlipyKey = klipyKeyDraft
                                             klipyKeyDraft = ""
@@ -501,8 +475,6 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                         draft = giphyKeyDraft,
                                         onDraftChange = { giphyKeyDraft = it.replace("\n", "").replace("\r", "") },
                                         placeholder = if (customGiphyKey != null) "Enter new GIPHY key to replace" else "Optional GIPHY API key…",
-                                        ink = ink,
-                                        track = track,
                                         onSave = {
                                             gifPreferences.customGiphyKey = giphyKeyDraft
                                             giphyKeyDraft = ""
@@ -546,7 +518,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 },
                                 value = "",
                             )
-                            Rule(); Entry("Typing history", "Learned words and emails stay on this device only, never include passwords, and can be turned off or cleared in Keyboard settings", value = "")
+                            Rule(); Entry("Typing history", "Learned words, emails, ASR aliases, and style profile stay on this device only, never include passwords, and can be turned off or cleared in Keyboard › Learning", value = "")
                             Rule(); Entry(
                                 "GIF search",
                                 "Requests run on demand only when opening or searching the GIF tab (KLIPY or GIPHY fallback). Thumbnails stay in RAM, temporary share files are purged after use, and GIF search is blocked in passwords, sensitive fields, and incognito mode.",
@@ -762,20 +734,10 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                             if (state == ModelStore.State.Retry) {
                                                 Label("Download interrupted or low storage.", size = 13, muted = true, lines = 2)
                                             }
-                                            Box(
-                                                Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(10.dp))
-                                                    .background(ink)
-                                                    .clickable(role = Role.Button) { downloadModel(candidate) },
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Label(
-                                                    if (state == ModelStore.State.Retry) "Retry download"
-                                                    else "Download (${candidate.sizeLabel})",
-                                                    size = 15,
-                                                    inverted = true,
-                                                    weight = FontWeight.Medium,
-                                                )
-                                            }
+                                            ActionButton(
+                                                text = if (state == ModelStore.State.Retry) "Retry download" else "Download (${candidate.sizeLabel})",
+                                                primary = true,
+                                            ) { downloadModel(candidate) }
                                         }
                                         is ModelStore.State.Loading -> {
                                             Box(
@@ -788,72 +750,37 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                                         .background(ink),
                                                 )
                                             }
-                                            Box(
-                                                Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(10.dp))
-                                                    .background(track)
-                                                    .clickable(role = Role.Button) { cancelDownload(candidate) },
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Label("Cancel download", size = 15)
-                                            }
+                                            ActionButton("Cancel download") { cancelDownload(candidate) }
                                         }
                                         ModelStore.State.Ready -> {
                                             if (confirmDeleteModel == candidate) {
                                                 Label("Delete ${candidate.label} (${candidate.sizeLabel})?", weight = FontWeight.Medium)
-                                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                    Box(
-                                                        Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
-                                                            .background(track)
-                                                            .clickable(role = Role.Button) { confirmDeleteModel = null },
-                                                        contentAlignment = Alignment.Center,
-                                                    ) {
-                                                        Label("Cancel", size = 15)
-                                                    }
-                                                    Box(
-                                                        Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
-                                                            .background(ink)
-                                                            .clickable(role = Role.Button) {
-                                                                confirmDeleteModel = null
-                                                                scope.launch {
-                                                                    withContext(Dispatchers.IO) { deleteModel(candidate) }
-                                                                }
-                                                            },
-                                                        contentAlignment = Alignment.Center,
-                                                    ) {
-                                                        Label("Delete", size = 15, inverted = true, weight = FontWeight.Medium)
-                                                    }
-                                                }
+                                                ConfirmButtons(
+                                                    confirmLabel = "Delete",
+                                                    onCancel = { confirmDeleteModel = null },
+                                                    onConfirm = {
+                                                        confirmDeleteModel = null
+                                                        scope.launch { withContext(Dispatchers.IO) { deleteModel(candidate) } }
+                                                    },
+                                                )
                                             } else {
                                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                    Box(
-                                                        Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
-                                                            .background(if (isActive) track else ink)
-                                                            .clickable(enabled = !isActive, role = Role.Button) {
-                                                                speech.speechModel = candidate
-                                                                scope.launch(Dispatchers.IO) {
-                                                                    if (candidate != SpeechModel.Orukeet) OrukeetEngine.release()
-                                                                    if (candidate != SpeechModel.CohereNano) CohereEngine.release()
-                                                                    if (candidate != SpeechModel.WhisperSmall && candidate != SpeechModel.WhisperTiny) Whisper.release()
-                                                                }
-                                                            },
-                                                        contentAlignment = Alignment.Center,
+                                                    ActionButton(
+                                                        text = if (isActive) "✓ In use" else "Use",
+                                                        modifier = Modifier.weight(1f),
+                                                        primary = true,
+                                                        enabled = !isActive,
                                                     ) {
-                                                        Label(
-                                                            if (isActive) "✓ In use" else "Use",
-                                                            size = 15,
-                                                            inverted = !isActive,
-                                                            muted = isActive,
-                                                            weight = FontWeight.Medium,
-                                                        )
+                                                        speech.speechModel = candidate
+                                                        scope.launch(Dispatchers.IO) {
+                                                            if (candidate != SpeechModel.Orukeet) OrukeetEngine.release()
+                                                            if (candidate != SpeechModel.CohereNano) CohereEngine.release()
+                                                            if (candidate != SpeechModel.WhisperSmall && candidate != SpeechModel.WhisperTiny) Whisper.release()
+                                                        }
                                                     }
                                                     if (candidate.downloadable) {
-                                                        Box(
-                                                            Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
-                                                                .background(track)
-                                                                .clickable(role = Role.Button) { confirmDeleteModel = candidate },
-                                                            contentAlignment = Alignment.Center,
-                                                        ) {
-                                                            Label("Delete", size = 15)
+                                                        ActionButton("Delete", modifier = Modifier.weight(1f)) {
+                                                            confirmDeleteModel = candidate
                                                         }
                                                     }
                                                 }
@@ -870,12 +797,18 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             lines = 4,
                         )
                     }
+                    Page.Learning -> LearningPage(
+                        learned = quickModel,
+                        speech = speech,
+                        typing = typing,
+                        learnFromTyping = learnFromTyping,
+                        aiConsolidation = aiConsolidation,
+                        hasAiKey = hasAiKey,
+                    )
                     Page.AiStructuring -> {
                         DisposableEffect(Unit) {
                             onDispose { flushAiInstructionsDraft() }
                         }
-                        val ink = colorResource(R.color.ink)
-                        val track = colorResource(R.color.modifier)
                         Card {
                             Toggle(
                                 "AI structuring",
@@ -912,23 +845,15 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                     Label("Custom instructions (optional)", weight = FontWeight.Medium)
                                     Label("Max ${AiConfig.MAX_CUSTOM_INSTRUCTIONS} characters", size = 13, muted = true)
                                 }
-                                Box(
-                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(track).padding(horizontal = 12.dp, vertical = 10.dp)
-                                ) {
-                                    if (aiInstructionsDraft.isEmpty()) Label("e.g. concise Spanish, direct tone", size = 14, muted = true)
-                                    BasicTextField(
-                                        value = aiInstructionsDraft,
-                                        onValueChange = { input ->
-                                            val capped = input.take(AiConfig.MAX_CUSTOM_INSTRUCTIONS)
-                                            aiInstructionsFlush.dirty = true
-                                            aiInstructionsDraft = capped
-                                        },
-                                        maxLines = 3,
-                                        textStyle = TextStyle(color = ink, fontFamily = inter, fontSize = 14.sp),
-                                        cursorBrush = SolidColor(ink),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
+                                InputBox(
+                                    value = aiInstructionsDraft,
+                                    onValueChange = { input ->
+                                        aiInstructionsFlush.dirty = true
+                                        aiInstructionsDraft = input.take(AiConfig.MAX_CUSTOM_INSTRUCTIONS)
+                                    },
+                                    placeholder = "e.g. concise Spanish, direct tone",
+                                    maxLines = 3,
+                                )
                             }
                         }
                         Card {
@@ -937,45 +862,29 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                     Label("OpenCode Go API key", weight = FontWeight.Medium)
                                     Label(if (hasAiKey) "Saved encrypted (${aiKeyPreview ?: "••••"})" else "Stored encrypted on this device", size = 13, muted = true)
                                 }
-                                Box(
-                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(track).padding(horizontal = 12.dp, vertical = 10.dp)
-                                ) {
-                                    if (aiKeyDraft.isEmpty()) Label(if (hasAiKey) "Enter new API key to replace" else "Paste API key…", size = 14, muted = true)
-                                    BasicTextField(
-                                        value = aiKeyDraft,
-                                        onValueChange = { aiKeyDraft = it.replace("\n", "").replace("\r", "") },
-                                        singleLine = true,
-                                        visualTransformation = PasswordVisualTransformation(),
-                                        textStyle = TextStyle(color = ink, fontFamily = inter, fontSize = 15.sp),
-                                        cursorBrush = SolidColor(ink),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
+                                InputBox(
+                                    value = aiKeyDraft,
+                                    onValueChange = { aiKeyDraft = it.replace("\n", "").replace("\r", "") },
+                                    placeholder = if (hasAiKey) "Enter new API key to replace" else "Paste API key…",
+                                    singleLine = true,
+                                    fontSize = 15,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                )
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     val canSave = aiKeyDraft.isNotBlank()
                                     val canClear = hasAiKey || aiKeyDraft.isNotEmpty()
-                                    Box(
-                                        Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
-                                            .background(colorResource(if (canSave) R.color.ink else R.color.modifier))
-                                            .clickable(enabled = canSave, role = Role.Button) {
-                                                speech.saveApiKey(aiKeyDraft)
-                                                OpenCodeGoRewriter.shared(context).resetCircuit()
-                                                aiKeyDraft = ""
-                                                aiTestStatus = null
-                                            },
-                                        contentAlignment = Alignment.Center,
-                                    ) { Label("Save", size = 15, inverted = canSave, muted = !canSave, weight = FontWeight.Medium) }
-                                    Box(
-                                        Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
-                                            .background(track)
-                                            .clickable(enabled = canClear, role = Role.Button) {
-                                                speech.saveApiKey(null)
-                                                OpenCodeGoRewriter.shared(context).resetCircuit()
-                                                aiKeyDraft = ""
-                                                aiTestStatus = null
-                                            },
-                                        contentAlignment = Alignment.Center,
-                                    ) { Label("Clear", size = 15, muted = !canClear) }
+                                    ActionButton("Save", modifier = Modifier.weight(1f), primary = true, enabled = canSave) {
+                                        speech.saveApiKey(aiKeyDraft)
+                                        OpenCodeGoRewriter.shared(context).resetCircuit()
+                                        aiKeyDraft = ""
+                                        aiTestStatus = null
+                                    }
+                                    ActionButton("Clear", modifier = Modifier.weight(1f), enabled = canClear) {
+                                        speech.saveApiKey(null)
+                                        OpenCodeGoRewriter.shared(context).resetCircuit()
+                                        aiKeyDraft = ""
+                                        aiTestStatus = null
+                                    }
                                 }
                             }
                         }
@@ -999,69 +908,56 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Box(
-                                    Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(track).padding(horizontal = 12.dp, vertical = 10.dp)
-                                ) {
-                                    if (aiCustomModelDraft.isEmpty()) Label("Custom model ID…", size = 14, muted = true)
-                                    BasicTextField(
-                                        value = aiCustomModelDraft,
-                                        onValueChange = { aiCustomModelDraft = it.replace("\n", "").replace("\r", "") },
-                                        singleLine = true,
-                                        textStyle = TextStyle(color = ink, fontFamily = inter, fontSize = 14.sp),
-                                        cursorBrush = SolidColor(ink),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
+                                InputBox(
+                                    value = aiCustomModelDraft,
+                                    onValueChange = { aiCustomModelDraft = it.replace("\n", "").replace("\r", "") },
+                                    placeholder = "Custom model ID…",
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                )
                                 val canUse = aiCustomModelDraft.isNotBlank()
-                                Box(
-                                    Modifier.height(40.dp).clip(RoundedCornerShape(10.dp))
-                                        .background(colorResource(if (canUse) R.color.ink else R.color.modifier))
-                                        .clickable(enabled = canUse, role = Role.Button) {
-                                            speech.aiModel = aiCustomModelDraft
-                                            aiCustomModelDraft = ""
-                                        }
-                                        .padding(horizontal = 14.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) { Label("Use", size = 14, inverted = canUse, muted = !canUse, weight = FontWeight.Medium) }
+                                ActionButton(
+                                    text = "Use",
+                                    modifier = Modifier,
+                                    primary = true,
+                                    enabled = canUse,
+                                    height = 40.dp,
+                                    fontSize = 14,
+                                    horizontalPadding = 14.dp,
+                                ) {
+                                    speech.aiModel = aiCustomModelDraft
+                                    aiCustomModelDraft = ""
+                                }
                             }
                         }
                         Card {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 val canTest = !aiTesting && (hasAiKey || aiKeyDraft.isNotBlank())
-                                Box(
-                                    Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(10.dp))
-                                        .background(colorResource(if (canTest) R.color.ink else R.color.modifier))
-                                        .clickable(enabled = canTest, role = Role.Button) {
-                                            aiTesting = true
-                                            aiTestStatus = "Testing…"
-                                            val draftSnap = aiKeyDraft.trim()
-                                            val modelSnap = aiModel
-                                            scope.launch {
-                                                val result = withContext(Dispatchers.IO) {
-                                                    val key = draftSnap.ifEmpty { speech.readApiKey().orEmpty() }
-                                                    OpenCodeGoRewriter.shared(context).testConnection(key, modelSnap)
-                                                }
-                                                when (result) {
-                                                    is OpenCodeGoRewriter.ConnectionTestResult.Ok -> {
-                                                        speech.aiCachedModels = result.models
-                                                        aiTestStatus = "Connected · ${result.latencyMs} ms · ${result.model}"
-                                                    }
-                                                    is OpenCodeGoRewriter.ConnectionTestResult.Failure -> {
-                                                        aiTestStatus = result.message
-                                                    }
-                                                }
-                                                aiTesting = false
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center,
+                                ActionButton(
+                                    text = if (aiTesting) "Testing…" else "Test connection",
+                                    primary = true,
+                                    enabled = canTest,
                                 ) {
-                                    Label(
-                                        if (aiTesting) "Testing…" else "Test connection",
-                                        size = 15,
-                                        inverted = canTest,
-                                        muted = !canTest,
-                                        weight = FontWeight.Medium,
-                                    )
+                                    aiTesting = true
+                                    aiTestStatus = "Testing…"
+                                    val draftSnap = aiKeyDraft.trim()
+                                    val modelSnap = aiModel
+                                    scope.launch {
+                                        val result = withContext(Dispatchers.IO) {
+                                            val key = draftSnap.ifEmpty { speech.readApiKey().orEmpty() }
+                                            OpenCodeGoRewriter.shared(context).testConnection(key, modelSnap)
+                                        }
+                                        when (result) {
+                                            is OpenCodeGoRewriter.ConnectionTestResult.Ok -> {
+                                                speech.aiCachedModels = result.models
+                                                aiTestStatus = "Connected · ${result.latencyMs} ms · ${result.model}"
+                                            }
+                                            is OpenCodeGoRewriter.ConnectionTestResult.Failure -> {
+                                                aiTestStatus = result.message
+                                            }
+                                        }
+                                        aiTesting = false
+                                    }
                                 }
                                 aiTestStatus?.let { status ->
                                     Label(status, size = 13, muted = true, lines = 3)
@@ -1522,6 +1418,372 @@ private fun resolveThemePalette(context: Context, settings: ThemeSettings, darkT
     }
 }
 
+@Composable private fun ActionButton(
+    text: String,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+    primary: Boolean = false,
+    enabled: Boolean = true,
+    height: Dp = 44.dp,
+    fontSize: Int = 15,
+    horizontalPadding: Dp = 0.dp,
+    onClick: () -> Unit,
+) {
+    val activePrimary = primary && enabled
+    Box(
+        modifier.height(height).clip(RoundedCornerShape(10.dp))
+            .background(colorResource(if (activePrimary) R.color.ink else R.color.modifier))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .let { if (horizontalPadding > 0.dp) it.padding(horizontal = horizontalPadding) else it },
+        contentAlignment = Alignment.Center,
+    ) {
+        Label(
+            text = text,
+            size = fontSize,
+            inverted = activePrimary,
+            muted = !enabled,
+            weight = if (primary) FontWeight.Medium else FontWeight.Normal,
+        )
+    }
+}
+
+@Composable private fun ConfirmButtons(
+    confirmLabel: String,
+    cancelLabel: String = "Cancel",
+    enabled: Boolean = true,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ActionButton(cancelLabel, modifier = Modifier.weight(1f), enabled = enabled, onClick = onCancel)
+        ActionButton(confirmLabel, modifier = Modifier.weight(1f), primary = true, enabled = enabled, onClick = onConfirm)
+    }
+}
+
+@Composable private fun InputBox(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+    singleLine: Boolean = false,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+    fontSize: Int = 14,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+) {
+    val ink = colorResource(R.color.ink)
+    Box(
+        modifier.clip(RoundedCornerShape(10.dp))
+            .background(colorResource(R.color.modifier))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        if (value.isEmpty()) Label(placeholder, size = fontSize.coerceAtMost(14), muted = true)
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = singleLine,
+            maxLines = maxLines,
+            visualTransformation = visualTransformation,
+            textStyle = TextStyle(color = ink, fontFamily = inter, fontSize = fontSize.sp),
+            cursorBrush = SolidColor(ink),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+private enum class LearningTab { Aliases, Typing, History }
+
+@Composable private fun LearningPage(
+    learned: LearnedModel,
+    speech: SpeechPreferences,
+    typing: TypingPreferences,
+    learnFromTyping: Boolean,
+    aiConsolidation: Boolean,
+    hasAiKey: Boolean,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var learningRevision by remember { mutableIntStateOf(0) }
+    var styleDraft by remember { mutableStateOf(learned.styleProfile()) }
+    var styleSyncedRevision by remember { mutableIntStateOf(-1) }
+    val styleFlush = remember { DraftFlushFlag() }
+    val latestStyleDraft by rememberUpdatedState(styleDraft)
+    var consolidating by remember { mutableStateOf(false) }
+    var consolidationStatus by remember { mutableStateOf<String?>(null) }
+    var selectedTab by rememberSaveable { mutableStateOf(LearningTab.Aliases) }
+    var showAll by remember(selectedTab) { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+    var clearedNotice by remember { mutableStateOf(false) }
+
+    fun flushStyleDraft() {
+        if (styleFlush.dirty) {
+            learned.setStyleProfile(latestStyleDraft)
+            learned.flushAsync()
+            styleFlush.dirty = false
+        }
+    }
+
+    LaunchedEffect(learned) {
+        withContext(Dispatchers.IO) { learned.loadSync() }
+        learningRevision++
+    }
+
+    DisposableEffect(lifecycleOwner, learned) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch {
+                    withContext(Dispatchers.IO) { learned.loadSync(force = true) }
+                    learningRevision++
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(learningRevision) {
+        if (!styleFlush.dirty && styleSyncedRevision != learningRevision) {
+            styleSyncedRevision = learningRevision
+            val diskStyle = learned.styleProfile()
+            if (styleDraft != diskStyle) styleDraft = diskStyle
+        }
+    }
+
+    LaunchedEffect(styleDraft) {
+        if (!styleFlush.dirty) return@LaunchedEffect
+        delay(DRAFT_DEBOUNCE_MS)
+        flushStyleDraft()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { flushStyleDraft() }
+    }
+
+    val aliases = remember(learningRevision) { learned.asrAliases() }
+    val typingPairs = remember(learningRevision) { learned.typingCorrections() }
+    val history = remember(learningRevision) { learned.recentCorrections(limit = 500) }
+
+    Card {
+        Toggle(
+            "Learn from typing",
+            "Improve word, email and correction suggestions on this device",
+            learnFromTyping,
+        ) { typing.learnFromTyping = it }
+        Rule()
+        Toggle(
+            "AI consolidation",
+            if (hasAiKey) "Distill ASR aliases and style from recent corrections" else "Save an OpenCode Go API key in Dictation › AI structuring first",
+            aiConsolidation && hasAiKey,
+            enabled = hasAiKey,
+        ) { speech.aiConsolidation = it }
+        Rule()
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ActionButton(
+                text = if (consolidating) "Consolidating…" else "Consolidate now",
+                primary = true,
+                enabled = !consolidating && hasAiKey,
+            ) {
+                flushStyleDraft()
+                consolidating = true
+                consolidationStatus = "Consolidating…"
+                scope.launch {
+                    val status = withContext(Dispatchers.IO) {
+                        LearningConsolidator.consolidateLearnedModel(
+                            learned = learned,
+                            preferences = speech,
+                            rewriter = OpenCodeGoRewriter.shared(context),
+                            force = true,
+                        )
+                    }
+                    consolidationStatus = when (status) {
+                        is ConsolidationStatus.Ok -> {
+                            styleFlush.dirty = false
+                            styleDraft = learned.styleProfile()
+                            learningRevision++
+                            if (status.rulesApplied == 1) "Consolidated 1 rule" else "Consolidated ${status.rulesApplied} rules"
+                        }
+                        is ConsolidationStatus.Skipped -> status.reason
+                        is ConsolidationStatus.Error -> status.message
+                    }
+                    consolidating = false
+                }
+            }
+            consolidationStatus?.let { status ->
+                Label(status, size = 13, muted = true, lines = 3)
+            }
+        }
+    }
+
+    Card {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Label("Style profile", weight = FontWeight.Medium)
+                    Label("Applied to AI dictation structuring (max 320 chars)", size = 13, muted = true)
+                }
+                if (styleDraft.isNotEmpty()) {
+                    Label(
+                        "Clear",
+                        size = 13,
+                        weight = FontWeight.Medium,
+                        mod = Modifier.clip(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Button) {
+                                styleFlush.dirty = false
+                                styleDraft = ""
+                                learned.setStyleProfile("")
+                                learned.flushAsync()
+                                learningRevision++
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            InputBox(
+                value = styleDraft,
+                onValueChange = { input ->
+                    styleFlush.dirty = true
+                    styleDraft = input.take(320)
+                },
+                placeholder = "e.g. Concise Spanish, lowercase greetings, no exclamation marks…",
+                maxLines = 4,
+            )
+        }
+    }
+
+    Card {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LearningTab.entries.forEach { tab ->
+                    val selected = tab == selectedTab
+                    val label = when (tab) {
+                        LearningTab.Aliases -> "ASR aliases (${aliases.size})"
+                        LearningTab.Typing -> "Typing pairs (${typingPairs.size})"
+                        LearningTab.History -> "History (${history.size})"
+                    }
+                    Box(
+                        Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
+                            .background(colorResource(if (selected) R.color.ink else R.color.modifier))
+                            .selectable(selected = selected, role = Role.Tab) { selectedTab = tab }
+                            .padding(horizontal = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Label(label, size = 12, inverted = selected, weight = if (selected) FontWeight.Medium else FontWeight.Normal)
+                    }
+                }
+            }
+
+            val totalCount = when (selectedTab) {
+                LearningTab.Aliases -> aliases.size
+                LearningTab.Typing -> typingPairs.size
+                LearningTab.History -> history.size
+            }
+            val visibleLimit = if (showAll) totalCount else 40
+
+            if (totalCount == 0) {
+                val emptyText = when (selectedTab) {
+                    LearningTab.Aliases -> "No ASR aliases learned yet"
+                    LearningTab.Typing -> "No typing pairs learned yet"
+                    LearningTab.History -> "No correction history recorded yet"
+                }
+                Label(emptyText, size = 13, muted = true)
+            } else {
+                when (selectedTab) {
+                    LearningTab.Aliases -> aliases.take(visibleLimit).forEachIndexed { idx, item ->
+                        if (idx != 0) Rule()
+                        LearningRuleRow("${item.from} → ${item.to}", "${item.count}×") {
+                            learned.removeAsrAlias(item.from)
+                            learned.flushAsync()
+                            learningRevision++
+                        }
+                    }
+                    LearningTab.Typing -> typingPairs.take(visibleLimit).forEachIndexed { idx, item ->
+                        if (idx != 0) Rule()
+                        LearningRuleRow("${item.from} → ${item.to}", "${item.language} · ${item.count}×") {
+                            learned.removeTypingCorrection(item.language, item.from)
+                            learned.flushAsync()
+                            learningRevision++
+                        }
+                    }
+                    LearningTab.History -> history.take(visibleLimit).forEachIndexed { idx, item ->
+                        if (idx != 0) Rule()
+                        val meta = listOfNotNull(
+                            item.source.takeIf(String::isNotEmpty),
+                            item.language.takeIf(String::isNotEmpty),
+                            item.asrModel.takeIf(String::isNotEmpty),
+                        ).joinToString(" · ")
+                        LearningRuleRow("${item.from} → ${item.to}", meta) {
+                            learned.removeCorrectionEvent(item.timestamp)
+                            learned.flushAsync()
+                            learningRevision++
+                        }
+                    }
+                }
+                if (totalCount > 40) {
+                    ActionButton(
+                        text = if (showAll) "Show less" else "Show all ($totalCount)",
+                        height = 40.dp,
+                        fontSize = 14,
+                    ) { showAll = !showAll }
+                }
+            }
+        }
+    }
+
+    Card {
+        if (!confirmClear) {
+            Entry(
+                "Clear all learning data",
+                if (clearedNotice) "All learned rules, aliases and style cleared" else "Remove learned words, aliases, style profile and correction history",
+                if (clearedNotice) "✓" else "",
+                action = { confirmClear = true; clearedNotice = false },
+            )
+        } else {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Label("Clear all learning data?", weight = FontWeight.Medium)
+                Label("This removes your on-device words, emails, ASR aliases, style profile, and correction history.", size = 13, muted = true, lines = 3)
+                ConfirmButtons(
+                    confirmLabel = if (clearing) "Clearing…" else "Clear",
+                    enabled = !clearing,
+                    onCancel = { confirmClear = false },
+                    onConfirm = {
+                        clearing = true
+                        scope.launch {
+                            withContext(Dispatchers.IO) { learned.clear() }
+                            typing.learnedClearedAt = System.currentTimeMillis()
+                            speech.lastConsolidatedEventTs = 0L
+                            speech.lastConsolidatedAt = 0L
+                            styleFlush.dirty = false
+                            styleDraft = ""
+                            consolidationStatus = null
+                            confirmClear = false
+                            clearedNotice = true
+                            clearing = false
+                            learningRevision++
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable private fun LearningRuleRow(title: String, meta: String, onDelete: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f)) {
+            Label(title, size = 14, lines = 2)
+            if (meta.isNotEmpty()) Label(meta, size = 12, muted = true, lines = 1)
+        }
+        Box(
+            Modifier.defaultMinSize(minHeight = 36.dp).clip(RoundedCornerShape(8.dp))
+                .clickable(role = Role.Button, onClick = onDelete)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Label("Delete", size = 13, weight = FontWeight.Medium)
+        }
+    }
+}
+
 @Composable private fun GifProviderKeyEditor(
     title: String,
     status: String,
@@ -1529,8 +1791,6 @@ private fun resolveThemePalette(context: Context, settings: ThemeSettings, darkT
     draft: String,
     onDraftChange: (String) -> Unit,
     placeholder: String,
-    ink: Color,
-    track: Color,
     onSave: () -> Unit,
     onClear: () -> Unit,
 ) {
@@ -1539,35 +1799,18 @@ private fun resolveThemePalette(context: Context, settings: ThemeSettings, darkT
             Label(title, size = 14, weight = FontWeight.Medium, mod = Modifier.weight(1f))
             Label(status, size = 12, muted = true)
         }
-        Box(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(track).padding(horizontal = 12.dp, vertical = 10.dp)
-        ) {
-            if (draft.isEmpty()) Label(placeholder, size = 14, muted = true)
-            BasicTextField(
-                value = draft,
-                onValueChange = onDraftChange,
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                textStyle = TextStyle(color = ink, fontFamily = inter, fontSize = 14.sp),
-                cursorBrush = SolidColor(ink),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
+        InputBox(
+            value = draft,
+            onValueChange = onDraftChange,
+            placeholder = placeholder,
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+        )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val canSave = draft.isNotBlank()
             val canClear = hasCustom || draft.isNotEmpty()
-            Box(
-                Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(10.dp))
-                    .background(colorResource(if (canSave) R.color.ink else R.color.modifier))
-                    .clickable(enabled = canSave, role = Role.Button, onClick = onSave),
-                contentAlignment = Alignment.Center,
-            ) { Label("Save", size = 14, inverted = canSave, muted = !canSave, weight = FontWeight.Medium) }
-            Box(
-                Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(10.dp))
-                    .background(track)
-                    .clickable(enabled = canClear, role = Role.Button, onClick = onClear),
-                contentAlignment = Alignment.Center,
-            ) { Label("Clear", size = 14, muted = !canClear) }
+            ActionButton("Save", modifier = Modifier.weight(1f), primary = true, enabled = canSave, height = 40.dp, fontSize = 14, onClick = onSave)
+            ActionButton("Clear", modifier = Modifier.weight(1f), enabled = canClear, height = 40.dp, fontSize = 14, onClick = onClear)
         }
     }
 }
@@ -1668,10 +1911,8 @@ private fun resolveThemePalette(context: Context, settings: ThemeSettings, darkT
                 },
             )
             val atDefault = displayHeight == KeyboardHeight.DEFAULT
-            Box(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(10.dp)).background(track)
-                .clickable(enabled = !atDefault, role = Role.Button) { commitHeight(KeyboardHeight.DEFAULT) },
-                contentAlignment = Alignment.Center) {
-                Label(stringResource(R.string.settings_keyboard_height_reset), size = 15, muted = atDefault)
+            ActionButton(stringResource(R.string.settings_keyboard_height_reset), enabled = !atDefault) {
+                commitHeight(KeyboardHeight.DEFAULT)
             }
         }
     }
@@ -2004,11 +2245,7 @@ private val SWATCHES = listOf(
                 Label("Low contrast (${String.format("%.1f", contrastRatio)}:1) — may be hard to read", size = 13, muted = true, lines = 2)
             }
 
-            Box(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(10.dp)).background(track)
-                .clickable(enabled = hasCustom, role = Role.Button) { settings.resetColors(theme) },
-                contentAlignment = Alignment.Center) {
-                Label("Reset colours", size = 15, muted = !hasCustom)
-            }
+            ActionButton("Reset colours", enabled = hasCustom) { settings.resetColors(theme) }
         }
     }
 }

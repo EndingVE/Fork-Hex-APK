@@ -1,6 +1,10 @@
 package ly.anoma.hex.speech
 
+import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import ly.anoma.hex.typing.LearnedModel
 
 internal data class ConsolidationSample(
     val timestamp: Long,
@@ -49,12 +53,120 @@ internal object LearningConsolidator {
     private val whitespace = Regex("\\s+")
     private val urlPattern = Regex("(?i)(?:https?://|www\\.|\\S+://)")
     private val wordRegex = Regex("""[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*""")
+    private val inFlight = AtomicBoolean(false)
+    private val executor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "Hex batch consolidate").apply { isDaemon = true }
+    }
 
     fun shouldAutoConsolidate(pendingCount: Int, nowMs: Long, lastSuccessMs: Long, lastFailMs: Long): Boolean {
         val sinceSuccess = nowMs - lastSuccessMs
         val sinceFail = nowMs - lastFailMs
         val enoughSamples = pendingCount >= 8 || (pendingCount >= 3 && sinceSuccess >= SIX_HOURS_MS)
         return enoughSamples && sinceSuccess >= SIX_HOURS_MS && sinceFail >= THIRTY_MINUTES_MS
+    }
+
+    fun maybeAutoConsolidate(
+        learned: LearnedModel,
+        preferences: SpeechPreferences,
+        rewriter: OpenCodeGoRewriter,
+        isCommonWord: ((String?, String) -> Boolean)? = null,
+    ) {
+        if (!preferences.aiConsolidation || !preferences.hasApiKey() || inFlight.get()) return
+        val pendingCount = learned.pendingConsolidationCount(preferences.lastConsolidatedEventTs)
+        if (!shouldAutoConsolidate(pendingCount, System.currentTimeMillis(), preferences.lastConsolidatedAt, preferences.lastConsolidationFailedAt)) {
+            return
+        }
+        executor.execute {
+            runCatching { consolidateLearnedModel(learned, preferences, rewriter, isCommonWord, force = false) }
+        }
+    }
+
+    fun consolidateLearnedModel(
+        learned: LearnedModel,
+        preferences: SpeechPreferences,
+        rewriter: OpenCodeGoRewriter,
+        isCommonWord: ((String?, String) -> Boolean)? = null,
+        force: Boolean = false,
+        nowMs: Long = System.currentTimeMillis(),
+        cancel: RewriteCancel = RewriteCancel(),
+    ): ConsolidationStatus {
+        if (!inFlight.compareAndSet(false, true)) {
+            return ConsolidationStatus.Skipped("Consolidation already running")
+        }
+        try {
+            val pending = learned.pendingConsolidationEvents(preferences.lastConsolidatedEventTs, limit = 30)
+            if (pending.isEmpty()) return ConsolidationStatus.Skipped("No pending corrections")
+            if (!force && !shouldAutoConsolidate(pending.size, nowMs, preferences.lastConsolidatedAt, preferences.lastConsolidationFailedAt)) {
+                return ConsolidationStatus.Skipped("Threshold not reached")
+            }
+            val dominantLang = pending.asSequence()
+                .map { it.language.trim() }
+                .filter { it.isNotEmpty() }
+                .groupingBy { it }
+                .eachCount()
+                .maxByOrNull { it.value }
+                ?.key
+                ?: preferences.spoken.code
+            val input = ConsolidationInput(
+                samples = pending.map {
+                    ConsolidationSample(
+                        timestamp = it.timestamp,
+                        source = it.source,
+                        language = it.language,
+                        from = it.from,
+                        to = it.to,
+                        rawAsr = it.rawAsr,
+                        hexOutput = it.hexOutput,
+                        userFinal = it.userFinal,
+                        asrModel = it.asrModel,
+                    )
+                },
+                existingStyle = learned.styleProfile(),
+                existingAliases = learned.asrAliasMap(),
+                existingVocabulary = preferences.vocabularyTerms,
+            )
+            val combinedCommonCheck: (String) -> Boolean = { word ->
+                val lower = word.lowercase(Locale.ROOT)
+                isCommonWord?.invoke(dominantLang, word) == true || SpokenText.commonWord(lower, dominantLang)
+            }
+            val status = consolidate(input, rewriter, isCommonWord = combinedCommonCheck, cancel = cancel)
+            when (status) {
+                is ConsolidationStatus.Ok -> {
+                    val output = status.output
+                    for ((from, to) in output.asrAliases) {
+                        learned.recordAsrAlias(from, to, isCommonFrom = combinedCommonCheck(from))
+                    }
+                    for ((from, to) in output.typingPairs) {
+                        learned.recordCorrection(
+                            language = dominantLang,
+                            from = from,
+                            to = to,
+                            source = "ai",
+                            sessionId = "ai_$nowMs",
+                            demoteFrom = false,
+                            isCommonFrom = combinedCommonCheck(from),
+                            recordEvent = false,
+                        )
+                    }
+                    for (term in output.vocabulary) {
+                        learned.recordWord(dominantLang, term, weight = 2)
+                    }
+                    if (output.styleProfile.isNotBlank()) {
+                        learned.setStyleProfile(output.styleProfile)
+                    }
+                    learned.flushAsync()
+                    preferences.lastConsolidatedAt = nowMs
+                    preferences.lastConsolidatedEventTs = maxOf(preferences.lastConsolidatedEventTs, output.processedThroughTs)
+                }
+                is ConsolidationStatus.Error -> {
+                    preferences.lastConsolidationFailedAt = nowMs
+                }
+                is ConsolidationStatus.Skipped -> Unit
+            }
+            return status
+        } finally {
+            inFlight.set(false)
+        }
     }
 
     fun consolidate(
