@@ -217,21 +217,22 @@ internal class MicCapture(
             val pcm = capturePcm ?: return
             val options = ticket.options
             val prompt = WhisperPromptBuilder.build(options)
-            val raw = recognizer.decode(pcm, trimmed.first, rawCount, rate, options.spoken.code, options.translate,
+            val decoded = recognizer.decodeDetailed(pcm, trimmed.first, rawCount, rate, options.spoken.code, options.translate,
                 prompt, ticket.generation)
             if (ticket.cancelled) return
-            if (raw == null) {
+            if (decoded == null) {
                 complete(ticket, "Couldn’t transcribe. Try again.")
                 return
             }
             val language = if (options.translate) "en" else options.spoken.code
             val result = DictationPostProcessor.processDetailed(
-                raw = raw,
+                raw = decoded.text,
                 options = options,
                 rewriter = rewriter,
                 cancel = ticket.rewriteCancel,
                 onStructuring = { main.post { if (active === ticket && !ticket.cancelled) publish(SpeechPhase.Structuring) } },
                 isCommonWord = { word -> isCommonWord(language, word) },
+                asrModel = decoded.model,
             )
             if (ticket.cancelled) return
             if (result.text.isNullOrEmpty()) complete(ticket, "No speech heard") else complete(ticket, result = result)

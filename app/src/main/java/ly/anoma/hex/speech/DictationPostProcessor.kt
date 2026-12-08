@@ -17,32 +17,42 @@ internal object DictationPostProcessor {
         cancel: RewriteCancel,
         onStructuring: () -> Unit = {},
         isCommonWord: ((String) -> Boolean)? = null,
+        asrModel: SpeechModel? = null,
     ): RewriteResult {
-        if (raw.isBlank()) return RewriteResult("")
-        val input = if (isCommonWord != null && options.vocabulary.isNotEmpty()) {
-            VocabularySpelling.apply(options.vocabulary, raw, isCommonWord)
+        if (raw.isBlank()) return RewriteResult("", rawAsr = "", asrModel = asrModel)
+        val rawTrimmed = raw.trim()
+        val input = if (options.vocabulary.isNotEmpty() || options.aliases.isNotEmpty()) {
+            VocabularySpelling.apply(options.vocabulary, raw, isCommonWord, options.aliases)
         } else {
             raw
         }
         var rewriteFailure: FallbackReason? = null
-        if (rewriter != null && RewritePolicy.shouldRewrite(raw, options)) {
-            val prepared = if (isCommonWord != null) {
-                input.trim()
-            } else {
-                VocabularySpelling.apply(options.vocabulary, raw.trim())
-            }
+        if (rewriter != null && RewritePolicy.shouldRewrite(input, options)) {
+            val prepared = input.trim()
             onStructuring()
             val rewritten = rewriter.rewriteDetailed(prepared, options, cancel)
-            if (cancel.cancelled) return RewriteResult("", fallbackReason = FallbackReason.Cancelled)
+            if (cancel.cancelled) {
+                return RewriteResult("", fallbackReason = FallbackReason.Cancelled, rawAsr = rawTrimmed, asrModel = asrModel)
+            }
             rewriteFailure = rewritten.fallbackReason
             if (!rewritten.text.isNullOrBlank()) {
                 val finalText = SpokenText.finishRewritten(rewritten.text, options)
                 if (finalText.isNotEmpty()) {
-                    return RewriteResult(finalText, aiUsedContext = rewritten.aiUsedContext)
+                    return RewriteResult(
+                        text = finalText,
+                        aiUsedContext = rewritten.aiUsedContext,
+                        rawAsr = rawTrimmed,
+                        asrModel = asrModel,
+                    )
                 }
                 rewriteFailure = rewriteFailure ?: FallbackReason.InvalidResponse
             }
         }
-        return RewriteResult(SpokenText.format(input, options), fallbackReason = rewriteFailure)
+        return RewriteResult(
+            text = SpokenText.format(input, options, alreadySpelled = true),
+            fallbackReason = rewriteFailure,
+            rawAsr = rawTrimmed,
+            asrModel = asrModel,
+        )
     }
 }
