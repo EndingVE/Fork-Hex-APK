@@ -215,4 +215,110 @@ class EditObserverEngineTest {
         assertNull(lm.correctionSuggestion("en", "zorbeq"))
         assertNull(engine.dictationContext().localBeforeCursor)
     }
+
+    @Test fun undoCommonAutocorrectNeverCreatesInvertedRuleOrDemotesCommonWord() {
+        val lm = LearnedModel(File(temp.root, "undo_common.dat"))
+        val target = EmailSuggestionsTest.FakeTarget()
+        val config = RecordingConfig(autocorrect = true)
+        val (engine, _) = newEngine(target, lm, config)
+        val grid = EmailSuggestionsTest.grid("en")
+
+        engine.startInput(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT })
+        engine.configureTyping()
+        target.text = ""
+        typeWord(engine, grid, "hellp")
+        engine.space()
+        assertEquals("help ", target.text)
+        engine.delete()
+        assertEquals("hellp", target.text)
+
+        // Even if multiple undo events fire against common word "help", never invert or demote it.
+        val directObserver = EditObserver(lm) { _, w -> w == "help" }
+        repeat(2) { directObserver.onUndoRecorded("en", "help", "hellp") }
+
+        assertNull(lm.correctionTarget("en", "help"))
+        assertNull(lm.correctionSuggestion("en", "help"))
+        assertFalse(lm.isDemoted("en", "help"))
+
+        engine.startInput(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT })
+        engine.configureTyping()
+        target.text = ""
+        typeWord(engine, grid, "help")
+        engine.space()
+        assertEquals("help ", target.text)
+    }
+
+    @Test fun postCommitCursorBackEditRecordsCorrectionOnSpace() {
+        val lm = LearnedModel(File(temp.root, "cursor_back.dat"))
+        val target = EmailSuggestionsTest.FakeTarget()
+        val (engine, _) = newEngine(target, lm)
+        val grid = EmailSuggestionsTest.grid("en")
+
+        engine.startInput(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT })
+        engine.configureTyping()
+        typeWord(engine, grid, "hello")
+        engine.space()
+        typeWord(engine, grid, "zorbeq")
+        engine.space()
+        assertEquals("hello zorbeq ", target.text)
+
+        // User taps back inside "zorbeq" (before trailing space), resets word token via updateSelection
+        target.text = "hello zorbeq"
+        engine.updateSelection(13, 13, 12, 12)
+        engine.delete() // "hello zorbe"
+        typeWord(engine, grid, "x") // "hello zorbex"
+        engine.space()
+        assertEquals("zorbex", lm.correctionSuggestion("en", "zorbeq"))
+    }
+
+    @Test fun leavePreservesMidTextAfterAndExternalEmptyClear() {
+        val lm = LearnedModel(File(temp.root, "leave_mid.dat"))
+        var beforeText = ""
+        var afterText = ""
+        val splitTarget = object : KeyboardTextTarget {
+            override val connected = true
+            override fun before(length: Int) = beforeText.takeLast(length)
+            override fun after(length: Int) = afterText.take(length)
+            override fun selected() = ""
+            override fun capsMode(mask: Int) = 0
+            override fun commit(text: String): Boolean { beforeText += text; return true }
+            override fun deleteBefore(length: Int): Boolean { beforeText = beforeText.dropLast(length); return true }
+            override fun deleteCodePointsBefore(count: Int): Boolean { beforeText = beforeText.dropLast(count); return true }
+            override fun beginBatch() {}
+            override fun endBatch() {}
+            override fun setSelection(start: Int, end: Int) = true
+            override fun performEditorAction(id: Int) = true
+            override fun defaultEditorAction() = true
+            override fun sendKey(code: Int) {}
+        }
+        val engine = KeyboardEngine(
+            target = splitTarget,
+            feedback = RecordingConfig(),
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(EmailSuggestionsTest.model(it)) },
+            clock = { 1_000L },
+            learned = lm,
+        )
+
+        // Case 1: cursor sits mid-dictation when leave() runs -> fullBefore + fullAfter resolves cleanly
+        engine.startInput(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT })
+        engine.configureTyping()
+        engine.insertDictation("la bocalia suena hoy", "es", aiUsedContext = true, rawAsr = "la bocalia suena hoy")
+        beforeText = "la Vocalia"
+        afterText = " suena hoy"
+        engine.leave()
+        assertEquals("Vocalia", lm.asrAliasMap()["bocalia"])
+
+        // Case 2: field already cleared externally before leave() -> resolves against lastStableBefore
+        engine.startInput(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT })
+        engine.configureTyping()
+        beforeText = ""
+        afterText = ""
+        engine.insertDictation("con open code hoy", "es", aiUsedContext = true, rawAsr = "con open code hoy")
+        beforeText = "con OpenCode hoy"
+        engine.type(".") // refreshes passive snapshot to "con OpenCode hoy."
+        beforeText = "" // external clear before leave()
+        engine.leave()
+        assertEquals("OpenCode", lm.asrAliasMap()["open code"])
+    }
 }

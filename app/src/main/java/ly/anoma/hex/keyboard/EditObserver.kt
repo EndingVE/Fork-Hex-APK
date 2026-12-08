@@ -122,6 +122,27 @@ internal class EditObserver(
         )
     }
 
+    /** Undoing an autocorrection demotes non-common wrong suggestions and logs the undo without
+     * registering an inverted replacement rule (e.g. "hello" -> "hellp"). */
+    fun onUndoRecorded(language: String, replacement: String, typed: String) {
+        pendingEdit = null
+        val cleanReplacement = replacement.trim()
+        val cleanTyped = typed.trim()
+        if (cleanReplacement.isEmpty() || cleanTyped.isEmpty()) return
+        if (!isCommonLookup(language, cleanReplacement) && !cleanReplacement.equals(cleanTyped, ignoreCase = true)) {
+            learned.demoteWord(language, cleanReplacement, penalty = 2)
+        }
+        learned.recordCorrectionEvent(
+            LearnedModel.CorrectionEvent(
+                timestamp = clock(),
+                source = "undo",
+                language = language,
+                from = cleanReplacement,
+                to = cleanTyped,
+            )
+        )
+    }
+
     fun onDictationInserted(
         anchorBefore: String,
         hexOutput: String,

@@ -81,7 +81,7 @@ class HexKeyboard : InputMethodService() {
     }
     private val typingChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == TypingPreferences.SUGGEST_SWEAR_WORDS) engine.swearWordsChanged()
-        if (key == TypingPreferences.LEARNED_CLEARED_AT) learned.clear()
+        if (key == TypingPreferences.LEARNED_CLEARED_AT) words.execute { learned.clear() }
         if (key in ThemeSettings.KEYS) view?.post { refreshTheme() }
     }
     internal val previewAllowed get() = !engine.secure

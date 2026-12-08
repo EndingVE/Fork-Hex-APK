@@ -136,7 +136,10 @@ internal class LearnedModel(
         if (!force && loaded) return
         val parsed = Parsed()
         val parts = ArrayList<String>(10)
+        val startGen: Int
         synchronized(ioLock) {
+            if (force && (dirty || logDirty)) flush()
+            startGen = synchronized(lock) { generation }
             if (legacyDir != null && legacyDir != file.parentFile) {
                 migrateLegacyFile(File(legacyDir, LEARNED_FILENAME), file)
                 migrateLegacyFile(File(legacyDir, CORRECTIONS_LOG_FILENAME), correctionsLogFile)
@@ -251,6 +254,7 @@ internal class LearnedModel(
             }
         }
         synchronized(lock) {
+            if (generation != startGen) return
             loaded = true
             var lexiconChanged = false
             for ((lang, map) in parsed.unigrams) {

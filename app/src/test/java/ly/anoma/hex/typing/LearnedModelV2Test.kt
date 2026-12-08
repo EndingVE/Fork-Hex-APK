@@ -195,4 +195,33 @@ class LearnedModelV2Test {
         assertTrue(LearnedModel.isSensitiveEditor(EditorInfo().apply { label = "IBAN" }))
         assertTrue(LearnedModel.isSensitiveEditor(EditorInfo().apply { privateImeOptions = "recovery_phrase" }))
     }
+
+    @Test fun deletionsNeverResurrectOnForcedReload() {
+        val file = File(temp.root, "no_resurrect.dat")
+        val lm = LearnedModel(file)
+        lm.recordAsrAlias("bocalia", "Vocalia")
+        lm.recordCorrection("es", "zorbeq", "zorbex", source = "edit", sessionId = "s1")
+        lm.setStyleProfile("Tono directo LATAM")
+        lm.flush()
+
+        val evTs = lm.recentCorrections(1).first().timestamp
+        lm.removeAsrAlias("bocalia")
+        lm.removeTypingCorrection("es", "zorbeq")
+        lm.removeCorrectionEvent(evTs)
+        lm.setStyleProfile("")
+
+        // Forced reload while deletes are dirty in memory must flush instead of resurrecting stale disk rows.
+        lm.loadSync(force = true)
+        assertTrue(lm.asrAliases().isEmpty())
+        assertTrue(lm.typingCorrections().isEmpty())
+        assertTrue(lm.recentCorrections().isEmpty())
+        assertEquals("", lm.styleProfile())
+
+        // Clearing followed by forced reload must also keep cleared state.
+        lm.recordAsrAlias("open code", "OpenCode")
+        lm.flush()
+        lm.clear()
+        lm.loadSync(force = true)
+        assertTrue(lm.asrAliases().isEmpty())
+    }
 }

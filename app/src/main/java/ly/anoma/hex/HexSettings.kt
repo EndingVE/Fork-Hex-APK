@@ -1532,7 +1532,7 @@ private enum class LearningTab { Aliases, Typing, History }
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 scope.launch {
-                    withContext(Dispatchers.IO) { learned.loadSync(force = true) }
+                    withContext(Dispatchers.IO) { learned.loadSync(force = false) }
                     learningRevision++
                 }
             }

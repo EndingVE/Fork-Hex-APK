@@ -239,7 +239,7 @@ internal class TypingWord(
         val allCaps = token.length >= 2 && token.all { it.isUpperCase() }
         if (token.drop(1).any { it.isUpperCase() } && !allCaps) return null
         if (lower in shorthand) return null
-        learned?.correctionTarget(model.language, token)?.takeUnless(::blocked)?.let { return matchCase(token, it) }
+        if (model.index(lower) < 0) learned?.correctionTarget(model.language, token)?.takeUnless(::blocked)?.let { return matchCase(token, it) }
         if (learned?.isLearned(model.language, token) == true) return null
         // A word the same letters spell with an apostrophe or an accent, or one that sounds alike,
         // chosen by the word before when it says so clearly ("yes id" -> "yes I'd", "the id" stays).

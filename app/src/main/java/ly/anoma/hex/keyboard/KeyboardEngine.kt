@@ -709,7 +709,9 @@ internal class KeyboardEngine(
                 val prevText = TypingWord.previousWord(beforeWord).takeIf { it.isNotEmpty() }
                 learned?.recordWord(lang, old, prevText, sentenceStart = TypingWord.startsSentence(beforeWord))
             }
-            if (canLearnPersonal && old.isNotEmpty()) editObserver?.onWordCommitted(b, lang, sessionId)
+            if (canLearnPersonal && (old.isNotEmpty() || TypingWord.currentToken(b) != null)) {
+                editObserver?.onWordCommitted(b, lang, sessionId)
+            }
         }
         withOwnMutation { activeTarget.commit(" ") }
         if (canLearnPersonal) editObserver?.onPassiveSnapshot(b + " ", around.after)
@@ -782,7 +784,9 @@ internal class KeyboardEngine(
                 val prevText = TypingWord.previousWord(beforeWord).takeIf { it.isNotEmpty() }
                 learned?.recordWord(w.decoder.model.language, w.token, prevText, sentenceStart = TypingWord.startsSentence(beforeWord))
             }
-            if (canLearnPersonal && w.token.isNotEmpty()) editObserver?.onWordCommitted(text, w.decoder.model.language, sessionId)
+            if (canLearnPersonal && (w.token.isNotEmpty() || TypingWord.currentToken(text) != null)) {
+                editObserver?.onWordCommitted(text, w.decoder.model.language, sessionId)
+            }
         }
         resetTyping(); withOwnMutation { activeTarget.commit(value) }
         val afterCommit = text + value
@@ -820,7 +824,7 @@ internal class KeyboardEngine(
                 val prevText = TypingWord.previousWord(beforeWord).takeIf { it.isNotEmpty() }
                 learned?.recordLiteralAcceptance(last.language, typed, prevText, sentenceStart = TypingWord.startsSentence(beforeWord))
                 if (canLearnPersonal) {
-                    editObserver?.onExplicitCorrection(last.language, last.replacement, typed, prevText, "undo", sessionId)
+                    editObserver?.onUndoRecorded(last.language, last.replacement, typed)
                     editObserver?.onPassiveSnapshot(b, around.after)
                 }
             }
@@ -941,7 +945,10 @@ internal class KeyboardEngine(
         activeDeleteSlide = null
         if (canLearnPersonal) {
             val fullBefore = target.before(240).orEmpty()
-            editObserver?.onPassiveSnapshot(fullBefore, "")
+            val fullAfter = target.after(64).orEmpty()
+            if (fullBefore.isNotEmpty() || fullAfter.isNotEmpty()) {
+                editObserver?.onPassiveSnapshot(fullBefore, fullAfter)
+            }
             editObserver?.onExternalClearOrLeave()
             learnBoundaryToken(fullBefore)
         }
