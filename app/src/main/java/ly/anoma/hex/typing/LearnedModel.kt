@@ -1221,44 +1221,46 @@ internal class LearnedModel(
 
     /** Clears typing history only. Explicit quick data is the user's own pinned list and survives. */
     fun clear() {
-        val hasQuick: Boolean
-        synchronized(lock) {
-            generation++
-            revision++
-            lexiconRevision++
-            unigrams.clear()
-            bigrams.clear()
-            emails.clear()
-            domains.clear()
-            personalTokens.clear()
-            corrections.clear()
-            demotions.clear()
-            asrAliases.clear()
-            styleProfile = ""
-            correctionEvents.clear()
-            wordsByLength.clear()
-            unigramCount = 0
-            bigramCount = 0
-            correctionCount = 0
-            demotionCount = 0
-            unigramPrunePending = false
-            bigramPrunePending = false
-            logDirty = false
-            hasQuick = quick.isNotEmpty()
-            dirty = hasQuick
-        }
         synchronized(ioLock) {
+            val hasQuick: Boolean
+            synchronized(lock) {
+                generation++
+                revision++
+                lexiconRevision++
+                unigrams.clear()
+                bigrams.clear()
+                emails.clear()
+                domains.clear()
+                personalTokens.clear()
+                corrections.clear()
+                demotions.clear()
+                asrAliases.clear()
+                styleProfile = ""
+                correctionEvents.clear()
+                wordsByLength.clear()
+                unigramCount = 0
+                bigramCount = 0
+                correctionCount = 0
+                demotionCount = 0
+                unigramPrunePending = false
+                bigramPrunePending = false
+                logDirty = false
+                hasQuick = quick.isNotEmpty()
+                dirty = hasQuick
+            }
             try {
                 correctionsLogFile.delete()
                 File(correctionsLogFile.parentFile, correctionsLogFile.name + ".tmp").delete()
             } catch (_: Exception) {
             }
-        }
-        if (hasQuick) flush() else synchronized(ioLock) {
-            try {
-                file.delete()
-                File(file.parentFile, file.name + ".tmp").delete()
-            } catch (_: Exception) {
+            if (hasQuick) {
+                flush()
+            } else {
+                try {
+                    file.delete()
+                    File(file.parentFile, file.name + ".tmp").delete()
+                } catch (_: Exception) {
+                }
             }
         }
     }
