@@ -519,6 +519,7 @@ internal class OpenCodeGoRewriter(
         firstTokenMs: Long,
         stream: Boolean = true,
         cancel: RewriteCancel = RewriteCancel(),
+        connectMs: Int = connectTimeoutMs,
     ): CompletionOutcome {
         if (cancel.cancelled) return CompletionOutcome.Failed(0, "Cancelled", FallbackReason.Cancelled)
         val apiKey = keyProvider()?.trim()?.takeIf { it.isNotEmpty() }
@@ -537,7 +538,7 @@ internal class OpenCodeGoRewriter(
             maxTokens = maxTokens,
             temperature = temperature,
             budgetMs = budgetMs,
-            connectMs = connectTimeoutMs,
+            connectMs = connectMs,
             readMs = readMs,
             firstTokenMs = firstTokenMs,
             stream = stream,
@@ -747,10 +748,11 @@ internal class OpenCodeGoRewriter(
             val delta = StringBuilder()
             var sawSse = isSseHint
             var sawDone = false
+            var sawActivity = false
             var bytes = 0
             while (true) {
                 if (clock() > deadlineMs) throw SocketTimeoutException("Completion exceeded its time budget")
-                if (sawSse && delta.isEmpty() && clock() > firstTokenDeadline) {
+                if (sawSse && !sawActivity && clock() > firstTokenDeadline) {
                     throw SocketTimeoutException("Timed out waiting for the first completion token")
                 }
                 val line = reader.readLine() ?: break
@@ -764,7 +766,13 @@ internal class OpenCodeGoRewriter(
                         sawDone = true
                         break
                     }
-                    JsonLite.extractDeltaContent(payload)?.let(delta::append)
+                    val chunk = JsonLite.extractDeltaContent(payload)
+                    if (chunk != null) {
+                        delta.append(chunk)
+                        if (chunk.isNotEmpty()) sawActivity = true
+                    } else if (!sawActivity && JsonLite.hasDeltaActivity(payload)) {
+                        sawActivity = true
+                    }
                 } else {
                     rawJson.append(line).append('\n')
                 }

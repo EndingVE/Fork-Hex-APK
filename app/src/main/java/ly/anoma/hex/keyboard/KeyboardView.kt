@@ -25,6 +25,7 @@ import ly.anoma.hex.productivity.ClipboardStore
 import ly.anoma.hex.productivity.EditPadView
 import ly.anoma.hex.sensory.OneHandedMode
 import ly.anoma.hex.sensory.SensoryPreferences
+import ly.anoma.hex.speech.OpenCodeGoRewriter
 import ly.anoma.hex.speech.SpeechPhase
 import ly.anoma.hex.typing.EmojiPrediction
 import ly.anoma.hex.typing.Suggestion
@@ -365,6 +366,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
 
     fun openAiBar() {
         if (strip.recording || !ime.engine.allowCloudRewrite || !ime.preferences.hasApiKey()) return
+        OpenCodeGoRewriter.shared(context.applicationContext).warmUpConnection()
         closeMenu()
         closeEmoji()
         closeEditPad()

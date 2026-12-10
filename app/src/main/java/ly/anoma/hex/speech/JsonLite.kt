@@ -81,6 +81,19 @@ internal object JsonLite {
         return extractTextContent(delta["content"])
     }
 
+    /** True when an SSE delta contains non-empty assistant content or reasoning tokens. */
+    fun hasDeltaActivity(event: String): Boolean {
+        val payload = event.trim().removePrefix("data:").trim()
+        if (payload.isEmpty() || payload == "[DONE]") return false
+        val root = runCatching { parse(payload) as? Map<*, *> }.getOrNull() ?: return false
+        val choices = root["choices"] as? List<*> ?: return false
+        val first = choices.firstOrNull() as? Map<*, *> ?: return false
+        val delta = first["delta"] as? Map<*, *> ?: return false
+        return !extractTextContent(delta["content"]).isNullOrEmpty() ||
+            !extractTextContent(delta["reasoning_content"]).isNullOrEmpty() ||
+            !extractTextContent(delta["reasoning"]).isNullOrEmpty()
+    }
+
     fun extractChatContent(body: String): String? {
         val root = runCatching { parse(body) as? Map<*, *> }.getOrNull() ?: return null
         val choices = root["choices"] as? List<*> ?: return null

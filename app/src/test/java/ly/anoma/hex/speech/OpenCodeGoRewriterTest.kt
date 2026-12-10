@@ -676,4 +676,106 @@ class OpenCodeGoRewriterTest {
         assertFalse(injectedPrompt.contains("Personal style preference"))
     }
 
+    @Test fun sseReasoningChunksCountAsActivityAndDoNotTriggerFirstTokenTimeout() {
+        ServerSocket(0, 5, InetAddress.getByName("127.0.0.1")).use { server ->
+            val worker = Thread {
+                server.accept().use { sock ->
+                    val input = BufferedInputStream(sock.getInputStream())
+                    val hdrBuf = StringBuilder()
+                    while (true) {
+                        val b = input.read()
+                        if (b == -1) break
+                        hdrBuf.append(b.toChar())
+                        if (hdrBuf.endsWith("\r\n\r\n")) break
+                    }
+                    val lenLine = hdrBuf.toString().split("\r\n")
+                        .firstOrNull { it.startsWith("Content-Length:", ignoreCase = true) }
+                    val contentLen = lenLine?.substringAfter(':')?.trim()?.toIntOrNull() ?: 0
+                    var drained = 0
+                    while (drained < contentLen) {
+                        if (input.read() == -1) break
+                        drained++
+                    }
+
+                    val out = sock.getOutputStream()
+                    out.write(
+                        ("HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: text/event-stream\r\n" +
+                            "Connection: close\r\n\r\n").toByteArray(Charsets.US_ASCII),
+                    )
+                    out.flush()
+
+                    Thread.sleep(60L)
+                    out.write("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"pensando \"}}]}\n\n".toByteArray(Charsets.UTF_8))
+                    out.flush()
+
+                    Thread.sleep(70L)
+                    out.write("data: {\"choices\":[{\"delta\":{\"reasoning\":\"un poco \"}}]}\n\n".toByteArray(Charsets.UTF_8))
+                    out.flush()
+
+                    // Now total elapsed (~210 ms) exceeds firstTokenMs (150 ms) before content arrives.
+                    Thread.sleep(80L)
+                    out.write("data: {\"choices\":[{\"delta\":{\"content\":\"Texto final.\"}}]}\n\n".toByteArray(Charsets.UTF_8))
+                    out.write("data: [DONE]\n\n".toByteArray(Charsets.UTF_8))
+                    out.flush()
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+
+            val rewriter = OpenCodeGoRewriter(
+                keyProvider = { "sk-test" },
+                baseUrl = "http://127.0.0.1:${server.localPort}",
+                allowLoopbackHttp = true,
+                firstTokenTimeoutMs = 150L,
+            )
+            val outcome = rewriter.completeText(
+                systemPrompt = "Polish",
+                userPrompt = "texto prueba",
+                maxTokens = 640,
+                temperature = 0.2,
+                budgetMs = 3_000L,
+                readMs = 2_000,
+                firstTokenMs = 150L,
+                stream = true,
+                connectMs = 2_000,
+            )
+            worker.join(2_000L)
+            assertEquals(CompletionOutcome.Ok("Texto final."), outcome)
+        }
+    }
+
+    @Test fun completeTextHonorsLongerCustomTimeoutsOverDefaultDictationCap() {
+        LoopbackServer { req, _ ->
+            if (req.path == "/chat/completions") {
+                StubReply(200, """{"choices":[{"message":{"content":"Texto mejorado."}}]}""", delayMs = 280L)
+            } else {
+                StubReply(404, "{}")
+            }
+        }.use { server ->
+            val rewriter = OpenCodeGoRewriter(
+                keyProvider = { "sk-test" },
+                baseUrl = server.baseUrl,
+                allowLoopbackHttp = true,
+                connectTimeoutMs = 100,
+                readTimeoutMs = 100,
+                totalBudgetMs = 150L,
+                firstTokenTimeoutMs = 100L,
+            )
+            val outcome = rewriter.completeText(
+                systemPrompt = "Polish",
+                userPrompt = "texto original",
+                maxTokens = 640,
+                temperature = 0.2,
+                budgetMs = 3_000L,
+                readMs = 2_000,
+                firstTokenMs = 2_000L,
+                stream = true,
+                connectMs = 2_000,
+            )
+            assertEquals(CompletionOutcome.Ok("Texto mejorado."), outcome)
+        }
+    }
+
 }
