@@ -1,0 +1,157 @@
+package ly.anoma.hex.sensory
+
+import android.content.Context
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.view.HapticFeedbackConstants
+import android.view.View
+
+/** Semantic role of a keyboard key used to differentiate haptics and synthesized sounds. */
+enum class KeyRole {
+    Letter,
+    Modifier,
+    Space,
+    Enter,
+    Delete,
+    WordDelete,
+    LongPress,
+    Emoji,
+    Action,
+}
+
+/** Single primitive step inside a [HapticStepSpec] composition. */
+data class HapticPrimitive(
+    val primitiveId: Int,
+    val scale: Float,
+    val delayMs: Int = 0,
+)
+
+/** Planned haptic composition and view-level fallback constant for a key event. */
+data class HapticStepSpec(
+    val enabled: Boolean,
+    val primitives: List<HapticPrimitive>,
+    val fallbackFeedbackConstant: Int,
+) {
+    val primaryScale: Float get() = primitives.firstOrNull()?.scale ?: 0f
+}
+
+/** Pure JVM planner mapping [KeyRole] and [HapticIntensity] to primitive vibration specs. */
+object HapticPlanner {
+    private const val MIN_SCALE = 0.05f
+    private const val MAX_SCALE = 1.0f
+
+    fun plan(role: KeyRole, intensity: HapticIntensity): HapticStepSpec {
+        if (intensity == HapticIntensity.Off) {
+            return HapticStepSpec(
+                enabled = false,
+                primitives = emptyList(),
+                fallbackFeedbackConstant = HapticFeedbackConstants.KEYBOARD_TAP,
+            )
+        }
+
+        val fallback = if (role == KeyRole.LongPress) {
+            HapticFeedbackConstants.LONG_PRESS
+        } else {
+            HapticFeedbackConstants.KEYBOARD_TAP
+        }
+
+        val primitives = when (role) {
+            KeyRole.WordDelete -> listOf(
+                HapticPrimitive(
+                    primitiveId = VibrationEffect.Composition.PRIMITIVE_TICK,
+                    scale = clampScale(0.65f * intensity.scale),
+                    delayMs = 0,
+                ),
+                HapticPrimitive(
+                    primitiveId = VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
+                    scale = clampScale(0.85f * intensity.scale),
+                    delayMs = 28,
+                ),
+            )
+            else -> {
+                val (primitiveId, roleGain) = when (role) {
+                    KeyRole.Letter -> VibrationEffect.Composition.PRIMITIVE_TICK to 0.62f
+                    KeyRole.Emoji -> VibrationEffect.Composition.PRIMITIVE_TICK to 0.68f
+                    KeyRole.Delete -> VibrationEffect.Composition.PRIMITIVE_TICK to 0.72f
+                    KeyRole.Modifier -> VibrationEffect.Composition.PRIMITIVE_LOW_TICK to 0.78f
+                    KeyRole.Space -> VibrationEffect.Composition.PRIMITIVE_LOW_TICK to 0.85f
+                    KeyRole.Enter -> VibrationEffect.Composition.PRIMITIVE_LOW_TICK to 0.95f
+                    KeyRole.Action -> VibrationEffect.Composition.PRIMITIVE_CLICK to 0.88f
+                    KeyRole.LongPress -> VibrationEffect.Composition.PRIMITIVE_CLICK to 0.92f
+                    KeyRole.WordDelete -> error("Handled above")
+                }
+                listOf(
+                    HapticPrimitive(
+                        primitiveId = primitiveId,
+                        scale = clampScale(roleGain * intensity.scale),
+                        delayMs = 0,
+                    ),
+                )
+            }
+        }
+
+        return HapticStepSpec(
+            enabled = true,
+            primitives = primitives,
+            fallbackFeedbackConstant = fallback,
+        )
+    }
+
+    private fun clampScale(value: Float): Float = value.coerceIn(MIN_SCALE, MAX_SCALE)
+}
+
+/**
+ * Executes low-latency haptic feedback for IME keys using API 31+ vibration primitives
+ * with automatic fallback to [View.performHapticFeedback] when primitives or permission are unavailable.
+ */
+class HapticEngine(context: Context) {
+    private val vibrator: Vibrator? = runCatching {
+        context.applicationContext.getSystemService(VibratorManager::class.java)?.defaultVibrator
+    }.getOrNull()
+
+    private val primitivesSupported: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val v = vibrator ?: return@lazy false
+        runCatching {
+            v.hasVibrator() && v.areAllPrimitivesSupported(
+                VibrationEffect.Composition.PRIMITIVE_TICK,
+                VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
+                VibrationEffect.Composition.PRIMITIVE_CLICK,
+            )
+        }.getOrDefault(false)
+    }
+
+    @Volatile
+    private var permissionDenied = false
+
+    fun perform(view: View?, role: KeyRole, intensity: HapticIntensity, enabled: Boolean) {
+        if (!enabled || intensity == HapticIntensity.Off) return
+
+        val spec = HapticPlanner.plan(role, intensity)
+        if (!spec.enabled) return
+
+        val activeVibrator = vibrator
+        if (intensity == HapticIntensity.System ||
+            !primitivesSupported ||
+            permissionDenied ||
+            activeVibrator == null
+        ) {
+            view?.performHapticFeedback(spec.fallbackFeedbackConstant)
+            return
+        }
+
+        try {
+            val composition = VibrationEffect.startComposition()
+            for (step in spec.primitives) {
+                composition.addPrimitive(step.primitiveId, step.scale, step.delayMs)
+            }
+            activeVibrator.vibrate(composition.compose())
+        } catch (_: SecurityException) {
+            // VIBRATE permission may be absent in host manifests; avoid repeating failing Binder IPC.
+            permissionDenied = true
+            view?.performHapticFeedback(spec.fallbackFeedbackConstant)
+        } catch (_: Throwable) {
+            view?.performHapticFeedback(spec.fallbackFeedbackConstant)
+        }
+    }
+}

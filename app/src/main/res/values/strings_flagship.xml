@@ -1,0 +1,20 @@
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="media_tab_clipboard">Portapapeles</string>
+    <string name="emoji_category_favorites">Favoritos</string>
+    <string name="emoji_favorite_add">Agregar a favoritos</string>
+    <string name="emoji_favorite_remove">Quitar de favoritos</string>
+    <string name="emoji_favorite_added">Agregado a favoritos</string>
+    <string name="emoji_favorite_removed">Quitado de favoritos</string>
+    <string name="media_kitchen_failed">Esta app no admite stickers PNG</string>
+    <string name="keyboard_ai_trigger">Asistente IA</string>
+    <string name="keyboard_ai_empty_target">Escribe o selecciona texto para usar IA</string>
+    <string name="keyboard_ai_modified_cancelled">Texto modificado; reescritura cancelada</string>
+    <string name="keyboard_otp_pill">OTP: %1$s</string>
+    <string name="keyboard_menu_ai_bar">Barra IA de texto</string>
+    <string name="keyboard_menu_edit_pad">Panel de edición</string>
+    <string name="keyboard_menu_clipboard">Portapapeles</string>
+    <string name="keyboard_onehanded_flip">Cambiar de lado</string>
+    <string name="keyboard_onehanded_expand">Teclado completo</string>
+    <string name="keyboard_onehanded_edit_pad">Editor de cursor</string>
+    <string name="keyboard_onehanded_clipboard">Portapapeles</string>
+</resources>

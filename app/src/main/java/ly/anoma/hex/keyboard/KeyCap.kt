@@ -18,20 +18,38 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
 import ly.anoma.hex.R
-import ly.anoma.hex.useInter
+import ly.anoma.hex.sensory.HapticEngine
+import ly.anoma.hex.sensory.HapticIntensity
+import ly.anoma.hex.sensory.KeyCapCraft
+import ly.anoma.hex.sensory.KeyFont
+import ly.anoma.hex.sensory.KeyFontResolver
+import ly.anoma.hex.sensory.KeyRole
+import ly.anoma.hex.sensory.KeySoundEngine
+import ly.anoma.hex.sensory.SensoryPreferences
+import ly.anoma.hex.sensory.SoundProfile
 import kotlin.math.roundToInt
 
 /** One key. The whole view is its touch target; its padding places the drawn keycap (KeyRowLayout sets it).
  * On Classic the keycap is a box that darkens when pressed. On the flat themes it has no box at all: its
  * glyphs (the label, an icon, the space line) turn to the active colour and grow a tenth, and a thin accent
  * line grows under them, as it goes down; they ease back as it lifts. */
-internal class KeyCap(context: Context, fill: Int, description: String, private val haptics: () -> Boolean,
-                      private val look: KeyboardLook, click: () -> Unit) : FrameLayout(context) {
+internal class KeyCap(
+    context: Context,
+    fill: Int,
+    description: String,
+    private val haptics: () -> Boolean,
+    private val look: KeyboardLook,
+    click: () -> Unit,
+    private val sensoryPrefs: SensoryPreferences? = null,
+    private val hapticEngine: HapticEngine? = null,
+    private val keySoundEngine: KeySoundEngine? = null,
+) : FrameLayout(context) {
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private val audioManager: AudioManager? = context.getSystemService(AudioManager::class.java)
     private var fillColor = fill
     private val isTransparent = fill == android.graphics.Color.TRANSPARENT
     private val isModifier = !isTransparent && fill == look.modifier && look.modifier != look.key
+    var role: KeyRole = KeyRole.Letter
     var label: TextView? = null
     val face = FrameLayout(context)
     /** The system's key click this key plays as it goes down, when the system's Touch sounds are on. */
@@ -75,14 +93,27 @@ internal class KeyCap(context: Context, fill: Int, description: String, private 
         } else {
             0
         }
-        fun shape(color: Int) = GradientDrawable().apply {
-            cornerRadius = radius
-            setColor(color)
-            if (strokePx > 0) setStroke(strokePx, look.panelEdge)
-        }
         val paints = StateListDrawable()
-        paints.addState(intArrayOf(android.R.attr.state_pressed), shape(look.pressed))
-        paints.addState(intArrayOf(), shape(fillColor))
+        if (look.keyStyle == KeyStyle.OutlinedGlass) {
+            val pressedEdge = if (look.lightGlyphs) 0x55FFFFFF else 0x80FFFFFF.toInt()
+            val restEdge = if (look.lightGlyphs) 0x38FFFFFF else 0x66FFFFFF
+            paints.addState(
+                intArrayOf(android.R.attr.state_pressed),
+                KeyCapCraft.createGlassKeyDrawable(look.pressed, look.panelEdge, pressedEdge, radius, maxOf(1, strokePx)),
+            )
+            paints.addState(
+                intArrayOf(),
+                KeyCapCraft.createGlassKeyDrawable(fillColor, look.panelEdge, restEdge, radius, maxOf(1, strokePx)),
+            )
+        } else {
+            fun shape(color: Int) = GradientDrawable().apply {
+                cornerRadius = radius
+                setColor(color)
+                if (strokePx > 0) setStroke(strokePx, look.panelEdge)
+            }
+            paints.addState(intArrayOf(android.R.attr.state_pressed), shape(look.pressed))
+            paints.addState(intArrayOf(), shape(fillColor))
+        }
         face.background = paints
     }
 
@@ -159,18 +190,32 @@ internal class KeyCap(context: Context, fill: Int, description: String, private 
     override fun setPressed(pressed: Boolean) {
         val changed = pressed != isPressed
         super.setPressed(pressed)
-        if (look.flat && changed) animateTo(if (pressed) 1f else 0f)
+        if (look.flat) {
+            if (changed) animateTo(if (pressed) 1f else 0f)
+        } else if (!isTransparent && changed) {
+            KeyCapCraft.animatePressScale(face, pressed, sensoryPrefs?.keySpringEnabled ?: true)
+        }
     }
-    override fun onDetachedFromWindow() { animator?.cancel(); super.onDetachedFromWindow() }
+    override fun onDetachedFromWindow() { animator?.cancel(); face.animate().cancel(); super.onDetachedFromWindow() }
 
     private fun vibrates() = vibrates(context, haptics())
-    // A tap as each key goes down, as on Gboard. The click is the system's own, so it follows Touch
-    // sounds as iPhone Hex's follows Keyboard clicks (AudioManager.playSoundEffect checks the setting).
+    // A tap as each key goes down, as on Gboard. Mechanical sound profiles replace system click when enabled.
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
             downAt = event.eventTime
-            if (vibrates()) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-            audioManager?.playSoundEffect(sound)
+            val sensory = sensoryPrefs
+            val hEngine = hapticEngine
+            if (hEngine != null && sensory != null) {
+                hEngine.perform(this, role, sensory.hapticIntensity, vibrates())
+            } else if (vibrates()) {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            }
+            val sEngine = keySoundEngine
+            if (sEngine != null && sensory != null && sensory.soundProfile != SoundProfile.Off) {
+                sEngine.play(role, sensory.soundProfile, sensory.soundVolume)
+            } else {
+                audioManager?.playSoundEffect(sound)
+            }
         }
         if (event.actionMasked == MotionEvent.ACTION_UP) liftAt = event.eventTime
         return super.dispatchTouchEvent(event)
@@ -178,6 +223,8 @@ internal class KeyCap(context: Context, fill: Int, description: String, private 
     /** A key that acts as it lifts lifted: Gboard's second, lighter tick, only after a press of
      * [KeyboardMetrics.RELEASE_TICK_MS] or more (Gboard: none at 190 ms, one at 200 ms). */
     fun typedOnLift() {
+        val intensity = sensoryPrefs?.hapticIntensity
+        if (intensity == HapticIntensity.Off) return
         if (liftAt - downAt >= KeyboardMetrics.RELEASE_TICK_MS && vibrates())
             performHapticFeedback(HapticFeedbackConstants.KEYBOARD_RELEASE)
     }
@@ -186,7 +233,10 @@ internal class KeyCap(context: Context, fill: Int, description: String, private 
     fun hint(text: String?) {
         if (text == null || look.flat) { hint?.visibility = GONE; return }
         val h = hint ?: TextView(context).apply {
-            textSize = 9.5f * look.fit(context).glyph; useInter(500); includeFontPadding = false; setTextColor(look.quiet)
+            textSize = 9.5f * look.fit(context).glyph
+            KeyFontResolver.apply(this, sensoryPrefs?.keyFont ?: KeyFont.Inter, 500)
+            includeFontPadding = false
+            setTextColor(look.quiet)
             val d = resources.displayMetrics.density
             face.addView(this, LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { topMargin = (3 * d).roundToInt(); marginEnd = (4.5f * d).roundToInt() })
         }.also { hint = it }
@@ -248,8 +298,15 @@ private object KeyboardVibration {
     }
 }
 
-/** Builds keys with the keyboard's look and haptics setting. */
-internal class KeyCaps(private val context: Context, val look: KeyboardLook, private val haptics: () -> Boolean) {
+/** Builds keys with the keyboard's look, sensory preferences, and haptics setting. */
+internal class KeyCaps(
+    private val context: Context,
+    val look: KeyboardLook,
+    private val haptics: () -> Boolean,
+    private val sensoryPrefs: SensoryPreferences? = null,
+    private val hapticEngine: HapticEngine? = null,
+    private val keySoundEngine: KeySoundEngine? = null,
+) {
     private fun dp(value: Int) = (value * context.resources.displayMetrics.density).roundToInt()
     private fun dp(value: Float) = (value * context.resources.displayMetrics.density).roundToInt()
     val flat get() = look.flat
@@ -268,12 +325,23 @@ internal class KeyCaps(private val context: Context, val look: KeyboardLook, pri
     fun caption(s: String) = if (flat && s.length > 1) s.removePrefix("?") else s
 
     fun cap(s: String, desc: String, fill: Int = key, sp: Float = 26f, click: () -> Unit): KeyCap {
-        val c = KeyCap(context, fill, desc, haptics, look, click)
+        val c = KeyCap(context, fill, desc, haptics, look, click, sensoryPrefs, hapticEngine, keySoundEngine)
         // Punctuation keeps its size and a heavier stroke: at a letter's lightness a comma all but vanishes.
         val mark = s.length == 1 && !s[0].isLetterOrDigit()
+        val weight = if (!flat) {
+            if (sp >= 20f) 400 else 500
+        } else if (s == ".") {
+            KeyCap.PERIOD_WEIGHT
+        } else if (mark) {
+            450
+        } else if (sp >= 20f) {
+            KeyCap.LETTER_WEIGHT
+        } else {
+            450
+        }
         c.label = TextView(context).apply {
             text = caption(s); textSize = size(sp, mark, s.length != 1) * (if (flat && s == ".") KeyCap.PERIOD_SCALE else 1f)
-            useInter(if (!flat) (if (sp >= 20f) 400 else 500) else if (s == ".") KeyCap.PERIOD_WEIGHT else if (mark) 450 else if (sp >= 20f) KeyCap.LETTER_WEIGHT else 450)
+            KeyFontResolver.apply(this, sensoryPrefs?.keyFont ?: KeyFont.Inter, weight)
             if (flat && sp < 20f) letterSpacing = 0.08f
             gravity = Gravity.CENTER; includeFontPadding = false
             maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setTextColor(ink)
@@ -286,7 +354,7 @@ internal class KeyCaps(private val context: Context, val look: KeyboardLook, pri
         return c
     }
     fun icon(res: Int, desc: String, fill: Int, click: () -> Unit, tint: Int = ink, size: Int = 24): KeyCap {
-        val c = KeyCap(context, fill, desc, haptics, look, click)
+        val c = KeyCap(context, fill, desc, haptics, look, click, sensoryPrefs, hapticEngine, keySoundEngine)
         val image = GlyphImage(context, look.shadow).apply {
             setImageResource(res); imageTintList = ColorStateList.valueOf(tint)
         }

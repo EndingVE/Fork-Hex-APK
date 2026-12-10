@@ -1,0 +1,74 @@
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <!-- Wave 2 Flagship Settings (Emojis, Sensory, Snippets, Smart Clipboard). -->
+    <string name="flagship_entry_emojis_title">Emojis &amp; Packs</string>
+    <string name="flagship_entry_sensory_title">Sensory &amp; Layout</string>
+    <string name="flagship_summary_number_row">Fila 1–0</string>
+
+    <!-- Snippets (;atajos) -->
+    <string name="flagship_snippets_title">Snippets (;atajos)</string>
+    <string name="flagship_snippets_subtitle">Expande atajos ;palabra al instante mientras escribes</string>
+    <string name="flagship_snippets_empty">Aún no tienes atajos personalizados</string>
+    <string name="flagship_snippets_trigger_hint">;atajo (ej. ;dir)</string>
+    <string name="flagship_snippets_expansion_hint">Texto completo a insertar…</string>
+    <string name="flagship_snippets_trigger_invalid">Usa 2–24 caracteres (letras a–z, números o _)</string>
+    <string name="flagship_snippets_trigger_preview">Se activará al escribir ;%1$s</string>
+    <string name="flagship_snippets_add">Agregar</string>
+    <string name="flagship_snippets_delete">Eliminar</string>
+    <string name="flagship_snippets_quick_data_note">Tus Datos rápidos también se expanden al escribir ;cedula, ;correo, ;cuenta o ;telefono.</string>
+
+    <!-- Smart Clipboard -->
+    <string name="flagship_clipboard_title">Portapapeles inteligente</string>
+    <string name="flagship_clipboard_summary">Fijados: %1$d · Recientes: %2$d</string>
+    <string name="flagship_clipboard_privacy">Recientes solo en RAM, se borran tras 60 min; contraseñas y clips sensibles se ignoran automáticamente</string>
+    <string name="flagship_clipboard_clear_recents">Borrar recientes</string>
+    <string name="flagship_clipboard_clear_pinned">Borrar fijados</string>
+    <string name="flagship_clipboard_confirm_pinned_title">¿Borrar todos los clips fijados?</string>
+    <string name="flagship_clipboard_confirm_pinned_body">Se eliminarán los %1$d clips guardados de este dispositivo.</string>
+    <string name="flagship_clipboard_cancel">Cancelar</string>
+    <string name="flagship_clipboard_recents_cleared">Recientes borrados</string>
+    <string name="flagship_clipboard_pinned_cleared">Fijados borrados</string>
+
+    <!-- Page: Emojis & Packs -->
+    <string name="flagship_emojis_preview_title">Vista previa en vivo</string>
+    <string name="flagship_emojis_preview_fallback">Mostrando fuente del sistema hasta instalar el paquete seleccionado</string>
+    <string name="flagship_emojis_ergonomics_title">Cuadrícula y tamaño</string>
+    <string name="flagship_emojis_columns_title">Columnas</string>
+    <string name="flagship_emojis_columns_note">Cantidad de emojis por fila en el panel</string>
+    <string name="flagship_emojis_size_title">Tamaño</string>
+    <string name="flagship_emojis_size_note">Tamaño visual de cada emoji (sp)</string>
+    <string name="flagship_emojis_kitchen_title">Emoji Kitchen</string>
+    <string name="flagship_emojis_kitchen_note">Muestra mezclas de stickers combinando 2 emojis al escribir</string>
+    <string name="flagship_emojis_packs_title">Paquetes de emojis</string>
+    <string name="flagship_emojis_packs_note">Toca un paquete instalado para activarlo en el teclado</string>
+    <string name="flagship_emojis_download">Descargar</string>
+    <string name="flagship_emojis_cancel">Cancelar</string>
+    <string name="flagship_emojis_delete">Eliminar</string>
+    <string name="flagship_emojis_installed">Instalado</string>
+    <string name="flagship_emojis_active">Activo</string>
+    <string name="flagship_emojis_custom_title">Importar fuente .ttf / .otf propia</string>
+    <string name="flagship_emojis_custom_note">Compatible con fuentes a color OpenType (COLR/CPAL, CBDT/CBLC o sbix)</string>
+    <string name="flagship_emojis_custom_import">Elegir archivo .ttf / .otf</string>
+    <string name="flagship_emojis_custom_importing">Validando fuente…</string>
+    <string name="flagship_emojis_custom_use">Usar fuente propia</string>
+    <string name="flagship_emojis_custom_remove">Quitar fuente</string>
+    <string name="flagship_emojis_custom_installed">Fuente personalizada instalada</string>
+
+    <!-- Page: Sensory & Layout -->
+    <string name="flagship_sensory_haptics_title">Háptica avanzada</string>
+    <string name="flagship_sensory_haptics_note">Toca un nivel para sentir una prueba en vivo</string>
+    <string name="flagship_sensory_sound_title">Sonido mecánico</string>
+    <string name="flagship_sensory_sound_note">Audio sintetizado local · toca un perfil para escucharlo</string>
+    <string name="flagship_sensory_volume_title">Volumen de teclas</string>
+    <string name="flagship_sensory_effects_title">Efectos visuales &amp; Teclas</string>
+    <string name="flagship_sensory_liquid_glass_title">Liquid Glass reactivo</string>
+    <string name="flagship_sensory_liquid_glass_note">Halo especular sutil que sigue el dedo al escribir o deslizar</string>
+    <string name="flagship_sensory_key_spring_title">Micro-resortes de teclas</string>
+    <string name="flagship_sensory_key_spring_note">Compresión táctil suave al pulsar keycaps</string>
+    <string name="flagship_sensory_key_font_title">Fuente de teclas</string>
+    <string name="flagship_sensory_key_font_note">Tipografía de letras y símbolos en el teclado</string>
+    <string name="flagship_sensory_layout_title">Ergonomía de pantalla grande</string>
+    <string name="flagship_sensory_number_row_title">Fila de números dedicada</string>
+    <string name="flagship_sensory_number_row_note">Muestra 1–0 encima de las letras</string>
+    <string name="flagship_sensory_one_handed_title">Modo una mano</string>
+    <string name="flagship_sensory_one_handed_note">Alinea el teclado para alcanzar todas las teclas con el pulgar</string>
+</resources>

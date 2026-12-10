@@ -1,0 +1,447 @@
+package ly.anoma.hex.productivity
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.View
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import ly.anoma.hex.R
+import ly.anoma.hex.keyboard.KeyboardLook
+import ly.anoma.hex.useInter
+import kotlin.math.roundToInt
+
+/**
+ * Text-editing & cursor trackpad panel styled with [KeyboardLook].
+ * Features a 2D trackpad surface on the left/center and a compact action grid on the right + bottom.
+ */
+@SuppressLint("ViewConstructor")
+internal class EditPadView(
+    context: Context,
+    private var look: KeyboardLook,
+    private val listener: Listener,
+) : LinearLayout(context) {
+
+    interface Listener {
+        fun onMoveCursor(dx: Int, dy: Int, selecting: Boolean)
+        fun onSelectAll()
+        fun onCut()
+        fun onCopy()
+        fun onPaste()
+        fun onHome()
+        fun onEnd()
+        fun onUndo()
+        fun onBackspace()
+        fun onClose()
+    }
+
+    private val density = resources.displayMetrics.density
+    private fun dp(value: Int) = (value * density).roundToInt()
+    private val fit get() = look.fit(context)
+
+    private var selecting = false
+
+    private val topSection = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+    }
+    private val trackpad = TrackpadSurface(context)
+    private val sideGrid = LinearLayout(context).apply {
+        orientation = VERTICAL
+    }
+    private val bottomBar = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+    }
+
+    private lateinit var selectBtn: TextView
+    private lateinit var selectAllBtn: TextView
+    private lateinit var copyBtn: TextView
+    private lateinit var cutBtn: TextView
+    private lateinit var pasteBtn: TextView
+    private lateinit var undoBtn: TextView
+    private lateinit var homeBtn: TextView
+    private lateinit var endBtn: TextView
+    private lateinit var backspaceBtn: ImageView
+    private lateinit var abcBtn: TextView
+
+    private val actionButtons = ArrayList<TextView>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var backspaceRepeating = false
+    private val backspaceRepeatRunnable = object : Runnable {
+        override fun run() {
+            if (!backspaceRepeating) return
+            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            listener.onBackspace()
+            mainHandler.postDelayed(this, BACKSPACE_REPEAT_MS)
+        }
+    }
+
+    init {
+        orientation = VERTICAL
+        setPadding(dp(6), dp(6), dp(6), dp(6))
+        buildUi()
+        applyLook(look)
+    }
+
+    private fun buildUi() {
+        // Left/center (weight 1.6): 2D Trackpad surface
+        topSection.addView(trackpad, LayoutParams(0, LayoutParams.MATCH_PARENT, 1.6f))
+
+        // Right (weight 1.0): 3 rows x 2 columns compact action grid
+        val gap = dp(6)
+        sideGrid.apply {
+            val row1 = LinearLayout(context).apply { orientation = HORIZONTAL }
+            val row2 = LinearLayout(context).apply { orientation = HORIZONTAL }
+            val row3 = LinearLayout(context).apply { orientation = HORIZONTAL }
+
+            selectBtn = makeButton("Selec") {
+                selecting = !selecting
+                paintSelectState()
+                trackpad.invalidate()
+            }
+            selectAllBtn = makeButton("Todo") { listener.onSelectAll() }
+            copyBtn = makeButton("Copiar") { listener.onCopy() }
+            cutBtn = makeButton("Cortar") { listener.onCut() }
+            pasteBtn = makeButton("Pegar") { listener.onPaste() }
+            undoBtn = makeButton("Deshacer") { listener.onUndo() }
+
+            row1.addView(selectBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = gap })
+            row1.addView(selectAllBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+
+            row2.addView(copyBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = gap })
+            row2.addView(cutBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+
+            row3.addView(pasteBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = gap })
+            row3.addView(undoBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+
+            addView(row1, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply { bottomMargin = gap })
+            addView(row2, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply { bottomMargin = gap })
+            addView(row3, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        }
+        topSection.addView(sideGrid, LayoutParams(0, LayoutParams.MATCH_PARENT, 1.0f).apply { marginStart = gap })
+        addView(topSection, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // Bottom bar: Inicio, Fin, ⌫, ABC
+        homeBtn = makeButton("Inicio") { listener.onHome() }
+        endBtn = makeButton("Fin") { listener.onEnd() }
+        backspaceBtn = makeBackspaceButton()
+        abcBtn = makeButton("ABC") { listener.onClose() }
+
+        bottomBar.addView(homeBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = gap })
+        bottomBar.addView(endBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = gap })
+        bottomBar.addView(backspaceBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = gap })
+        bottomBar.addView(abcBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+
+        val bottomH = (44f * fit.key * density).roundToInt().coerceAtLeast(dp(38))
+        addView(bottomBar, LayoutParams(LayoutParams.MATCH_PARENT, bottomH).apply { topMargin = gap })
+    }
+
+    private fun makeButton(label: String, onClick: () -> Unit): TextView {
+        val tv = TextView(context).apply {
+            text = label
+            textSize = 12.5f * fit.glyph
+            useInter(550)
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            maxLines = 1
+            isFocusable = true
+            setPadding(dp(4), dp(2), dp(4), dp(2))
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onClick()
+            }
+            attachPressState(this)
+        }
+        actionButtons.add(tv)
+        return tv
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun makeBackspaceButton(): ImageView {
+        return ImageView(context).apply {
+            setImageResource(R.drawable.ic_delete)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = "Borrar"
+            isFocusable = true
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setOnTouchListener { v, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        paintButtonBackground(v, pressed = true, isModifier = true)
+                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        listener.onBackspace()
+                        backspaceRepeating = true
+                        mainHandler.removeCallbacks(backspaceRepeatRunnable)
+                        mainHandler.postDelayed(backspaceRepeatRunnable, BACKSPACE_INITIAL_DELAY_MS)
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        stopBackspaceRepeat()
+                        paintButtonBackground(v, pressed = false, isModifier = true)
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+    }
+
+    fun cancelGestures() {
+        stopBackspaceRepeat()
+        if (::backspaceBtn.isInitialized) {
+            paintButtonBackground(backspaceBtn, pressed = false, isModifier = true)
+        }
+    }
+
+    private fun stopBackspaceRepeat() {
+        backspaceRepeating = false
+        mainHandler.removeCallbacks(backspaceRepeatRunnable)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachPressState(view: View) {
+        view.setOnTouchListener { v, event ->
+            val isMod = v === abcBtn
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (v === selectBtn && selecting) {
+                        paintSelectState()
+                    } else {
+                        paintButtonBackground(v, pressed = true, isModifier = isMod)
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (v === selectBtn) {
+                        paintSelectState()
+                    } else {
+                        paintButtonBackground(v, pressed = false, isModifier = isMod)
+                    }
+                }
+            }
+            false
+        }
+    }
+
+    fun resetSelectionMode() {
+        if (!selecting) return
+        selecting = false
+        paintSelectState()
+        trackpad.invalidate()
+    }
+
+    fun applyLook(nextLook: KeyboardLook) {
+        look = nextLook
+        for (btn in actionButtons) {
+            if (btn === selectBtn) continue
+            val isMod = btn === abcBtn
+            btn.setTextColor(if (isMod) look.active else look.panelInk)
+            look.shadowed(btn)
+            paintButtonBackground(btn, pressed = false, isModifier = isMod)
+        }
+        backspaceBtn.imageTintList = ColorStateList.valueOf(look.active)
+        paintButtonBackground(backspaceBtn, pressed = false, isModifier = true)
+        paintSelectState()
+        trackpad.applyLook(nextLook)
+    }
+
+    private fun paintSelectState() {
+        if (selecting) {
+            selectBtn.setTextColor(look.active)
+            selectBtn.background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(look.highlight)
+                setStroke(maxOf(1, dp(1)), look.accent)
+            }
+        } else {
+            selectBtn.setTextColor(look.panelInk)
+            paintButtonBackground(selectBtn, pressed = false, isModifier = false)
+        }
+        look.shadowed(selectBtn)
+    }
+
+    private fun paintButtonBackground(view: View, pressed: Boolean, isModifier: Boolean) {
+        val fill = when {
+            pressed -> if (look.pressed != 0) look.pressed else look.highlight
+            isModifier -> if (look.modifier != 0) look.modifier else look.panelEdge
+            else -> if (look.keyFill != 0) look.keyFill else look.panel
+        }
+        val stroke = if (look.keyStroke != 0) look.keyStroke else look.panelEdge
+        view.background = GradientDrawable().apply {
+            cornerRadius = dp(8).toFloat()
+            setColor(fill)
+            setStroke(maxOf(1, dp(1)), stroke)
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        stopBackspaceRepeat()
+    }
+
+    private inner class TrackpadSurface(context: Context) : View(context) {
+        private val stepX = STEP_X_DP * density
+        private val stepY = STEP_Y_DP * density
+
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+        }
+        private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+        }
+        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+        }
+
+        private var lastX = 0f
+        private var lastY = 0f
+        private var accumX = 0f
+        private var accumY = 0f
+        private var touchActive = false
+        private var thumbX = 0f
+        private var thumbY = 0f
+        private var rippleAlpha = 0
+
+        init {
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Superficie táctil para mover el cursor"
+        }
+
+        fun applyLook(nextLook: KeyboardLook) {
+            bgPaint.color = nextLook.panel
+            borderPaint.color = nextLook.panelEdge
+            borderPaint.strokeWidth = maxOf(1f, density)
+            guidePaint.color = withAlpha(nextLook.quiet, 0.24f)
+            guidePaint.strokeWidth = maxOf(1f, density)
+            dotPaint.color = withAlpha(nextLook.quiet, 0.35f)
+            invalidate()
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    lastX = event.x
+                    lastY = event.y
+                    accumX = 0f
+                    accumY = 0f
+                    touchActive = true
+                    thumbX = event.x.coerceIn(0f, width.toFloat())
+                    thumbY = event.y.coerceIn(0f, height.toFloat())
+                    rippleAlpha = 110
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.x - lastX
+                    val dy = event.y - lastY
+                    lastX = event.x
+                    lastY = event.y
+                    accumX += dx
+                    accumY += dy
+
+                    thumbX = event.x.coerceIn(0f, width.toFloat())
+                    thumbY = event.y.coerceIn(0f, height.toFloat())
+
+                    val stepsX = (accumX / stepX).toInt()
+                    val stepsY = (accumY / stepY).toInt()
+                    if (stepsX != 0 || stepsY != 0) {
+                        accumX -= stepsX * stepX
+                        accumY -= stepsY * stepY
+                        rippleAlpha = 180
+                        performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
+                        listener.onMoveCursor(stepsX, stepsY, selecting)
+                    } else if (rippleAlpha > 60) {
+                        rippleAlpha = (rippleAlpha - 12).coerceAtLeast(60)
+                    }
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    touchActive = false
+                    accumX = 0f
+                    accumY = 0f
+                    rippleAlpha = 0
+                    invalidate()
+                    return true
+                }
+            }
+            return super.onTouchEvent(event)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+
+            val radius = 12f * density
+            val inset = maxOf(1f, density * 0.5f)
+            canvas.drawRoundRect(inset, inset, w - inset, h - inset, radius, radius, bgPaint)
+
+            borderPaint.color = if (selecting) look.accent else look.panelEdge
+            canvas.drawRoundRect(inset, inset, w - inset, h - inset, radius, radius, borderPaint)
+
+            // Center crosshair & subtle 3x3 guide dots
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            val arm = 10f * density
+            canvas.drawLine(cx - arm, cy, cx + arm, cy, guidePaint)
+            canvas.drawLine(cx, cy - arm, cx, cy + arm, guidePaint)
+
+            val dotR = 1.6f * density
+            val spacingX = w * 0.22f
+            val spacingY = h * 0.22f
+            for (gx in -1..1) {
+                for (gy in -1..1) {
+                    if (gx == 0 && gy == 0) continue
+                    canvas.drawCircle(cx + gx * spacingX, cy + gy * spacingY, dotR, dotPaint)
+                }
+            }
+
+            if (touchActive) {
+                val activeColor = if (selecting) look.accent else look.letter
+                thumbPaint.color = withAlpha(activeColor, 0.28f)
+                canvas.drawCircle(thumbX, thumbY, 16f * density, thumbPaint)
+                thumbPaint.color = withAlpha(activeColor, 0.85f)
+                canvas.drawCircle(thumbX, thumbY, 5f * density, thumbPaint)
+
+                if (rippleAlpha > 0) {
+                    ripplePaint.color = (activeColor and 0x00FFFFFF) or (rippleAlpha shl 24)
+                    ripplePaint.strokeWidth = 1.5f * density
+                    canvas.drawCircle(thumbX, thumbY, 24f * density, ripplePaint)
+                }
+            }
+        }
+
+        private fun withAlpha(color: Int, fraction: Float): Int {
+            val baseAlpha = (color ushr 24) and 0xFF
+            val scaled = ((if (baseAlpha == 0) 255 else baseAlpha) * fraction).roundToInt().coerceIn(0, 255)
+            return (color and 0x00FFFFFF) or (scaled shl 24)
+        }
+    }
+
+    companion object {
+        private const val STEP_X_DP = 14f
+        private const val STEP_Y_DP = 24f
+        private const val BACKSPACE_INITIAL_DELAY_MS = 400L
+        private const val BACKSPACE_REPEAT_MS = 50L
+    }
+}
