@@ -2,6 +2,7 @@ package ly.anoma.hex.keyboard
 
 import android.Manifest
 import android.app.ActivityManager
+import android.content.ClipboardManager
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.database.ContentObserver
@@ -17,7 +18,16 @@ import android.view.inputmethod.InputMethodManager
 import java.io.File
 import java.util.concurrent.Executors
 import ly.anoma.hex.R
+import ly.anoma.hex.ai.TextRewriteController
+import ly.anoma.hex.emoji.EmojiKitchenCatalog
+import ly.anoma.hex.emoji.EmojiKitchenClient
+import ly.anoma.hex.emoji.EmojiPreferences
 import ly.anoma.hex.media.GifCache
+import ly.anoma.hex.productivity.ClipboardStore
+import ly.anoma.hex.productivity.SnippetStore
+import ly.anoma.hex.sensory.HapticEngine
+import ly.anoma.hex.sensory.KeySoundEngine
+import ly.anoma.hex.sensory.SensoryPreferences
 import ly.anoma.hex.speech.AndroidApiKeyStore
 import ly.anoma.hex.speech.LearningConsolidator
 import ly.anoma.hex.speech.LocalSpeech
@@ -53,9 +63,20 @@ class HexKeyboard : InputMethodService() {
     private val words = Executors.newSingleThreadExecutor { Thread(it, "Hex personal words") }
     internal val learned by lazy { LearnedModel.shared(this) }
     internal val gifCache by lazy { GifCache() }
+    internal val emojiPrefs by lazy { EmojiPreferences(this) }
+    internal val sensoryPrefs by lazy { SensoryPreferences(this) }
+    internal val hapticEngine by lazy { HapticEngine(this) }
+    internal val keySoundEngine by lazy { KeySoundEngine(this) }
+    internal val kitchenClient by lazy { EmojiKitchenClient() }
+    internal val clipboardStore by lazy { ClipboardStore.shared(this) }
+    internal val snippetStore by lazy { SnippetStore.shared(this) }
+    internal val textRewriteController by lazy { TextRewriteController(this) }
     @Volatile internal var loadedEmojiLexicon: EmojiLexicon? = null
         private set
+    @Volatile internal var loadedKitchenCatalog: EmojiKitchenCatalog? = null
+        private set
     @Volatile private var emojiPredictor: EmojiPredictor? = null
+    private var clipboardManager: ClipboardManager? = null
     private var prewarmScheduled = false
     private var editorActive = false
     private val prewarmIdleHandler = MessageQueue.IdleHandler {
@@ -77,12 +98,24 @@ class HexKeyboard : InputMethodService() {
             main = Handler(Looper.getMainLooper()),
             learned = learned,
             emojiPredictor = { emojiPredictor },
+            snippetStore = snippetStore,
         )
     }
     private val typingChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == TypingPreferences.SUGGEST_SWEAR_WORDS) engine.swearWordsChanged()
         if (key == TypingPreferences.LEARNED_CLEARED_AT) words.execute { learned.clear() }
+        if (key == TypingPreferences.QUICK_DATA_CHANGED_AT) view?.post { view?.refreshClipboard() }
         if (key in ThemeSettings.KEYS) view?.post { refreshTheme() }
+    }
+    private val emojiPrefsChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key in EmojiPreferences.KEYS) view?.post { view?.refreshEmojiPrefs() }
+    }
+    private val sensoryPrefsChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key in SensoryPreferences.KEYS) view?.post { refreshSensory() }
+    }
+    private val primaryClipListener = ClipboardManager.OnPrimaryClipChangedListener {
+        val clip = runCatching { clipboardManager?.primaryClip }.getOrNull()
+        clipboardStore.observePrimaryClip(clip)
     }
     internal val previewAllowed get() = !engine.secure
 
@@ -91,6 +124,13 @@ class HexKeyboard : InputMethodService() {
         super.onCreate()
         GifCache.purgeShareFiles(cacheDir)
         getSharedPreferences("typing", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(typingChanged)
+        getSharedPreferences(EmojiPreferences.PREFS_NAME, MODE_PRIVATE)
+            .registerOnSharedPreferenceChangeListener(emojiPrefsChanged)
+        applicationContext.getSharedPreferences(SensoryPreferences.PREFS_NAME, MODE_PRIVATE)
+            .registerOnSharedPreferenceChangeListener(sensoryPrefsChanged)
+        clipboardManager = getSystemService(ClipboardManager::class.java)?.also { mgr ->
+            runCatching { mgr.addPrimaryClipChangedListener(primaryClipListener) }
+        }
         contentResolver.registerContentObserver(UserDictionary.Words.CONTENT_URI, true, dictionaryChanged)
         capture = MicCapture(
             recognizer = LocalSpeech(applicationContext),
@@ -113,6 +153,9 @@ class HexKeyboard : InputMethodService() {
                 loadedEmojiLexicon = lexicon
                 val store = EmojiFrequencyStore(File(noBackupFilesDir, "emoji_freq.tsv"))
                 emojiPredictor = EmojiPredictor(lexicon, store)
+            }
+            runCatching {
+                loadedKitchenCatalog = assets.open("emoji/kitchen_index.tsv").use(EmojiKitchenCatalog::load)
             }
         }
     }
@@ -154,11 +197,25 @@ class HexKeyboard : InputMethodService() {
         view?.status(capture.phase, idleHint())
     }
 
+    private fun refreshSensory() {
+        val shown = view ?: return
+        if (shown.canApplySensoryInPlace(sensoryPrefs)) {
+            shown.applySensoryInPlace()
+            return
+        }
+        shown.destroy()
+        setInputView(onCreateInputView())
+        engine.configureTyping(keepWord = true)
+        view?.status(capture.phase, idleHint())
+    }
+
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         editorActive = true
         nextEnglish = null
         capture.cancel() // Even a different field in the same app must not receive an old result.
+        view?.closeAiBar()
+        textRewriteController.onEditorChanged()
         engine.startInput(attribute)
     }
 
@@ -166,6 +223,8 @@ class HexKeyboard : InputMethodService() {
         super.onStartInputView(info, restarting)
         editorActive = true
         refreshTheme()
+        refreshSensory()
+        view?.refreshClipboard()
         view?.cancelGestures()
         engine.configureTyping()
         view?.status(capture.phase, idleHint())
@@ -314,6 +373,7 @@ class HexKeyboard : InputMethodService() {
     override fun onWindowHidden() {
         leaveEditor()
         gifCache.clearMemory()
+        kitchenClient.clearMemory()
         GifCache.purgeShareFiles(cacheDir)
         super.onWindowHidden()
     }
@@ -323,6 +383,7 @@ class HexKeyboard : InputMethodService() {
         if (level >= TRIM_MEMORY_RUNNING_LOW) {
             capture.trimMemory()
             gifCache.clearMemory()
+            kitchenClient.clearMemory()
             KeyboardLook.clearBitmapCache()
             AndroidApiKeyStore.invalidateCachedPlaintext()
         }
@@ -332,6 +393,12 @@ class HexKeyboard : InputMethodService() {
         cancelPrewarmIdle()
         learned.flushAsync()
         getSharedPreferences("typing", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(typingChanged)
+        getSharedPreferences(EmojiPreferences.PREFS_NAME, MODE_PRIVATE)
+            .unregisterOnSharedPreferenceChangeListener(emojiPrefsChanged)
+        applicationContext.getSharedPreferences(SensoryPreferences.PREFS_NAME, MODE_PRIVATE)
+            .unregisterOnSharedPreferenceChangeListener(sensoryPrefsChanged)
+        runCatching { clipboardManager?.removePrimaryClipChangedListener(primaryClipListener) }
+        clipboardManager = null
         contentResolver.unregisterContentObserver(dictionaryChanged)
         words.shutdownNow()
         view?.cancelGestures()
@@ -339,7 +406,11 @@ class HexKeyboard : InputMethodService() {
         view = null
         engine.surface = null
         capture.close()
+        keySoundEngine.release()
+        textRewriteController.onEditorChanged()
+        textRewriteController.setOnStateChanged {}
         gifCache.clearMemory()
+        kitchenClient.clearMemory()
         GifCache.purgeShareFiles(cacheDir)
         AndroidApiKeyStore.invalidateCachedPlaintext()
         super.onDestroy()

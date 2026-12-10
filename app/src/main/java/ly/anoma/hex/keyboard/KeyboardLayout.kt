@@ -120,9 +120,9 @@ internal object KeyboardMetrics {
     const val EMOJI_GROW = 124f
     const val MEDIA_HEADER = 40f
     const val MEDIA_CATEGORIES = 36f
-    const val MEDIA_EMOJI_CELL = 42f
-    const val MEDIA_EMOJI_TEXT = 22.5f
-    const val MEDIA_EMOJI_PAD = 9f
+    const val MEDIA_EMOJI_CELL = 46f
+    const val MEDIA_EMOJI_TEXT = 31f
+    const val MEDIA_EMOJI_PAD = 3f
     const val MEDIA_GIF_RADIUS = 10f
     const val MEDIA_SEARCH_ROWS = 2.5f
     const val KEYCAP_SOFT_CORNER = 8f
