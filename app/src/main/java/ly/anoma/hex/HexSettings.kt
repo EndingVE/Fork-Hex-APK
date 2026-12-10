@@ -77,7 +77,11 @@ import ly.anoma.hex.keyboard.ThemeOpacity
 import ly.anoma.hex.keyboard.ThemePalette
 import ly.anoma.hex.keyboard.ThemeSettings
 import ly.anoma.hex.keyboard.contrast
+import ly.anoma.hex.emoji.EmojiPreferences
 import ly.anoma.hex.media.GifPreferences
+import ly.anoma.hex.sensory.OneHandedMode
+import ly.anoma.hex.sensory.SensoryPreferences
+import ly.anoma.hex.sensory.SoundProfile
 import ly.anoma.hex.speech.*
 import ly.anoma.hex.typing.LearnedModel
 import ly.anoma.hex.typing.TypingPreferences
@@ -90,11 +94,12 @@ private class DraftFlushFlag(var dirty: Boolean = false)
 private enum class Page(val title: String) {
     Home("Hex"), Dictation("Dictation"), Keyboard("Keyboard"), Privacy("Privacy"), Experiments("Experiments"),
     Language("Dictation language"), Layout("Keyboard layout"), Models("Speech models"), Theme("Theme"),
+    Emojis("Emojis & Packs"), Sensory("Sensory & Layout"),
     Learning("Learning"), AiStructuring("AI structuring"), AiPresets("AI preset"),
     Policy("Privacy policy"), Licences("Open-source licences");
     val parent get() = when (this) {
         Language, Models, AiStructuring, AiPresets -> Dictation
-        Layout, Theme, Learning -> Keyboard
+        Layout, Theme, Emojis, Sensory, Learning -> Keyboard
         Policy, Licences -> Privacy
         else -> Home
     }
@@ -118,10 +123,14 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     var typingRevision by remember { mutableIntStateOf(0) }
     var themeRevision by remember { mutableIntStateOf(0) }
     var gifRevision by remember { mutableIntStateOf(0) }
+    var emojiRevision by remember { mutableIntStateOf(0) }
+    var sensoryRevision by remember { mutableIntStateOf(0) }
     DisposableEffect(context) {
         val speechPrefs = context.getSharedPreferences("speech", Context.MODE_PRIVATE)
         val typingPrefs = context.getSharedPreferences("typing", Context.MODE_PRIVATE)
         val gifPrefs = context.applicationContext.getSharedPreferences("gif_prefs", Context.MODE_PRIVATE)
+        val emojiPrefsStore = context.getSharedPreferences(EmojiPreferences.PREFS_NAME, Context.MODE_PRIVATE)
+        val sensoryPrefsStore = context.applicationContext.getSharedPreferences(SensoryPreferences.PREFS_NAME, Context.MODE_PRIVATE)
         val speechListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> speechRevision++ }
         val typingListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             when {
@@ -134,13 +143,19 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
             }
         }
         val gifListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> gifRevision++ }
+        val emojiListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> emojiRevision++ }
+        val sensoryListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> sensoryRevision++ }
         speechPrefs.registerOnSharedPreferenceChangeListener(speechListener)
         typingPrefs.registerOnSharedPreferenceChangeListener(typingListener)
         gifPrefs.registerOnSharedPreferenceChangeListener(gifListener)
+        emojiPrefsStore.registerOnSharedPreferenceChangeListener(emojiListener)
+        sensoryPrefsStore.registerOnSharedPreferenceChangeListener(sensoryListener)
         onDispose {
             speechPrefs.unregisterOnSharedPreferenceChangeListener(speechListener)
             typingPrefs.unregisterOnSharedPreferenceChangeListener(typingListener)
             gifPrefs.unregisterOnSharedPreferenceChangeListener(gifListener)
+            emojiPrefsStore.unregisterOnSharedPreferenceChangeListener(emojiListener)
+            sensoryPrefsStore.unregisterOnSharedPreferenceChangeListener(sensoryListener)
         }
     }
     val automatic = remember(speechRevision, typingRevision, LocalConfiguration.current) { speech.spoken }
@@ -215,6 +230,20 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     var quickLabel by rememberSaveable { mutableStateOf("Cédula") }
     var quickValue by rememberSaveable { mutableStateOf("") }
     val gifPreferences = remember(context) { GifPreferences(context) }
+    val emojiPrefs = remember(context) { EmojiPreferences(context) }
+    val sensoryPrefs = remember(context) { SensoryPreferences(context) }
+    val emojiPack = remember(emojiRevision) { emojiPrefs.selectedPack }
+    val emojiCols = remember(emojiRevision) { emojiPrefs.gridColumns }
+    val emojiSizeSp = remember(emojiRevision) { emojiPrefs.emojiSizeSp }
+    val emojiKitchen = remember(emojiRevision) { emojiPrefs.kitchenEnabled }
+    val hapticIntensity = remember(sensoryRevision) { sensoryPrefs.hapticIntensity }
+    val soundProfile = remember(sensoryRevision) { sensoryPrefs.soundProfile }
+    val soundVolume = remember(sensoryRevision) { sensoryPrefs.soundVolume }
+    val liquidGlassEnabled = remember(sensoryRevision) { sensoryPrefs.liquidGlassEnabled }
+    val keySpringEnabled = remember(sensoryRevision) { sensoryPrefs.keySpringEnabled }
+    val keyFont = remember(sensoryRevision) { sensoryPrefs.keyFont }
+    val numberRowEnabled = remember(sensoryRevision) { sensoryPrefs.numberRowEnabled }
+    val oneHandedMode = remember(sensoryRevision) { sensoryPrefs.oneHandedMode }
     var gifOpen by rememberSaveable { mutableStateOf(false) }
     val customKlipyKey = remember(gifRevision) { gifPreferences.customKlipyKey }
     val customGiphyKey = remember(gifRevision) { gifPreferences.customGiphyKey }
@@ -360,10 +389,19 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                         }
                     }
                     Page.Keyboard -> {
+                        val numberRowSummary = stringResource(R.string.flagship_summary_number_row)
                         Card {
                             Entry("Keyboard layout", if (selectedLayout == null) "Follows dictation · " + automatic.label else null,
                                 selectedLayout?.label ?: "Automatic", { open(Page.Layout) })
                             Rule(); Entry("Theme", null, themeChoice.title, { open(Page.Theme) })
+                            Rule(); Entry(
+                                stringResource(R.string.flagship_entry_emojis_title),
+                                formatEmojiSummary(emojiPack, emojiCols, emojiSizeSp),
+                            ) { open(Page.Emojis) }
+                            Rule(); Entry(
+                                stringResource(R.string.flagship_entry_sensory_title),
+                                formatSensorySummary(hapticIntensity, soundProfile, keyFont, numberRowEnabled, oneHandedMode, numberRowSummary),
+                            ) { open(Page.Sensory) }
                             Rule(); Toggle(stringResource(R.string.settings_auto_capitalisation), stringResource(R.string.settings_auto_capitalisation_detail),
                                 autoCapitalize) { typing.autoCapitalize = it }
                             Rule(); Toggle("Autocorrect", "Fix typos when you press space", autocorrect) { typing.autocorrect = it }
@@ -429,6 +467,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 }
                             }
                         }
+                        SnippetsExpandableCard(context)
+                        ClipboardExpandableCard(context)
                         val learningSummary = remember(page, quickLoaded, speechRevision, typingRevision) {
                             val rules = quickModel.asrAliases().size + quickModel.typingCorrections().size
                             val pending = quickModel.pendingConsolidationCount(speech.lastConsolidatedEventTs)
@@ -797,6 +837,25 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             lines = 4,
                         )
                     }
+                    Page.Emojis -> EmojisPage(
+                        emojiPrefs = emojiPrefs,
+                        selectedPack = emojiPack,
+                        gridColumns = emojiCols,
+                        emojiSizeSp = emojiSizeSp,
+                        kitchenEnabled = emojiKitchen,
+                        accentColor = accentColor,
+                    )
+                    Page.Sensory -> SensoryPage(
+                        sensoryPrefs = sensoryPrefs,
+                        hapticIntensity = hapticIntensity,
+                        soundProfile = soundProfile,
+                        soundVolume = soundVolume,
+                        liquidGlassEnabled = liquidGlassEnabled,
+                        keySpringEnabled = keySpringEnabled,
+                        keyFont = keyFont,
+                        numberRowEnabled = numberRowEnabled,
+                        oneHandedMode = oneHandedMode,
+                    )
                     Page.Learning -> LearningPage(
                         learned = quickModel,
                         speech = speech,
@@ -1009,7 +1068,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     }
 }
 
-@Composable private fun Label(text: String, size: Int = 16, weight: FontWeight = FontWeight.Normal,
+@Composable internal fun Label(text: String, size: Int = 16, weight: FontWeight = FontWeight.Normal,
                               muted: Boolean = false, inverted: Boolean = false, lines: Int = 1, mod: Modifier = Modifier) {
     BasicText(text, mod, style = TextStyle(fontFamily = inter, fontWeight = weight, fontSize = size.sp,
         lineHeight = (size + 5).sp, color = colorResource(if (inverted) R.color.page else if (muted) R.color.quiet else R.color.ink)),
@@ -1418,7 +1477,7 @@ private fun resolveThemePalette(context: Context, settings: ThemeSettings, darkT
     }
 }
 
-@Composable private fun ActionButton(
+@Composable internal fun ActionButton(
     text: String,
     modifier: Modifier = Modifier.fillMaxWidth(),
     primary: Boolean = false,
@@ -1446,7 +1505,7 @@ private fun resolveThemePalette(context: Context, settings: ThemeSettings, darkT
     }
 }
 
-@Composable private fun ConfirmButtons(
+@Composable internal fun ConfirmButtons(
     confirmLabel: String,
     cancelLabel: String = "Cancel",
     enabled: Boolean = true,
@@ -1459,7 +1518,7 @@ private fun resolveThemePalette(context: Context, settings: ThemeSettings, darkT
     }
 }
 
-@Composable private fun InputBox(
+@Composable internal fun InputBox(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
@@ -1814,10 +1873,10 @@ private enum class LearningTab { Aliases, Typing, History }
         }
     }
 }
-@Composable private fun Card(content: @Composable ColumnScope.() -> Unit) {
+@Composable internal fun Card(content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(colorResource(R.color.sheet)), content = content)
 }
-@Composable private fun Rule() {
+@Composable internal fun Rule() {
     Spacer(Modifier.fillMaxWidth().padding(start = 16.dp).height(1.dp).background(colorResource(R.color.rule)))
 }
 @Composable private fun RowScope.RowTitle(title: String, note: String?) {
@@ -1826,7 +1885,7 @@ private enum class LearningTab { Aliases, Typing, History }
         if (note != null) Label(note, size = 13, muted = true, lines = 6)
     }
 }
-@Composable private fun Entry(title: String, note: String? = null, value: String = "›", action: (() -> Unit)? = null) {
+@Composable internal fun Entry(title: String, note: String? = null, value: String = "›", action: (() -> Unit)? = null) {
     val click = if (action != null) Modifier.clickable(role = Role.Button, onClick = action) else Modifier
     Row(Modifier.fillMaxWidth().then(click).heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1834,7 +1893,7 @@ private enum class LearningTab { Aliases, Typing, History }
         if (action != null && value.isNotEmpty()) Label(value, muted = true, size = if (value == "›") 22 else 15)
     }
 }
-@Composable private fun Toggle(title: String, note: String, on: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
+@Composable internal fun Toggle(title: String, note: String, on: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = change)
         .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
