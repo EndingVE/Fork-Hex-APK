@@ -10,6 +10,11 @@ import android.view.inputmethod.EditorInfo
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
+import ly.anoma.hex.ai.ExtractedTarget
+import ly.anoma.hex.ai.TextRewriteController
+import ly.anoma.hex.ai.TextTargetExtractor
+import ly.anoma.hex.productivity.SnippetMatch
+import ly.anoma.hex.productivity.SnippetStore
 import ly.anoma.hex.speech.AiEditorContext
 import ly.anoma.hex.speech.EditorContextClassifier
 import ly.anoma.hex.speech.Spoken
@@ -58,6 +63,7 @@ internal class KeyboardEngine(
     private val main: Handler? = null,
     private val learned: LearnedModel? = null,
     private val emojiPredictor: () -> EmojiPredictor? = { null },
+    private val snippetStore: SnippetStore? = null,
 ) {
     private companion object {
         /** The fix and the decoder's readings wait for this pause in typing: working them out costs a
@@ -88,6 +94,7 @@ internal class KeyboardEngine(
     private var expectedCaret = -1
     private data class Undo(val language: String, val original: String, val replacement: String)
     private var undo: Undo? = null
+    private var activeSnippet: SnippetMatch? = null
     private data class FlowState(val word: String, val leadingSpace: Boolean, val alternatives: List<String>)
     private var flowState: FlowState? = null
     private val shift = ShiftState()
@@ -312,7 +319,7 @@ internal class KeyboardEngine(
     /** The symbol pad's !?#: back to the symbol page. */
     fun symbolsPage() { resetTyping(); surface?.emojiPrediction(null); pad = null; symbols = true; more = false; showPlane() }
     private fun resetTyping() {
-        cancelChip(); word?.reset(); undo = null; flowState = null; expectedCaret = -1; prefix = ""
+        cancelChip(); word?.reset(); undo = null; activeSnippet = null; flowState = null; expectedCaret = -1; prefix = ""
     }
     private fun clearSpaces() { spaceAnchor = null; pickedAnchor = null; heldAnchor = null }
     private fun cancelChip() { pendingChip?.let { main?.removeCallbacks(it) }; pendingChip = null }
@@ -341,7 +348,7 @@ internal class KeyboardEngine(
         } else null
         showPlane()
         surface?.emojiPrediction(null)
-        if (!showPersonalSuggestions(around.before)) showSuggestions(word, around.before, around.after)
+        if (!showSnippetSuggestion(around.before) && !showPersonalSuggestions(around.before)) showSuggestions(word, around.before, around.after)
     }
 
     private data class Around(val before: String, val after: String)
@@ -395,12 +402,23 @@ internal class KeyboardEngine(
         return true
     }
 
+    private fun showSnippetSuggestion(beforeText: String): Boolean {
+        activeSnippet = null
+        if (isSecureActive || searchTarget != null) return false
+        val store = snippetStore ?: return false
+        val match = store.match(beforeText, learned?.quickData().orEmpty()) ?: return false
+        activeSnippet = match
+        surface?.suggestions(listOf(Suggestion(match.expansion, Suggestion.Kind.Word)))
+        return true
+    }
+
     // The strip while a word is typed: completions at once, then, after a pause, the model's whole
     // strip with what space will put in. A fix you turned down twice shows as a plain word.
     private fun showSuggestions(w: TypingWord?, beforeText: String? = null, afterText: String? = null) {
         cancelChip()
         val curBefore = beforeText ?: before()
         val curAfter = afterText ?: after()
+        if (showSnippetSuggestion(curBefore)) return
         if (w != null && w.token.isNotEmpty()) {
             val personal = personalHits(curBefore).second
             val extra = personal.firstOrNull()
@@ -428,6 +446,7 @@ internal class KeyboardEngine(
     }
     /** Next words for the text before the cursor, capitalised as shift would be. */
     private fun showPredictions(before: String?, after: String? = null, checkPersonal: Boolean = true) {
+        if (before != null && showSnippetSuggestion(before)) return
         if (checkPersonal && before != null && showPersonalSuggestions(before)) return
         val w = word
         surface?.suggestions(if (w != null && before != null && !symbols && canEndWord(after ?: after()))
@@ -577,6 +596,20 @@ internal class KeyboardEngine(
     fun pickSuggestion(text: String) {
         val around = snapshot()
         var b = around.before
+        val snippet = activeSnippet
+        if (snippet != null && text == snippet.expansion && !isSecureActive && endsWith(b, snippet.rawTrigger)) {
+            if (replace(snippet.rawTrigger, snippet.expansion, b)) {
+                resetTyping()
+                clearSpaces()
+                val nb = b.dropLast(snippet.rawTrigger.length) + snippet.expansion
+                if (canLearnPersonal) editObserver?.onPassiveSnapshot(nb, around.after)
+                surface?.suggestions(emptyList())
+                surface?.emojiPrediction(null)
+                inputDone()
+                refreshCaps()
+            }
+            return
+        }
         val fs = flowState
         if (fs != null && !symbols && canEndWord(around.after) && endsWith(b, fs.word)) {
             if (replace(fs.word, text, b)) {
@@ -791,7 +824,9 @@ internal class KeyboardEngine(
         resetTyping(); withOwnMutation { activeTarget.commit(value) }
         val afterCommit = text + value
         if (canLearnPersonal) editObserver?.onPassiveSnapshot(afterCommit, around.after)
-        if (!showPersonalSuggestions(afterCommit)) showPredictions(if (w != null) afterCommit else null, around.after)
+        if (!showSnippetSuggestion(afterCommit) && !showPersonalSuggestions(afterCommit)) {
+            showPredictions(if (w != null) afterCommit else null, around.after)
+        }
         updateEmojiPrediction(afterCommit, afterSpace = false)
         inputDone()
         if (mark || '\n' in value) refreshCaps()
@@ -854,7 +889,9 @@ internal class KeyboardEngine(
             }
             if (track) { w!!.pop(); if (expectedCaret >= 0) expectedCaret-- } else resetTyping()
         }
-        if (w != null && w.token.isNotEmpty()) showSuggestions(w, b, around.after)
+        if (showSnippetSuggestion(b)) {
+            // Snippet suggestion already surfaced in strip.
+        } else if (w != null && w.token.isNotEmpty()) showSuggestions(w, b, around.after)
         else if (!showPersonalSuggestions(b)) surface?.suggestions(emptyList())
     }
     fun enter() {
@@ -912,6 +949,148 @@ internal class KeyboardEngine(
     fun commitGif(uri: Uri, mimeType: String, description: String, linkUri: Uri?): Boolean {
         if (secure || !target.connected) return false
         return target.commitContent(uri, mimeType, description, linkUri)
+    }
+
+    fun extractAiTarget(maxChars: Int = 600): ExtractedTarget? {
+        if (isSecureActive || searchTarget != null || !activeTarget.connected) return null
+        val selected = activeTarget.selected()
+        val beforeText = if (selected.isNullOrBlank()) activeTarget.before(maxChars).orEmpty() else ""
+        return TextTargetExtractor.extract(selected, beforeText, maxChars)
+    }
+
+    fun applyAiTextReplacement(target: ExtractedTarget, replacement: String): Boolean {
+        if (isSecureActive || !activeTarget.connected || replacement.isEmpty()) return false
+        val fullReplacement = target.leadingWhitespace + replacement + target.trailingWhitespace
+        resetTyping()
+        clearSpaces()
+        val applied = withOwnMutation {
+            activeTarget.beginBatch()
+            try {
+                if (target.isSelection) {
+                    activeTarget.commit(fullReplacement)
+                } else {
+                    (target.deleteBeforeCount <= 0 || activeTarget.deleteBefore(target.deleteBeforeCount)) &&
+                        activeTarget.commit(fullReplacement)
+                }
+            } finally {
+                activeTarget.endBatch()
+            }
+        }
+        if (applied) {
+            surface?.suggestions(emptyList())
+            surface?.emojiPrediction(null)
+            refreshCaps()
+        }
+        return applied
+    }
+
+    fun undoAiTextReplacement(snapshot: TextRewriteController.UndoSnapshot): Boolean {
+        if (isSecureActive || !activeTarget.connected) return false
+        resetTyping()
+        clearSpaces()
+        val selected = activeTarget.selected()
+        val undone = if (selected == snapshot.replacedText) {
+            withOwnMutation {
+                activeTarget.beginBatch()
+                try {
+                    activeTarget.commit(snapshot.originalText)
+                } finally {
+                    activeTarget.endBatch()
+                }
+            }
+        } else {
+            val beforeText = activeTarget.before(snapshot.replacedText.length + 16).orEmpty()
+            val trimmedEnd = beforeText.trimEnd { it == ' ' || it == '\t' }
+            when {
+                beforeText.endsWith(snapshot.replacedText) -> {
+                    replace(snapshot.replacedText, snapshot.originalText, beforeText)
+                }
+                trimmedEnd.endsWith(snapshot.replacedText) -> {
+                    val trailing = beforeText.substring(trimmedEnd.length)
+                    replace(snapshot.replacedText + trailing, snapshot.originalText + trailing, beforeText)
+                }
+                else -> false
+            }
+        }
+        if (undone) {
+            surface?.suggestions(emptyList())
+            surface?.emojiPrediction(null)
+            refreshCaps()
+        }
+        return undone
+    }
+
+    fun moveCursor(dx: Int, dy: Int, selecting: Boolean) {
+        if (!activeTarget.connected || (dx == 0 && dy == 0)) return
+        resetTyping()
+        clearSpaces()
+        val meta = if (selecting) KeyEvent.META_SHIFT_ON else 0
+        withOwnMutation {
+            activeTarget.beginBatch()
+            try {
+                if (dx > 0) repeat(dx) { activeTarget.sendKeyEvent(KeyEvent.KEYCODE_DPAD_RIGHT, meta) }
+                else if (dx < 0) repeat(-dx) { activeTarget.sendKeyEvent(KeyEvent.KEYCODE_DPAD_LEFT, meta) }
+                if (dy > 0) repeat(dy) { activeTarget.sendKeyEvent(KeyEvent.KEYCODE_DPAD_DOWN, meta) }
+                else if (dy < 0) repeat(-dy) { activeTarget.sendKeyEvent(KeyEvent.KEYCODE_DPAD_UP, meta) }
+            } finally {
+                activeTarget.endBatch()
+            }
+        }
+    }
+
+    fun editSelectAll() {
+        if (!activeTarget.connected) return
+        resetTyping()
+        clearSpaces()
+        withOwnMutation { activeTarget.performContextMenuAction(android.R.id.selectAll) }
+    }
+
+    fun editCut() {
+        if (!activeTarget.connected) return
+        resetTyping()
+        clearSpaces()
+        withOwnMutation { activeTarget.performContextMenuAction(android.R.id.cut) }
+    }
+
+    fun editCopy() {
+        if (!activeTarget.connected) return
+        activeTarget.performContextMenuAction(android.R.id.copy)
+    }
+
+    fun editPaste() {
+        if (!activeTarget.connected) return
+        resetTyping()
+        clearSpaces()
+        withOwnMutation { activeTarget.performContextMenuAction(android.R.id.paste) }
+    }
+
+    fun editHome() {
+        if (!activeTarget.connected) return
+        resetTyping()
+        clearSpaces()
+        withOwnMutation { activeTarget.sendKeyEvent(KeyEvent.KEYCODE_MOVE_HOME) }
+    }
+
+    fun editEnd() {
+        if (!activeTarget.connected) return
+        resetTyping()
+        clearSpaces()
+        withOwnMutation { activeTarget.sendKeyEvent(KeyEvent.KEYCODE_MOVE_END) }
+    }
+
+    fun editUndo() {
+        if (!activeTarget.connected) return
+        resetTyping()
+        clearSpaces()
+        withOwnMutation {
+            if (!activeTarget.performContextMenuAction(android.R.id.undo)) {
+                activeTarget.sendKeyEvent(KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON)
+            }
+        }
+    }
+
+    fun editBackspace() {
+        delete()
     }
 
     /** A space-bar slide starts moving the cursor: the word in progress stays as typed. */

@@ -3,6 +3,8 @@ package ly.anoma.hex.keyboard
 import android.content.ClipDescription
 import android.inputmethodservice.InputMethodService
 import android.net.Uri
+import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputContentInfo
 
@@ -24,6 +26,14 @@ internal interface KeyboardTextTarget {
     fun performEditorAction(id: Int): Boolean
     fun defaultEditorAction(): Boolean
     fun sendKey(code: Int)
+    fun sendKeyEvent(keyCode: Int, metaState: Int = 0): Boolean {
+        if (metaState == 0) {
+            sendKey(keyCode)
+            return true
+        }
+        return false
+    }
+    fun performContextMenuAction(id: Int): Boolean = false
 }
 
 /** The current editor's InputConnection, looked up on every call: it changes with each field. */
@@ -47,4 +57,16 @@ internal class InputConnectionTarget(private val ime: InputMethodService) : Keyb
     override fun performEditorAction(id: Int) = ic?.performEditorAction(id) ?: false
     override fun defaultEditorAction() = ime.sendDefaultEditorAction(true)
     override fun sendKey(code: Int) = ime.sendDownUpKeyEvents(code)
+    override fun sendKeyEvent(keyCode: Int, metaState: Int): Boolean {
+        val conn = ic ?: return false
+        if (metaState == 0) {
+            ime.sendDownUpKeyEvents(keyCode)
+            return true
+        }
+        val now = SystemClock.uptimeMillis()
+        val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, metaState)
+        val up = KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, metaState)
+        return conn.sendKeyEvent(down) && conn.sendKeyEvent(up)
+    }
+    override fun performContextMenuAction(id: Int): Boolean = ic?.performContextMenuAction(id) ?: false
 }

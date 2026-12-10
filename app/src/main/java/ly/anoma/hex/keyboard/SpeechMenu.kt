@@ -28,6 +28,9 @@ internal class SpeechMenu(
     private val look: KeyboardLook,
     private val title: (String) -> Unit,
     private val close: () -> Unit,
+    private val onOpenAiBar: () -> Unit = {},
+    private val onOpenEditPad: () -> Unit = {},
+    private val onOpenClipboard: () -> Unit = {},
 ) : ScrollView(context) {
     private enum class Page(val title: Int) {
         Home(R.string.keyboard_menu),
@@ -39,7 +42,7 @@ internal class SpeechMenu(
     }
 
     private enum class MenuIcon {
-        Ai, Preset, Language, Translate, Feedback, NextIme
+        Ai, Preset, Language, Translate, Feedback, EditPad, Clipboard, NextIme
     }
 
     private val body = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
@@ -104,6 +107,12 @@ internal class SpeechMenu(
                             show(Page.AiPreset)
                         }
                     }
+                    if (!ime.engine.secure) {
+                        row(s(R.string.keyboard_menu_ai_bar), "", MenuIcon.Ai) {
+                            close()
+                            onOpenAiBar()
+                        }
+                    }
                 }
                 row(
                     s(R.string.keyboard_menu_language),
@@ -123,6 +132,14 @@ internal class SpeechMenu(
                     show(Page.Home, resetScroll = false)
                 }
                 sectionHeader(s(R.string.keyboard_menu_section_keyboard))
+                row(s(R.string.keyboard_menu_edit_pad), "", MenuIcon.EditPad) {
+                    close()
+                    onOpenEditPad()
+                }
+                row(s(R.string.keyboard_menu_clipboard), "", MenuIcon.Clipboard) {
+                    close()
+                    onOpenClipboard()
+                }
                 row(s(R.string.keyboard_menu_feedback), s(R.string.keyboard_menu_arrow), MenuIcon.Feedback) {
                     show(Page.Feedback)
                 }
@@ -277,6 +294,20 @@ internal class SpeechMenu(
                     box.set(3.5f, 5f, 14.5f, 13f)
                     canvas.drawRoundRect(box, 2.2f, 2.2f, paint)
                     canvas.drawLine(6.5f, 9f, 11.5f, 9f, paint)
+                }
+                MenuIcon.EditPad -> {
+                    box.set(3.2f, 3.2f, 14.8f, 14.8f)
+                    canvas.drawRoundRect(box, 2.4f, 2.4f, paint)
+                    canvas.drawLine(9f, 5.5f, 9f, 12.5f, paint)
+                    canvas.drawLine(5.5f, 9f, 12.5f, 9f, paint)
+                }
+                MenuIcon.Clipboard -> {
+                    box.set(4.2f, 4.2f, 13.8f, 15.2f)
+                    canvas.drawRoundRect(box, 1.8f, 1.8f, paint)
+                    box.set(6.6f, 2.6f, 11.4f, 5.2f)
+                    canvas.drawRoundRect(box, 1.0f, 1.0f, paint)
+                    canvas.drawLine(6.5f, 8.5f, 11.5f, 8.5f, paint)
+                    canvas.drawLine(6.5f, 11.5f, 10.2f, 11.5f, paint)
                 }
                 MenuIcon.NextIme -> Unit
             }
