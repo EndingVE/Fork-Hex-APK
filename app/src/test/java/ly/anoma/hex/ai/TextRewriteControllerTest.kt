@@ -401,4 +401,12 @@ class TextRewriteControllerTest {
         assertEquals(TextRewriteController.UiState.Idle, controller.state)
         assertNull(controller.consumeUndo())
     }
+
+    @Test fun explicitRewriteTimeoutsAllowColdTlsAndReasoningModels() {
+        assertTrue(TextRewriteController.CONNECT_TIMEOUT_MS >= 4_000)
+        assertTrue(TextRewriteController.FIRST_TOKEN_MS >= 10_000L)
+        assertTrue(TextRewriteController.READ_TIMEOUT_MS >= 12_000)
+        assertTrue(TextRewriteController.BUDGET_MS >= 18_000L)
+        assertTrue(TextRewriteController.MIN_MAX_TOKENS >= 640)
+    }
 }

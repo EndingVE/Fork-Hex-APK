@@ -26,13 +26,14 @@ internal class TextRewriteController internal constructor(
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
                 model = model,
-                maxTokens = RewritePolicy.dynamicMaxTokens(userPrompt),
+                maxTokens = maxOf(MIN_MAX_TOKENS, RewritePolicy.dynamicMaxTokens(userPrompt)),
                 temperature = TEMPERATURE,
                 budgetMs = BUDGET_MS,
                 readMs = READ_TIMEOUT_MS,
                 firstTokenMs = FIRST_TOKEN_MS,
                 stream = true,
                 cancel = cancel,
+                connectMs = CONNECT_TIMEOUT_MS,
             )
         },
         executor = defaultExecutor,
@@ -254,13 +255,15 @@ internal class TextRewriteController internal constructor(
         FallbackReason.Cancelled -> ""
     }
 
-    private companion object {
+    internal companion object {
         const val TEMPERATURE = 0.2
-        const val BUDGET_MS = 6_500L
-        const val READ_TIMEOUT_MS = 5_000
-        const val FIRST_TOKEN_MS = 2_500L
+        const val CONNECT_TIMEOUT_MS = 5_000
+        const val BUDGET_MS = 22_000L
+        const val READ_TIMEOUT_MS = 15_000
+        const val FIRST_TOKEN_MS = 12_000L
+        const val MIN_MAX_TOKENS = 640
 
-        val defaultExecutor: Executor by lazy {
+        private val defaultExecutor: Executor by lazy {
             Executors.newSingleThreadExecutor { runnable ->
                 Thread(runnable, "Hex ai text").apply { isDaemon = true }
             }
