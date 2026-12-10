@@ -73,6 +73,7 @@ class FlagshipIntegrationTest {
         target: KeyboardTextTarget,
         learned: LearnedModel,
         snippetStore: SnippetStore,
+        onTextActivity: (() -> Unit)? = null,
         onSuggestions: (List<Suggestion>) -> Unit,
     ): KeyboardEngine {
         val engine = KeyboardEngine(
@@ -83,6 +84,7 @@ class FlagshipIntegrationTest {
             clock = { 1000L },
             learned = learned,
             snippetStore = snippetStore,
+            onTextActivity = onTextActivity,
         )
         engine.surface = object : KeyboardSurface {
             override fun showPage(page: KeyboardPage) {}
@@ -216,5 +218,71 @@ class FlagshipIntegrationTest {
 
         assertEquals("👍", EmojiCatalog.baseEmoji("👍🏽"))
         assertTrue(EmojiCatalog.skinToneVariants("👍").orEmpty().contains("👍🏽"))
+    }
+
+    @Test fun staleAiRewriteIsRejectedAndTextActivityFiresOnlyOnUserMutations() {
+        val learned = LearnedModel(File(temp.root, "learned_stale.bin"))
+        val snippets = SnippetStore(File(temp.root, "snippets_stale.tsv"))
+
+        var activityCount = 0
+        val paraTarget = EditorFakeTarget(initialText = "hola mundo cruel")
+        val paraEngine = buildEngine(
+            paraTarget,
+            learned,
+            snippets,
+            onTextActivity = { activityCount++ },
+        ) {}
+        paraEngine.startInput(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT })
+        paraEngine.configureTyping()
+
+        val extractedPara = paraEngine.extractAiTarget()!!
+        // User types while request is in flight: fires activity and changes live buffer.
+        paraEngine.type("!")
+        assertTrue(activityCount >= 1)
+        assertFalse(paraEngine.applyAiTextReplacement(extractedPara, "Hola, mundo amable."))
+        assertEquals("hola mundo cruel!", paraTarget.buffer.toString())
+
+        // Selection mismatch also rejects replacement without touching buffer.
+        val selTarget = EditorFakeTarget(initialText = "Hola ", initialSelection = "mundo")
+        val selEngine = buildEngine(selTarget, learned, snippets) {}
+        selEngine.startInput(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT })
+        selEngine.configureTyping()
+        val extractedSel = selEngine.extractAiTarget()!!
+        selTarget.selectedText = "otro"
+        assertFalse(selEngine.applyAiTextReplacement(extractedSel, "reemplazo"))
+        assertEquals("Hola ", selTarget.buffer.toString())
+        assertEquals("otro", selTarget.selectedText)
+
+        // Applying valid AI replacement itself must NOT fire onTextActivity.
+        val cleanTarget = EditorFakeTarget(initialText = "texto original valido")
+        var cleanActivity = 0
+        val cleanEngine = buildEngine(
+            cleanTarget,
+            learned,
+            snippets,
+            onTextActivity = { cleanActivity++ },
+        ) {}
+        cleanEngine.startInput(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT })
+        cleanEngine.configureTyping()
+        val validExtracted = cleanEngine.extractAiTarget()!!
+        assertTrue(cleanEngine.applyAiTextReplacement(validExtracted, "Texto corregido"))
+        assertEquals(0, cleanActivity)
+
+        // External selection change notifies onTextActivity.
+        cleanEngine.updateSelection(0, 0, 5, 5)
+        assertEquals(1, cleanActivity)
+
+        // Incognito (NO_PERSONALIZED_LEARNING) blocks AI extraction and replacement.
+        val incogTarget = EditorFakeTarget(initialText = "busqueda privada")
+        val incogEngine = buildEngine(incogTarget, learned, snippets) {}
+        incogEngine.startInput(
+            EditorInfo().apply {
+                inputType = InputType.TYPE_CLASS_TEXT
+                imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            },
+        )
+        incogEngine.configureTyping()
+        assertNull(incogEngine.extractAiTarget())
+        assertFalse(incogEngine.applyAiTextReplacement(validExtracted, "Bloqueado"))
     }
 }

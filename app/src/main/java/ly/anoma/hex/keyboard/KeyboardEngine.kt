@@ -64,6 +64,7 @@ internal class KeyboardEngine(
     private val learned: LearnedModel? = null,
     private val emojiPredictor: () -> EmojiPredictor? = { null },
     private val snippetStore: SnippetStore? = null,
+    private val onTextActivity: (() -> Unit)? = null,
 ) {
     private companion object {
         /** The fix and the decoder's readings wait for this pause in typing: working them out costs a
@@ -236,6 +237,7 @@ internal class KeyboardEngine(
                     oldSelStart == expectedCaret) { resetTyping(); surface?.suggestions(emptyList()); surface?.emojiPrediction(null) }
             }
             if (!ownMutating) {
+                onTextActivity?.invoke()
                 if (oldSelStart > 0 && newSelStart == 0 && newSelEnd == 0) {
                     if (!isSecureActive && activeTarget.connected &&
                         activeTarget.before(1).isNullOrEmpty() && activeTarget.after(1).isNullOrEmpty()) {
@@ -503,6 +505,7 @@ internal class KeyboardEngine(
         keys: Collection<Char> = emptyList(),
     ) {
         if (!activeTarget.connected) return
+        notifyTextActivity()
         val around = snapshot()
         val w = word
         if (w == null || symbols || !text.single().isLetter()) { type(text, around); return }
@@ -558,6 +561,7 @@ internal class KeyboardEngine(
     /** Glide/Flow gesture completed on the letters plane: decode, auto-space, insert best, offer alternatives. */
     fun flow(points: List<KeyPoint>, grid: KeyGrid?) {
         if (!flowAllowed || grid == null || !activeTarget.connected || points.size < 2) return
+        notifyTextActivity()
         val w = word ?: return
         resetTyping(); clearSpaces()
         val b = takeHeldSpace(before())
@@ -594,6 +598,7 @@ internal class KeyboardEngine(
      * key that starts a word. A space right after a picked word is swallowed (it still counts towards
      * double-space), and a closing mark takes its place. */
     fun pickSuggestion(text: String) {
+        if (activeTarget.connected) notifyTextActivity()
         val around = snapshot()
         var b = around.before
         val snippet = activeSnippet
@@ -771,6 +776,7 @@ internal class KeyboardEngine(
     private fun type(value: String, preSnapshot: Around?) {
         if (!activeTarget.connected) return
         if (value == " ") { space(); return }
+        notifyTextActivity()
         val around = preSnapshot ?: snapshot()
         val initial = around.before
         val mark = value.length == 1 && TypingWord.endsWord(value[0])
@@ -833,6 +839,7 @@ internal class KeyboardEngine(
     }
     fun delete() {
         if (!activeTarget.connected) return
+        notifyTextActivity()
         val around = snapshot()
         var b = around.before
         surface?.emojiPrediction(null)
@@ -901,6 +908,7 @@ internal class KeyboardEngine(
             activeTarget.performEditorAction(EditorInfo.IME_ACTION_SEARCH)
             return
         }
+        notifyTextActivity()
         val b = before()
         learnBoundaryToken(b)
         if (canLearnPersonal && TypingWord.currentToken(b) != null) {
@@ -920,6 +928,7 @@ internal class KeyboardEngine(
 
     fun pickEmoji(emoji: String) {
         if (!target.connected || emoji.isEmpty()) return
+        notifyTextActivity()
         val b = if (secure) "" else target.before(64).orEmpty()
         val leadingSpace = b.isNotEmpty() && !b.last().isWhitespace()
         val insertion = if (leadingSpace) " $emoji " else "$emoji "
@@ -939,6 +948,7 @@ internal class KeyboardEngine(
 
     fun commitMediaText(value: String) {
         if (!target.connected || value.isEmpty()) return
+        notifyTextActivity()
         resetTyping()
         clearSpaces()
         target.commit(value)
@@ -951,15 +961,28 @@ internal class KeyboardEngine(
         return target.commitContent(uri, mimeType, description, linkUri)
     }
 
+    private fun notifyTextActivity() {
+        if (searchTarget == null) onTextActivity?.invoke()
+    }
+
     fun extractAiTarget(maxChars: Int = 600): ExtractedTarget? {
-        if (isSecureActive || searchTarget != null || !activeTarget.connected) return null
+        if (!allowCloudRewrite || searchTarget != null || !activeTarget.connected) return null
         val selected = activeTarget.selected()
         val beforeText = if (selected.isNullOrBlank()) activeTarget.before(maxChars).orEmpty() else ""
         return TextTargetExtractor.extract(selected, beforeText, maxChars)
     }
 
     fun applyAiTextReplacement(target: ExtractedTarget, replacement: String): Boolean {
-        if (isSecureActive || !activeTarget.connected || replacement.isEmpty()) return false
+        if (!allowCloudRewrite || searchTarget != null || !activeTarget.connected || replacement.isEmpty()) return false
+        val originalSpan = target.leadingWhitespace + target.text + target.trailingWhitespace
+        val matchesLiveText = if (target.isSelection) {
+            activeTarget.selected() == originalSpan
+        } else {
+            activeTarget.selected().isNullOrEmpty() &&
+                target.deleteBeforeCount == originalSpan.length &&
+                activeTarget.before(target.deleteBeforeCount) == originalSpan
+        }
+        if (!matchesLiveText) return false
         val fullReplacement = target.leadingWhitespace + replacement + target.trailingWhitespace
         resetTyping()
         clearSpaces()
@@ -985,7 +1008,7 @@ internal class KeyboardEngine(
     }
 
     fun undoAiTextReplacement(snapshot: TextRewriteController.UndoSnapshot): Boolean {
-        if (isSecureActive || !activeTarget.connected) return false
+        if (!allowCloudRewrite || searchTarget != null || !activeTarget.connected) return false
         resetTyping()
         clearSpaces()
         val selected = activeTarget.selected()

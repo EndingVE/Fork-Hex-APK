@@ -194,6 +194,13 @@ internal class EditPadView(
         }
     }
 
+    fun cancelGestures() {
+        stopBackspaceRepeat()
+        if (::backspaceBtn.isInitialized) {
+            paintButtonBackground(backspaceBtn, pressed = false, isModifier = true)
+        }
+    }
+
     private fun stopBackspaceRepeat() {
         backspaceRepeating = false
         mainHandler.removeCallbacks(backspaceRepeatRunnable)

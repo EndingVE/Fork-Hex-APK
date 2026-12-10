@@ -77,7 +77,7 @@ internal class TextRewriteController internal constructor(
         allowCloud: Boolean,
         secure: Boolean,
         styleProfile: String = "",
-        onApply: (replacement: String, target: ExtractedTarget) -> Unit,
+        onApply: (replacement: String, target: ExtractedTarget) -> Boolean,
     ) {
         cancelActiveRequest()
         undoSnapshot = null
@@ -119,14 +119,19 @@ internal class TextRewriteController internal constructor(
                         if (cleaned == null) {
                             updateState(UiState.Error("Respuesta inválida"))
                         } else {
-                            val snapshot = UndoSnapshot(
-                                originalText = target.text,
-                                replacedText = cleaned,
-                                isSelection = target.isSelection,
-                            )
-                            undoSnapshot = snapshot
-                            updateState(UiState.ReadyUndo(action, snapshot))
-                            onApply(cleaned, target)
+                            val applied = onApply(cleaned, target)
+                            if (applied) {
+                                val snapshot = UndoSnapshot(
+                                    originalText = target.text,
+                                    replacedText = cleaned,
+                                    isSelection = target.isSelection,
+                                )
+                                undoSnapshot = snapshot
+                                updateState(UiState.ReadyUndo(action, snapshot))
+                            } else {
+                                undoSnapshot = null
+                                updateState(UiState.Idle)
+                            }
                         }
                     }
                     is CompletionOutcome.Failed -> {

@@ -23,6 +23,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -95,6 +96,11 @@ internal class MediaPanelView(
     private val headerRow = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
+    }
+    private val switcherScroller = HorizontalScrollView(context).apply {
+        isHorizontalScrollBarEnabled = false
+        overScrollMode = OVER_SCROLL_NEVER
+        isFillViewport = false
     }
     private val switcherContainer = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -234,7 +240,7 @@ internal class MediaPanelView(
             }
             frame.apply {
                 isFocusable = true
-                setPadding(dp(12), 0, dp(12), 0)
+                setPadding(dp(9), 0, dp(9), 0)
                 setOnClickListener { selectTab(tab) }
                 addView(label, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT, Gravity.CENTER))
                 addView(
@@ -249,7 +255,8 @@ internal class MediaPanelView(
         switcherContainer.addView(emojisTabFrame, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, -1))
         switcherContainer.addView(gifsTabFrame, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, -1))
         switcherContainer.addView(clipboardTabFrame, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, -1))
-        headerRow.addView(switcherContainer, LinearLayout.LayoutParams(0, -1, 1f))
+        switcherScroller.addView(switcherContainer, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+        headerRow.addView(switcherScroller, LinearLayout.LayoutParams(0, -1, 1f))
 
         searchPill.apply {
             setPadding(dp(10), dp(4), dp(6), dp(4))
@@ -440,8 +447,10 @@ internal class MediaPanelView(
         paintTabs()
         paintSearchPill()
         updateChromeVisibility()
+        scrollTabIntoView(tab)
         updateLayoutHeight()
         visibility = VISIBLE
+        scrollTabIntoView(tab)
     }
 
     fun close() {
@@ -562,6 +571,7 @@ internal class MediaPanelView(
         paintTabs()
         paintSearchPill()
         updateChromeVisibility()
+        scrollTabIntoView(tab)
         when (tab) {
             Tab.Emojis -> {
                 stopVisibleGifDrawables()
@@ -614,8 +624,28 @@ internal class MediaPanelView(
         }
     }
 
+    private fun scrollTabIntoView(tab: Tab) {
+        val tabFrame = when (tab) {
+            Tab.Emojis -> emojisTabFrame
+            Tab.Gifs -> gifsTabFrame
+            Tab.Clipboard -> clipboardTabFrame
+        }
+        switcherScroller.post {
+            if (switcherScroller.width <= 0) return@post
+            val targetLeft = (tabFrame.left - dp(8)).coerceAtLeast(0)
+            val targetRight = tabFrame.right + dp(8)
+            val visibleLeft = switcherScroller.scrollX
+            val visibleRight = visibleLeft + switcherScroller.width
+            if (targetLeft < visibleLeft) {
+                switcherScroller.smoothScrollTo(targetLeft, 0)
+            } else if (targetRight > visibleRight) {
+                switcherScroller.smoothScrollTo((targetRight - switcherScroller.width).coerceAtLeast(0), 0)
+            }
+        }
+    }
+
     private fun updateChromeVisibility() {
-        switcherContainer.visibility = if (searchOpen) GONE else VISIBLE
+        switcherScroller.visibility = if (searchOpen) GONE else VISIBLE
         searchPill.visibility = if (searchOpen) VISIBLE else GONE
         searchToggleBtn.visibility = if (activeTab == Tab.Clipboard) GONE else VISIBLE
         categoryBar.visibility = if (!searchOpen && activeTab == Tab.Emojis) VISIBLE else GONE

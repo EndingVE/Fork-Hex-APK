@@ -8,6 +8,7 @@
     <string name="media_kitchen_failed">Esta app no admite stickers PNG</string>
     <string name="keyboard_ai_trigger">Asistente IA</string>
     <string name="keyboard_ai_empty_target">Escribe o selecciona texto para usar IA</string>
+    <string name="keyboard_ai_modified_cancelled">Texto modificado; reescritura cancelada</string>
     <string name="keyboard_otp_pill">OTP: %1$s</string>
     <string name="keyboard_menu_ai_bar">Barra IA de texto</string>
     <string name="keyboard_menu_edit_pad">Panel de edición</string>

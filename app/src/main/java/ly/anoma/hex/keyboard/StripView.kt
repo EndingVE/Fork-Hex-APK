@@ -451,7 +451,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         }
         leftSlot.visibility = if (show) GONE else VISIBLE
 
-        val showAi = idle && !choosing && ime.preferences.hasApiKey() && !ime.engine.secure
+        val showAi = idle && !choosing && ime.preferences.hasApiKey() && ime.engine.allowCloudRewrite
         aiKey.visibility = if (showAi) VISIBLE else GONE
         aiKeyText.setTextColor(if (host.aiBarOpen) look.accent else ink)
         val liveMode = if (showAi) ime.textRewriteController.liveTranslateMode else LiveTranslateMode.Off

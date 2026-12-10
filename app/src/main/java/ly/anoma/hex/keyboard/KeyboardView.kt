@@ -245,7 +245,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
     }
 
     private fun runAiRewrite(action: TextAiAction) {
-        if (ime.engine.secure || !ime.preferences.hasApiKey()) return
+        if (!ime.engine.allowCloudRewrite || !ime.preferences.hasApiKey()) return
         val target = ime.engine.extractAiTarget()
         if (target == null) {
             showNotice(context.getString(R.string.keyboard_ai_empty_target))
@@ -260,7 +260,9 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
             secure = ime.engine.secure,
             styleProfile = ime.learned.styleProfile(),
             onApply = { replacement, extracted ->
-                ime.engine.applyAiTextReplacement(extracted, replacement)
+                ime.engine.applyAiTextReplacement(extracted, replacement).also { applied ->
+                    if (!applied) showNotice(context.getString(R.string.keyboard_ai_modified_cancelled))
+                }
             },
         )
     }
@@ -362,7 +364,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
     }
 
     fun openAiBar() {
-        if (strip.recording || ime.engine.secure || !ime.preferences.hasApiKey()) return
+        if (strip.recording || !ime.engine.allowCloudRewrite || !ime.preferences.hasApiKey()) return
         closeMenu()
         closeEmoji()
         closeEditPad()
@@ -396,6 +398,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
     }
 
     fun closeEditPad() {
+        editPad.cancelGestures()
         if (editPad.visibility != VISIBLE) return
         editPad.visibility = GONE
         editPad.resetSelectionMode()
@@ -508,6 +511,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
     fun cancelGestures() {
         strip.cancelGestures()
         keys.cancelGestures()
+        editPad.cancelGestures()
     }
 
     /** The editor went away: the next one starts on the letters. */

@@ -99,6 +99,11 @@ class HexKeyboard : InputMethodService() {
             learned = learned,
             emojiPredictor = { emojiPredictor },
             snippetStore = snippetStore,
+            onTextActivity = {
+                if (textRewriteController.state is TextRewriteController.UiState.Working) {
+                    textRewriteController.cancel()
+                }
+            },
         )
     }
     private val typingChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
