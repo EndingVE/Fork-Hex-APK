@@ -126,15 +126,29 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
     }
 
     companion object {
-        private data class CachedKey(val ciphertext: String, val plaintext: String)
+        internal const val CACHE_TTL_MS = 5 * 60 * 1000L
+
+        private data class CachedKey(val ciphertext: String, val plaintext: String, val cachedAtMs: Long)
 
         @Volatile private var cachedKey: CachedKey? = null
 
-        internal fun cachedPlaintext(ciphertext: String): String? =
-            cachedKey?.takeIf { it.ciphertext == ciphertext }?.plaintext
+        internal fun cachedPlaintext(ciphertext: String, nowMs: Long = System.currentTimeMillis()): String? {
+            val entry = cachedKey ?: return null
+            if (entry.ciphertext != ciphertext) return null
+            if (nowMs < entry.cachedAtMs || nowMs - entry.cachedAtMs >= CACHE_TTL_MS) {
+                cachedKey = null
+                return null
+            }
+            cachedKey = entry.copy(cachedAtMs = nowMs)
+            return entry.plaintext
+        }
 
-        internal fun cachePlaintext(ciphertext: String, plaintext: String) {
-            cachedKey = CachedKey(ciphertext, plaintext)
+        internal fun cachePlaintext(
+            ciphertext: String,
+            plaintext: String,
+            nowMs: Long = System.currentTimeMillis(),
+        ) {
+            cachedKey = CachedKey(ciphertext, plaintext, nowMs)
         }
 
         internal fun invalidateCachedPlaintext() {

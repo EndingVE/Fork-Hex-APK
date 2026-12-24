@@ -90,21 +90,29 @@ internal class LocalSpeech(private val app: Context) : Recognizer {
         val retainCohereNano = shouldRetainSecondary(selected, SpeechModel.CohereNano, language, translate, cohereNano != null)
         return when (target) {
             SpeechModel.Orukeet -> {
-                Whisper.release()
+                val deferWhisperRelease = SpeechMemoryPolicy.retainOrukeetForWhisper(memoryState().availMem)
+                if (!deferWhisperRelease) Whisper.release()
                 CohereEngine.release()
                 if (orukeetDir != null) {
                     val text = OrukeetEngine.decode(orukeetDir, pcm, offset, count, minSamples, threads, generation)
-                    if (text != null) return DecodeResult(text, SpeechModel.Orukeet)
+                    if (text != null) {
+                        if (deferWhisperRelease) Whisper.release()
+                        return DecodeResult(text, SpeechModel.Orukeet)
+                    }
                     if (SpeechGenerationCancel.isCancelled(generation)) return null
                 }
                 decodeWhisperDetailed(whisperSmall, pcm, offset, count, minSamples, threads, language, translate, prompt, generation)
             }
             SpeechModel.CohereNano -> {
-                Whisper.release()
+                val deferWhisperRelease = SpeechMemoryPolicy.retainOrukeetForWhisper(memoryState().availMem)
+                if (!deferWhisperRelease) Whisper.release()
                 OrukeetEngine.release()
                 if (cohereNano != null) {
                     val text = CohereEngine.decode(cohereNano, pcm, offset, count, minSamples, threads, language, generation)
-                    if (text != null) return DecodeResult(text, SpeechModel.CohereNano)
+                    if (text != null) {
+                        if (deferWhisperRelease) Whisper.release()
+                        return DecodeResult(text, SpeechModel.CohereNano)
+                    }
                     if (SpeechGenerationCancel.isCancelled(generation)) return null
                 }
                 decodeWhisperDetailed(whisperSmall, pcm, offset, count, minSamples, threads, language, translate, prompt, generation)
@@ -122,7 +130,9 @@ internal class LocalSpeech(private val app: Context) : Recognizer {
         }
     }
 
-    override fun prewarm(generation: Long): Boolean {
+    override fun prewarm(generation: Long): Boolean = prewarm(generation, null)
+
+    fun prewarm(generation: Long, options: SpeechOptions? = null): Boolean {
         if (SpeechGenerationCancel.isCancelled(generation)) return false
         val threads = PerformanceCores.count()
         val prefs = SpeechPreferences(app)
@@ -130,16 +140,18 @@ internal class LocalSpeech(private val app: Context) : Recognizer {
         val orukeetDir = ModelStore.orukeetDir(app)
         val cohereNano = ModelStore.cohereNanoFile(app)
         val selected = prefs.effectiveSpeechModel(app)
+        val language = options?.spoken?.code ?: prefs.spoken.code
+        val translate = options?.translate ?: prefs.translation
         val target = SpeechModelRouter.resolveForPrewarm(
             selected = selected,
-            language = prefs.spoken.code,
-            translate = prefs.translation,
+            language = language,
+            translate = translate,
             whisperSmallInstalled = whisperSmall != null,
             orukeetInstalled = orukeetDir != null,
             cohereNanoInstalled = cohereNano != null,
         )
-        val retainOrukeet = shouldRetainSecondary(selected, SpeechModel.Orukeet, prefs.spoken.code, prefs.translation, orukeetDir != null)
-        val retainCohereNano = shouldRetainSecondary(selected, SpeechModel.CohereNano, prefs.spoken.code, prefs.translation, cohereNano != null)
+        val retainOrukeet = shouldRetainSecondary(selected, SpeechModel.Orukeet, language, translate, orukeetDir != null)
+        val retainCohereNano = shouldRetainSecondary(selected, SpeechModel.CohereNano, language, translate, cohereNano != null)
         return when (target) {
             SpeechModel.Orukeet -> {
                 Whisper.release()

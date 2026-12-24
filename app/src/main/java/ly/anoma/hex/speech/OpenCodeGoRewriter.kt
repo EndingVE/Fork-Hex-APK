@@ -114,6 +114,9 @@ internal object RewritePolicy {
     private val contextBlock = Regex("(?is)<(?:before_cursor|field_context)>.*?</(?:before_cursor|field_context)>")
     private val contextTag = Regex("(?is)</?(?:before_cursor|field_context)>")
     private val spacedThousands = Regex("(?<!\\d)(\\d{1,3}(?: \\d{3})+)(?!\\d)")
+    private val porCientoAfterDigit = Regex("(?iu)(?<=\\d)\\s+por\\s+ciento\\b")
+    private val groupedThousands = Regex("^\\d{1,3}(?:([.,])\\d{3})+$")
+    private val decimalToken = Regex("^(\\d+)[.,](\\d+)$")
     private val numberToken = Regex("\\d+(?:[.,:]\\d+)*")
     private val wordToken = Regex("[\\p{L}]+")
     private val digitsRegex = Regex("\\d+")
@@ -135,25 +138,52 @@ internal object RewritePolicy {
             "new\\s+(?:line|paragraph)|next\\s+bullet|question\\s+mark|exclamation\\s+mark|\\bcomma\\b|\\bperiod\\b)"
     )
     private val homophoneTokens = setOf(
-        "a ver", "haber", "vaya", "valla", "sino", "echo", "hecho", "haya", "halla", "has", "haz",
+        "a ver", "a hacer", "a ir", "a ella", "a hecho", "a ido", "va a",
+        "he hecho", "he ido", "he sido", "he visto", "ha hecho", "ha ido", "ha sido", "ha visto",
+        "e hecho", "e ido", "e sido", "e visto",
+        "haber", "vaya", "valla", "sino", "echo", "hecho", "haya", "halla", "has", "haz",
         "hay", "ahí", "ay", "iva", "iba", "tubo", "tuvo", "bota", "vota", "vez", "ves", "asta", "hasta",
-        "callo", "cayó", "coser", "cocer", "rallar", "rayar", "abrasar", "abrazar", "he", "e", "ha", "a",
+        "callo", "cayó", "coser", "cocer", "rallar", "rayar", "abrasar", "abrazar",
     ).map(VocabularySpelling::foldDiacritics).toSet()
-    private val cardinalNumbers = buildMap<String, String> {
+    private val unitNumbers = buildMap {
         val es = listOf(
             "cero", "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve", "diez",
-            "once", "doce", "trece", "catorce", "quince", "dieciseis", "diecisiete", "dieciocho", "diecinueve", "veinte",
+            "once", "doce", "trece", "catorce", "quince", "dieciseis", "diecisiete", "dieciocho", "diecinueve",
         )
         val en = listOf(
             "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-            "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty",
+            "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
         )
-        for ((index, word) in es.withIndex()) put(VocabularySpelling.foldDiacritics(word), index.toString())
-        for ((index, word) in en.withIndex()) put(VocabularySpelling.foldDiacritics(word), index.toString())
-        put("cien", "100")
-        put("ciento", "100")
-        put("mil", "1000")
+        for ((index, word) in es.withIndex()) put(word, index)
+        for ((index, word) in en.withIndex()) put(word, index)
+        put("veintiuno", 21)
+        put("veintiun", 21)
+        put("veintidos", 22)
+        put("veintitres", 23)
+        put("veinticuatro", 24)
+        put("veinticinco", 25)
+        put("veintiseis", 26)
+        put("veintisiete", 27)
+        put("veintiocho", 28)
+        put("veintinueve", 29)
     }
+    private val tenNumbers = mapOf(
+        "veinte" to 20, "treinta" to 30, "cuarenta" to 40, "cincuenta" to 50,
+        "sesenta" to 60, "setenta" to 70, "ochenta" to 80, "noventa" to 90,
+        "twenty" to 20, "thirty" to 30, "forty" to 40, "fifty" to 50,
+        "sixty" to 60, "seventy" to 70, "eighty" to 80, "ninety" to 90,
+    )
+    private val hundredNumbers = mapOf(
+        "cien" to 100, "ciento" to 100,
+        "doscientos" to 200, "doscientas" to 200,
+        "trescientos" to 300, "trescientas" to 300,
+        "cuatrocientos" to 400, "cuatrocientas" to 400,
+        "quinientos" to 500, "quinientas" to 500,
+        "seiscientos" to 600, "seiscientas" to 600,
+        "setecientos" to 700, "setecientas" to 700,
+        "ochocientos" to 800, "ochocientas" to 800,
+        "novecientos" to 900, "novecientas" to 900,
+    )
 
     fun shouldRewrite(raw: String, options: SpeechOptions): Boolean {
         if (!options.aiRewrite || !options.allowCloudRewrite) return false
@@ -213,7 +243,8 @@ internal object RewritePolicy {
 
     fun usesEditorContext(options: SpeechOptions): Boolean =
         options.shareEditorContext && options.allowCloudRewrite &&
-            (!options.cloudBeforeCursor.isNullOrBlank() || !options.fieldHint.isNullOrBlank() || !options.fieldLabel.isNullOrBlank())
+            (!options.cloudBeforeCursor.isNullOrBlank() || !options.fieldHint.isNullOrBlank() ||
+                !options.fieldLabel.isNullOrBlank() || options.styleProfile.isNotBlank())
 
     fun systemPrompt(options: SpeechOptions): String {
         val languageName = if (options.translate) "English" else options.spoken.label
@@ -318,6 +349,7 @@ internal object RewritePolicy {
         output: String,
         preset: AiPreset = AiPreset.Auto,
         beforeCursor: String? = null,
+        editorContext: AiEditorContext = AiEditorContext.General,
     ): Boolean {
         val trimmed = output.trim()
         if (trimmed.isEmpty()) return false
@@ -330,7 +362,9 @@ internal object RewritePolicy {
         } else if (input.length >= 60 && trimmed.length < maxOf(8, (input.length * 0.15).toInt())) {
             return false
         }
-        val numberInput = if (preset == AiPreset.Checklist) listOrdinals.replace(input, " ") else input
+        val stripOrdinals = preset == AiPreset.Checklist ||
+            (preset == AiPreset.Auto && editorContext == AiEditorContext.Notes)
+        val numberInput = if (stripOrdinals) listOrdinals.replace(input, " ") else input
         val inNums = extractDigitCounts(numberInput)
         val outNums = extractDigitCounts(trimmed)
         if (inNums.isNotEmpty()) {
@@ -356,20 +390,139 @@ internal object RewritePolicy {
                     !(lower.startsWith("qwen") && lower.endsWith("-max"))
             }
 
+    private fun normalizeNumericToken(raw: String): String {
+        if (':' in raw || groupedThousands.matches(raw)) {
+            return digitsRegex.findAll(raw).joinToString("") { it.value }.trimStart('0').ifEmpty { "0" }
+        }
+        val hasDot = '.' in raw
+        val hasComma = ',' in raw
+        if (hasDot && hasComma) {
+            val lastSep = maxOf(raw.lastIndexOf('.'), raw.lastIndexOf(','))
+            val intPart = digitsRegex.findAll(raw.substring(0, lastSep)).joinToString("") { it.value }
+                .trimStart('0').ifEmpty { "0" }
+            val fracPart = digitsRegex.findAll(raw.substring(lastSep + 1)).joinToString("") { it.value }
+                .trimEnd('0')
+            return if (fracPart.isEmpty()) intPart else "$intPart.$fracPart"
+        }
+        val dec = decimalToken.matchEntire(raw)
+        if (dec != null) {
+            val intPart = dec.groupValues[1].trimStart('0').ifEmpty { "0" }
+            val fracPart = dec.groupValues[2].trimEnd('0')
+            return if (fracPart.isEmpty()) intPart else "$intPart.$fracPart"
+        }
+        return digitsRegex.findAll(raw).joinToString("") { it.value }.trimStart('0').ifEmpty { "0" }
+    }
+
     private fun extractDigitCounts(text: String): Map<String, Int> {
-        val normalizedSpaces = spacedThousands.replace(text) { it.value.replace(" ", "") }
+        val normalizedSpaces = porCientoAfterDigit.replace(
+            spacedThousands.replace(text) { it.value.replace(" ", "") },
+            "%",
+        )
         val counts = HashMap<String, Int>()
         fun add(value: String) {
-            val canonical = value.trimStart('0').ifEmpty { "0" }
+            val canonical = if ('.' in value) value else value.trimStart('0').ifEmpty { "0" }
             counts[canonical] = (counts[canonical] ?: 0) + 1
         }
         for (match in numberToken.findAll(normalizedSpaces)) {
-            add(digitsRegex.findAll(match.value).joinToString("") { it.value })
+            add(normalizeNumericToken(match.value))
         }
-        for (match in wordToken.findAll(normalizedSpaces)) {
-            cardinalNumbers[VocabularySpelling.foldDiacritics(match.value)]?.let(::add)
+        val tokens = wordToken.findAll(VocabularySpelling.foldDiacritics(normalizedSpaces)).map { it.value }.toList()
+        var i = 0
+        while (i < tokens.size) {
+            val parsed = parseCompoundWordNumber(tokens, i)
+            if (parsed == null) {
+                i++
+                continue
+            }
+            add(parsed.first.toString())
+            i = parsed.second
+            if (i + 1 < tokens.size && tokens[i] == "por" && tokens[i + 1] == "ciento") {
+                i += 2
+            }
         }
         return counts
+    }
+
+    private fun parseCompoundWordNumber(tokens: List<String>, start: Int): Pair<Long, Int>? {
+        fun isNumStart(tok: String): Boolean =
+            tok in unitNumbers || tok in tenNumbers || tok in hundredNumbers || tok == "mil" || tok == "thousand"
+
+        if (!isNumStart(tokens[start])) return null
+        var i = start
+        var total = 0L
+        var current = 0L
+        var lastKind = 0 // 0=none, 1=unit(0..19), 2=fused20(21..29), 3=ten(20..90), 4=hundred(100..900), 5=thousand
+
+        while (i < tokens.size) {
+            val tok = tokens[i]
+            val unit = unitNumbers[tok]
+            val ten = tenNumbers[tok]
+            val hundred = hundredNumbers[tok]
+            when {
+                tok == "cien" && i + 2 < tokens.size && tokens[i + 1] == "por" && tokens[i + 2] == "ciento" -> {
+                    if (lastKind != 0) break
+                    return 100L to (i + 3)
+                }
+                tok == "mil" || tok == "thousand" -> {
+                    if (lastKind == 5) break
+                    val scale = if (current == 0L) 1L else current
+                    total += scale * 1000L
+                    current = 0L
+                    lastKind = 5
+                    i++
+                }
+                tok == "hundred" -> {
+                    if (lastKind != 1 || current !in 1L..9L) break
+                    current *= 100L
+                    lastKind = 4
+                    i++
+                }
+                hundred != null -> {
+                    if (lastKind != 0 && lastKind != 5) break
+                    current += hundred
+                    lastKind = 4
+                    i++
+                }
+                ten != null -> {
+                    if (lastKind != 0 && lastKind != 4 && lastKind != 5) break
+                    current += ten
+                    lastKind = 3
+                    i++
+                }
+                unit != null -> {
+                    when (lastKind) {
+                        0, 4, 5 -> {
+                            current += unit
+                            lastKind = if (unit >= 21) 2 else 1
+                            i++
+                        }
+                        3 -> {
+                            if (unit in 1..9) {
+                                current += unit
+                                lastKind = 1
+                                i++
+                            } else {
+                                break
+                            }
+                        }
+                        else -> break
+                    }
+                }
+                (tok == "y" || tok == "and") && lastKind in 3..5 && i + 1 < tokens.size -> {
+                    val next = tokens[i + 1]
+                    val canBridge = when (lastKind) {
+                        3 -> (unitNumbers[next] ?: 0) in 1..9
+                        4 -> next in tenNumbers || next in unitNumbers
+                        5 -> next in hundredNumbers || next in tenNumbers || next in unitNumbers
+                        else -> false
+                    }
+                    if (!canBridge) break
+                    i++
+                }
+                else -> break
+            }
+        }
+        return (total + current) to i
     }
 }
 
@@ -391,6 +544,7 @@ internal class OpenCodeGoRewriter(
     }
 
     private class IncompleteSseException : IOException("Incomplete server-sent event stream")
+    private class ResponseTooLargeException(message: String) : IOException(message)
 
     @Volatile private var rateLimitedUntilMs = 0L
     @Volatile private var authFailedKeyHash: Int? = null
@@ -575,7 +729,7 @@ internal class OpenCodeGoRewriter(
         )
         if (outcome !is CompletionOutcome.Ok) return outcome
         val cleaned = RewritePolicy.sanitizeOutput(outcome.text, options.cloudBeforeCursor, transcript)
-        if (!RewritePolicy.isValidRewrite(transcript, cleaned, options.aiPreset, options.cloudBeforeCursor)) {
+        if (!RewritePolicy.isValidRewrite(transcript, cleaned, options.aiPreset, options.cloudBeforeCursor, options.editorContext)) {
             return CompletionOutcome.Failed(200, "Response failed validation", FallbackReason.InvalidResponse)
         }
         return CompletionOutcome.Ok(cleaned)
@@ -618,7 +772,7 @@ internal class OpenCodeGoRewriter(
             var conn: HttpURLConnection? = null
             var bodyDrained = false
             try {
-                val readCapMs = minOf(readMs.toLong(), minOf(remainingMs.toLong(), firstTokenMs)).toInt()
+                val readCapMs = minOf(readMs.toLong(), remainingMs.toLong()).toInt()
                 conn = openConnection(
                     "/chat/completions",
                     minOf(connectMs, remainingMs),
@@ -693,6 +847,8 @@ internal class OpenCodeGoRewriter(
                     if (cancel.cancelled) FallbackReason.Cancelled else FallbackReason.Timeout)
             } catch (_: IncompleteSseException) {
                 return CompletionOutcome.Failed(200, "Incomplete model response", FallbackReason.InvalidResponse)
+            } catch (e: ResponseTooLargeException) {
+                return CompletionOutcome.Failed(200, e.message ?: "Response exceeded size limit", FallbackReason.InvalidResponse)
             } catch (_: Exception) {
                 return CompletionOutcome.Failed(0, if (cancel.cancelled) "Cancelled" else "Connection failed or timed out",
                     if (cancel.cancelled) FallbackReason.Cancelled else FallbackReason.NetworkError)
@@ -749,17 +905,20 @@ internal class OpenCodeGoRewriter(
             var sawSse = isSseHint
             var sawDone = false
             var sawActivity = false
-            var bytes = 0
+            var wireBytes = 0
+            var contentBytes = 0
             while (true) {
                 if (clock() > deadlineMs) throw SocketTimeoutException("Completion exceeded its time budget")
-                if (sawSse && !sawActivity && clock() > firstTokenDeadline) {
+                if (!sawActivity && clock() > firstTokenDeadline) {
                     throw SocketTimeoutException("Timed out waiting for the first completion token")
                 }
                 val line = reader.readLine() ?: break
-                bytes += utf8ByteLength(line) + 1
-                if (bytes > AiConfig.MAX_RESPONSE_BYTES) return ReadResult("", drained = false, sse = sawSse)
-                if (line.startsWith("data:") || sawSse) {
-                    sawSse = true
+                if (!sawSse && line.startsWith("data:")) sawSse = true
+                wireBytes += utf8ByteLength(line) + 1
+                if (sawSse) {
+                    if (wireBytes > MAX_SSE_WIRE_BYTES) {
+                        throw ResponseTooLargeException("SSE response exceeded wire byte limit")
+                    }
                     if (!line.startsWith("data:")) continue
                     val payload = line.substringAfter(':').trim()
                     if (payload == "[DONE]") {
@@ -768,12 +927,21 @@ internal class OpenCodeGoRewriter(
                     }
                     val chunk = JsonLite.extractDeltaContent(payload)
                     if (chunk != null) {
-                        delta.append(chunk)
-                        if (chunk.isNotEmpty()) sawActivity = true
+                        if (chunk.isNotEmpty()) {
+                            contentBytes += utf8ByteLength(chunk)
+                            if (contentBytes > AiConfig.MAX_RESPONSE_BYTES) {
+                                throw ResponseTooLargeException("Response exceeded size limit")
+                            }
+                            delta.append(chunk)
+                            sawActivity = true
+                        }
                     } else if (!sawActivity && JsonLite.hasDeltaActivity(payload)) {
                         sawActivity = true
                     }
                 } else {
+                    if (wireBytes > AiConfig.MAX_RESPONSE_BYTES) {
+                        throw ResponseTooLargeException("Response exceeded size limit")
+                    }
                     rawJson.append(line).append('\n')
                 }
             }
@@ -827,6 +995,7 @@ internal class OpenCodeGoRewriter(
     }
 
     companion object {
+        internal const val MAX_SSE_WIRE_BYTES = 1024 * 1024
         private const val USER_AGENT = "HexAndroid/1"
         private val warmupExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "Hex rewrite warmup").apply { isDaemon = true }

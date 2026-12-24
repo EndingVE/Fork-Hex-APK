@@ -338,6 +338,21 @@ class SpeechModelTest {
         assertFalse(SpeechMemoryPolicy.retainOrukeetForWhisper(threshold))
     }
 
+    @Test fun modelStoreCompleteJobUpdatesStateOnlyForActiveJob() {
+        val model = SpeechModel.Orukeet
+        val staleJob = ModelStore.DownloadJob()
+        val activeJob = ModelStore.DownloadJob()
+
+        ModelStore.registerActiveJobForTest(model, activeJob)
+        assertFalse(ModelStore.completeJobIfActive(model, staleJob, ModelStore.State.Retry))
+        assertEquals(ModelStore.State.Loading(0), ModelStore.stateFor(model))
+        assertTrue(ModelStore.isJobActiveForTest(model, activeJob))
+
+        assertTrue(ModelStore.completeJobIfActive(model, activeJob, ModelStore.State.Available))
+        assertEquals(ModelStore.State.Available, ModelStore.stateFor(model))
+        assertFalse(ModelStore.isJobActiveForTest(model, activeJob))
+    }
+
     private fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 }
