@@ -1,11 +1,15 @@
 package ly.anoma.hex.sensory
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.os.Build
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.HapticFeedbackConstants
 import android.view.View
+import java.util.concurrent.ConcurrentHashMap
 
 /** Semantic role of a keyboard key used to differentiate haptics and synthesized sounds. */
 enum class KeyRole {
@@ -106,9 +110,29 @@ object HapticPlanner {
  * with automatic fallback to [View.performHapticFeedback] when primitives or permission are unavailable.
  */
 class HapticEngine(context: Context) {
+    private data class EffectKey(val role: KeyRole, val intensity: HapticIntensity)
+
     private val vibrator: Vibrator? = runCatching {
         context.applicationContext.getSystemService(VibratorManager::class.java)?.defaultVibrator
     }.getOrNull()
+
+    // USAGE_IME_FEEDBACK is @SystemApi (absent from public SDK); USAGE_TOUCH covers virtual IME key presses.
+    private val vibrationAttributes: VibrationAttributes? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH)
+        } else {
+            null
+        }
+    }
+
+    private val legacyAudioAttributes: AudioAttributes by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+    }
+
+    private val effectCache = ConcurrentHashMap<EffectKey, VibrationEffect>()
 
     private val primitivesSupported: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
         val v = vibrator ?: return@lazy false
@@ -124,11 +148,18 @@ class HapticEngine(context: Context) {
     @Volatile
     private var permissionDenied = false
 
-    fun perform(view: View?, role: KeyRole, intensity: HapticIntensity, enabled: Boolean) {
+    fun perform(
+        view: View?,
+        role: KeyRole,
+        intensity: HapticIntensity,
+        enabled: Boolean,
+        fallbackConstant: Int? = null,
+    ) {
         if (!enabled || intensity == HapticIntensity.Off) return
 
         val spec = HapticPlanner.plan(role, intensity)
         if (!spec.enabled) return
+        val fallback = fallbackConstant ?: spec.fallbackFeedbackConstant
 
         val activeVibrator = vibrator
         if (intensity == HapticIntensity.System ||
@@ -136,22 +167,30 @@ class HapticEngine(context: Context) {
             permissionDenied ||
             activeVibrator == null
         ) {
-            view?.performHapticFeedback(spec.fallbackFeedbackConstant)
+            view?.performHapticFeedback(fallback)
             return
         }
 
         try {
-            val composition = VibrationEffect.startComposition()
-            for (step in spec.primitives) {
-                composition.addPrimitive(step.primitiveId, step.scale, step.delayMs)
+            val effect = effectCache.getOrPut(EffectKey(role, intensity)) {
+                val composition = VibrationEffect.startComposition()
+                for (step in spec.primitives) {
+                    composition.addPrimitive(step.primitiveId, step.scale, step.delayMs)
+                }
+                composition.compose()
             }
-            activeVibrator.vibrate(composition.compose())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                activeVibrator.vibrate(effect, vibrationAttributes!!)
+            } else {
+                @Suppress("DEPRECATION")
+                activeVibrator.vibrate(effect, legacyAudioAttributes)
+            }
         } catch (_: SecurityException) {
             // VIBRATE permission may be absent in host manifests; avoid repeating failing Binder IPC.
             permissionDenied = true
-            view?.performHapticFeedback(spec.fallbackFeedbackConstant)
+            view?.performHapticFeedback(fallback)
         } catch (_: Throwable) {
-            view?.performHapticFeedback(spec.fallbackFeedbackConstant)
+            view?.performHapticFeedback(fallback)
         }
     }
 }

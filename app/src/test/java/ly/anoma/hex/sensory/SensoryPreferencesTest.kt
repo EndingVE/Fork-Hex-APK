@@ -10,6 +10,7 @@ import org.junit.Test
 class SensoryPreferencesTest {
     private class FakeSharedPreferences : SharedPreferences {
         val values = LinkedHashMap<String, Any?>()
+        private val listeners = ArrayList<SharedPreferences.OnSharedPreferenceChangeListener>()
 
         override fun getAll(): MutableMap<String, *> = LinkedHashMap(values)
         override fun getString(key: String?, defValue: String?): String? =
@@ -35,8 +36,12 @@ class SensoryPreferencesTest {
 
         override fun edit(): SharedPreferences.Editor = EditorImpl()
 
-        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
-        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {
+            if (listener != null && listener !in listeners) listeners += listener
+        }
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {
+            if (listener != null) listeners.remove(listener)
+        }
 
         private inner class EditorImpl : SharedPreferences.Editor {
             private val pending = LinkedHashMap<String, Any?>()
@@ -61,6 +66,10 @@ class SensoryPreferencesTest {
                 for ((k, v) in pending) {
                     if (v == null) values.remove(k) else values[k] = v
                 }
+                val changedKeys = if (clearAll) listOf<String?>(null) else pending.keys.toList()
+                for (listener in listeners.toList()) {
+                    for (k in changedKeys) listener.onSharedPreferenceChanged(this@FakeSharedPreferences, k)
+                }
             }
         }
     }
@@ -81,7 +90,7 @@ class SensoryPreferencesTest {
     @Test
     fun persistedIdsAreStableAndUnknownIdsFallBackToDefaults() {
         assertEquals(listOf("off", "system", "light", "medium", "strong"), HapticIntensity.entries.map { it.id })
-        assertEquals(listOf("off", "thock", "soft_click", "typewriter"), SoundProfile.entries.map { it.id })
+        assertEquals(listOf("off", "system", "thock", "soft_click", "typewriter"), SoundProfile.entries.map { it.id })
         assertEquals(listOf("inter", "rounded", "mono", "system"), KeyFont.entries.map { it.id })
         assertEquals(listOf("off", "left", "right"), OneHandedMode.entries.map { it.id })
 
@@ -146,9 +155,25 @@ class SensoryPreferencesTest {
         assertEquals(0.55f, prefs.soundVolume, 1e-6f)
 
         backing.values[SensoryPreferences.KEY_SOUND_VOLUME] = 99f
+        prefs.refresh()
         assertEquals(1.0f, prefs.soundVolume, 1e-6f)
         backing.values[SensoryPreferences.KEY_SOUND_VOLUME] = 0f
+        prefs.refresh()
         assertEquals(0.1f, prefs.soundVolume, 1e-6f)
+    }
+
+    @Test
+    fun cachedPreferencesSyncAcrossInstancesViaListener() {
+        val backing = FakeSharedPreferences()
+        val reader = SensoryPreferences(backing)
+        val writer = SensoryPreferences(backing)
+
+        writer.soundProfile = SoundProfile.System
+        writer.hapticIntensity = HapticIntensity.Strong
+        writer.liquidGlassEnabled = false
+        assertEquals(SoundProfile.System, reader.soundProfile)
+        assertEquals(HapticIntensity.Strong, reader.hapticIntensity)
+        assertFalse(reader.liquidGlassEnabled)
     }
 
     @Test

@@ -22,9 +22,10 @@ enum class HapticIntensity(val id: String, val label: String, val scale: Float) 
     }
 }
 
-/** Synthesized mechanical key sound profiles persisted in [SensoryPreferences]. */
+/** Key sound profiles persisted in [SensoryPreferences]. */
 enum class SoundProfile(val id: String, val label: String) {
     Off("off", "Off"),
+    System("system", "System"),
     Thock("thock", "Thock"),
     SoftClick("soft_click", "Soft Click"),
     Typewriter("typewriter", "Typewriter");
@@ -69,51 +70,99 @@ class SensoryPreferences(private val prefs: SharedPreferences) {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
     )
 
+    @Volatile private var cachedHapticIntensity = HapticIntensity.fromId(prefs.getString(KEY_HAPTIC_INTENSITY, null))
+    @Volatile private var cachedSoundProfile = SoundProfile.fromId(prefs.getString(KEY_SOUND_PROFILE, null))
+    @Volatile private var cachedSoundVolume = sanitizeVolume(prefs.getFloat(KEY_SOUND_VOLUME, DEFAULT_SOUND_VOLUME))
+    @Volatile private var cachedLiquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS, true)
+    @Volatile private var cachedKeySpringEnabled = prefs.getBoolean(KEY_KEY_SPRING, true)
+    @Volatile private var cachedKeyFont = KeyFont.fromId(prefs.getString(KEY_KEY_FONT, null))
+    @Volatile private var cachedNumberRowEnabled = prefs.getBoolean(KEY_NUMBER_ROW, false)
+    @Volatile private var cachedOneHandedMode = OneHandedMode.fromId(prefs.getString(KEY_ONE_HANDED_MODE, null))
+
+    // Held strongly because SharedPreferences stores listeners weakly.
+    private val changeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        when (key) {
+            KEY_HAPTIC_INTENSITY -> cachedHapticIntensity = HapticIntensity.fromId(prefs.getString(KEY_HAPTIC_INTENSITY, null))
+            KEY_SOUND_PROFILE -> cachedSoundProfile = SoundProfile.fromId(prefs.getString(KEY_SOUND_PROFILE, null))
+            KEY_SOUND_VOLUME -> cachedSoundVolume = sanitizeVolume(prefs.getFloat(KEY_SOUND_VOLUME, DEFAULT_SOUND_VOLUME))
+            KEY_LIQUID_GLASS -> cachedLiquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS, true)
+            KEY_KEY_SPRING -> cachedKeySpringEnabled = prefs.getBoolean(KEY_KEY_SPRING, true)
+            KEY_KEY_FONT -> cachedKeyFont = KeyFont.fromId(prefs.getString(KEY_KEY_FONT, null))
+            KEY_NUMBER_ROW -> cachedNumberRowEnabled = prefs.getBoolean(KEY_NUMBER_ROW, false)
+            KEY_ONE_HANDED_MODE -> cachedOneHandedMode = OneHandedMode.fromId(prefs.getString(KEY_ONE_HANDED_MODE, null))
+            null -> refresh()
+        }
+    }
+
+    init {
+        prefs.registerOnSharedPreferenceChangeListener(changeListener)
+    }
+
+    fun refresh() {
+        cachedHapticIntensity = HapticIntensity.fromId(prefs.getString(KEY_HAPTIC_INTENSITY, null))
+        cachedSoundProfile = SoundProfile.fromId(prefs.getString(KEY_SOUND_PROFILE, null))
+        cachedSoundVolume = sanitizeVolume(prefs.getFloat(KEY_SOUND_VOLUME, DEFAULT_SOUND_VOLUME))
+        cachedLiquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS, true)
+        cachedKeySpringEnabled = prefs.getBoolean(KEY_KEY_SPRING, true)
+        cachedKeyFont = KeyFont.fromId(prefs.getString(KEY_KEY_FONT, null))
+        cachedNumberRowEnabled = prefs.getBoolean(KEY_NUMBER_ROW, false)
+        cachedOneHandedMode = OneHandedMode.fromId(prefs.getString(KEY_ONE_HANDED_MODE, null))
+    }
+
     var hapticIntensity: HapticIntensity
-        get() = HapticIntensity.fromId(prefs.getString(KEY_HAPTIC_INTENSITY, null))
+        get() = cachedHapticIntensity
         set(value) {
+            cachedHapticIntensity = value
             prefs.edit().putString(KEY_HAPTIC_INTENSITY, value.id).apply()
         }
 
     var soundProfile: SoundProfile
-        get() = SoundProfile.fromId(prefs.getString(KEY_SOUND_PROFILE, null))
+        get() = cachedSoundProfile
         set(value) {
+            cachedSoundProfile = value
             prefs.edit().putString(KEY_SOUND_PROFILE, value.id).apply()
         }
 
     var soundVolume: Float
-        get() = sanitizeVolume(prefs.getFloat(KEY_SOUND_VOLUME, DEFAULT_SOUND_VOLUME))
+        get() = cachedSoundVolume
         set(value) {
-            prefs.edit().putFloat(KEY_SOUND_VOLUME, sanitizeVolume(value)).apply()
+            val sanitized = sanitizeVolume(value)
+            cachedSoundVolume = sanitized
+            prefs.edit().putFloat(KEY_SOUND_VOLUME, sanitized).apply()
         }
 
     var liquidGlassEnabled: Boolean
-        get() = prefs.getBoolean(KEY_LIQUID_GLASS, true)
+        get() = cachedLiquidGlassEnabled
         set(value) {
+            cachedLiquidGlassEnabled = value
             prefs.edit().putBoolean(KEY_LIQUID_GLASS, value).apply()
         }
 
     var keySpringEnabled: Boolean
-        get() = prefs.getBoolean(KEY_KEY_SPRING, true)
+        get() = cachedKeySpringEnabled
         set(value) {
+            cachedKeySpringEnabled = value
             prefs.edit().putBoolean(KEY_KEY_SPRING, value).apply()
         }
 
     var keyFont: KeyFont
-        get() = KeyFont.fromId(prefs.getString(KEY_KEY_FONT, null))
+        get() = cachedKeyFont
         set(value) {
+            cachedKeyFont = value
             prefs.edit().putString(KEY_KEY_FONT, value.id).apply()
         }
 
     var numberRowEnabled: Boolean
-        get() = prefs.getBoolean(KEY_NUMBER_ROW, false)
+        get() = cachedNumberRowEnabled
         set(value) {
+            cachedNumberRowEnabled = value
             prefs.edit().putBoolean(KEY_NUMBER_ROW, value).apply()
         }
 
     var oneHandedMode: OneHandedMode
-        get() = OneHandedMode.fromId(prefs.getString(KEY_ONE_HANDED_MODE, null))
+        get() = cachedOneHandedMode
         set(value) {
+            cachedOneHandedMode = value
             prefs.edit().putString(KEY_ONE_HANDED_MODE, value.id).apply()
         }
 

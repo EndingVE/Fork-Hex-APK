@@ -43,12 +43,12 @@ internal class KeyCap(
     private val sensoryPrefs: SensoryPreferences? = null,
     private val hapticEngine: HapticEngine? = null,
     private val keySoundEngine: KeySoundEngine? = null,
+    private val audioManager: AudioManager? = null,
+    private val isModifier: Boolean = false,
 ) : FrameLayout(context) {
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
-    private val audioManager: AudioManager? = context.getSystemService(AudioManager::class.java)
     private var fillColor = fill
     private val isTransparent = fill == android.graphics.Color.TRANSPARENT
-    private val isModifier = !isTransparent && fill == look.modifier && look.modifier != look.key
     var role: KeyRole = KeyRole.Letter
     var label: TextView? = null
     val face = FrameLayout(context)
@@ -132,11 +132,18 @@ internal class KeyCap(
             for (g in glyphs) {
                 when (g) {
                     is TextView -> g.setTextColor(rest)
+                    is GlyphImage -> {
+                        g.halo = look.shadow
+                        g.imageTintList = ColorStateList.valueOf(rest)
+                    }
                     is ImageView -> g.imageTintList = ColorStateList.valueOf(rest)
                     else -> g.setBackgroundColor(rest)
                 }
             }
         } else {
+            for (g in glyphs) {
+                if (g is GlyphImage) g.halo = look.shadow
+            }
             paint()
         }
     }
@@ -211,10 +218,13 @@ internal class KeyCap(
                 performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             }
             val sEngine = keySoundEngine
-            if (sEngine != null && sensory != null && sensory.soundProfile != SoundProfile.Off) {
-                sEngine.play(role, sensory.soundProfile, sensory.soundVolume)
-            } else {
-                audioManager?.playSoundEffect(sound)
+            val profile = sensory?.soundProfile
+            when {
+                sensory == null -> audioManager?.playSoundEffect(sound)
+                profile == SoundProfile.Off -> Unit
+                profile == SoundProfile.System -> audioManager?.playSoundEffect(sound)
+                profile != null && sEngine != null -> sEngine.play(role, profile, sensory.soundVolume)
+                else -> audioManager?.playSoundEffect(sound)
             }
         }
         if (event.actionMasked == MotionEvent.ACTION_UP) liftAt = event.eventTime
@@ -225,8 +235,20 @@ internal class KeyCap(
     fun typedOnLift() {
         val intensity = sensoryPrefs?.hapticIntensity
         if (intensity == HapticIntensity.Off) return
-        if (liftAt - downAt >= KeyboardMetrics.RELEASE_TICK_MS && vibrates())
-            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_RELEASE)
+        if (liftAt - downAt >= KeyboardMetrics.RELEASE_TICK_MS && vibrates()) {
+            val hEngine = hapticEngine
+            if (hEngine != null && intensity != null) {
+                hEngine.perform(
+                    view = this,
+                    role = KeyRole.Letter,
+                    intensity = intensity,
+                    enabled = true,
+                    fallbackConstant = HapticFeedbackConstants.KEYBOARD_RELEASE,
+                )
+            } else {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_RELEASE)
+            }
+        }
     }
     /** Row 1's digit, small in the corner, quiet enough that the key still reads as its letter. The flat
      * themes leave the key as its glyph alone: a held letter still offers its digit. */
@@ -309,6 +331,7 @@ internal class KeyCaps(
 ) {
     private fun dp(value: Int) = (value * context.resources.displayMetrics.density).roundToInt()
     private fun dp(value: Float) = (value * context.resources.displayMetrics.density).roundToInt()
+    private val audioManager: AudioManager? = context.applicationContext.getSystemService(AudioManager::class.java)
     val flat get() = look.flat
     val ink get() = look.letter
     val key get() = look.key
@@ -324,8 +347,15 @@ internal class KeyCaps(
     /** A text key's label: the flat themes drop Gboard's question mark from ?123. */
     fun caption(s: String) = if (flat && s.length > 1) s.removePrefix("?") else s
 
-    fun cap(s: String, desc: String, fill: Int = key, sp: Float = 26f, click: () -> Unit): KeyCap {
-        val c = KeyCap(context, fill, desc, haptics, look, click, sensoryPrefs, hapticEngine, keySoundEngine)
+    fun cap(
+        s: String,
+        desc: String,
+        fill: Int = key,
+        sp: Float = 26f,
+        isModifier: Boolean = false,
+        click: () -> Unit,
+    ): KeyCap {
+        val c = KeyCap(context, fill, desc, haptics, look, click, sensoryPrefs, hapticEngine, keySoundEngine, audioManager, isModifier)
         // Punctuation keeps its size and a heavier stroke: at a letter's lightness a comma all but vanishes.
         val mark = s.length == 1 && !s[0].isLetterOrDigit()
         val weight = if (!flat) {
@@ -353,8 +383,16 @@ internal class KeyCaps(
         c.underline(dp(FlatChrome.letterUnderlineDrop(size(sp, wide = s.length != 1), glyph)), if (sp >= 20f || s.length < 2) dp(20) else dp(size(sp, wide = true) * 0.62f * s.length.coerceAtMost(7) + 4f))
         return c
     }
-    fun icon(res: Int, desc: String, fill: Int, click: () -> Unit, tint: Int = ink, size: Int = 24): KeyCap {
-        val c = KeyCap(context, fill, desc, haptics, look, click, sensoryPrefs, hapticEngine, keySoundEngine)
+    fun icon(
+        res: Int,
+        desc: String,
+        fill: Int,
+        click: () -> Unit,
+        tint: Int = ink,
+        size: Int = 24,
+        isModifier: Boolean = false,
+    ): KeyCap {
+        val c = KeyCap(context, fill, desc, haptics, look, click, sensoryPrefs, hapticEngine, keySoundEngine, audioManager, isModifier)
         val image = GlyphImage(context, look.shadow).apply {
             setImageResource(res); imageTintList = ColorStateList.valueOf(tint)
         }
@@ -366,7 +404,7 @@ internal class KeyCaps(
     }
     /** A key that is a thin horizontal line (the flat themes' space bar), its [label] small beneath. */
     fun bar(desc: String, click: () -> Unit): KeyCap {
-        val c = cap("", desc, key, 14f, click)
+        val c = cap("", desc, key, 14f, click = click)
         val line = View(context)
         val lp = FrameLayout.LayoutParams(dp(60), maxOf(1, dp(1.5f)), Gravity.CENTER)
         lp.topMargin = -dp(5f * glyph)

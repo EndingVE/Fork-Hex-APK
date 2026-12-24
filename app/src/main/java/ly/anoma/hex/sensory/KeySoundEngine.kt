@@ -1,9 +1,13 @@
 package ly.anoma.hex.sensory
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.SoundPool
+import android.os.Build
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
@@ -43,12 +47,12 @@ object KeySoundSynth {
     }
 
     fun generateWav(profile: SoundProfile, role: KeyRole): ByteArray {
-        if (profile == SoundProfile.Off) return ByteArray(0)
+        if (profile == SoundProfile.Off || profile == SoundProfile.System) return ByteArray(0)
 
         val deep = isDeepRole(role)
         val pitchScale = if (deep) 0.82 else 1.0
         val params = when (profile) {
-            SoundProfile.Off -> return ByteArray(0)
+            SoundProfile.Off, SoundProfile.System -> return ByteArray(0)
             SoundProfile.Thock -> SynthParams(
                 durationMs = if (deep) 37 else 34,
                 bodyFreqHz = 190.0 * pitchScale,
@@ -192,9 +196,27 @@ class KeySoundEngine(context: Context) {
     private val lock = Any()
     private val initStarted = AtomicBoolean(false)
     private val soundIds = ConcurrentHashMap<SoundVariant, Int>()
+    private val soundFiles = ConcurrentHashMap<Int, File>()
     private val loadedIds = ConcurrentHashMap.newKeySet<Int>()
     private val executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "Hex key sound").apply { isDaemon = true }
+    }
+
+    @Volatile
+    private var ringerMode: Int = audioManager?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
+
+    @Volatile
+    private var receiverRegistered = false
+
+    private val ringerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.RINGER_MODE_CHANGED_ACTION) {
+                ringerMode = intent.getIntExtra(
+                    AudioManager.EXTRA_RINGER_MODE,
+                    audioManager?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL,
+                )
+            }
+        }
     }
 
     @Volatile
@@ -203,9 +225,26 @@ class KeySoundEngine(context: Context) {
     @Volatile
     private var released = false
 
+    init {
+        registerRingerReceiver()
+    }
+
+    private fun registerRingerReceiver() {
+        if (receiverRegistered || released) return
+        val filter = IntentFilter(AudioManager.RINGER_MODE_CHANGED_ACTION)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.registerReceiver(ringerReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                appContext.registerReceiver(ringerReceiver, filter)
+            }
+            receiverRegistered = true
+        }
+    }
+
     fun play(role: KeyRole, profile: SoundProfile, volume: Float) {
-        if (released || profile == SoundProfile.Off) return
-        if (audioManager != null && audioManager.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
+        if (released || profile == SoundProfile.Off || profile == SoundProfile.System) return
+        if (audioManager != null && ringerMode != AudioManager.RINGER_MODE_NORMAL) return
 
         ensureInitialized()
 
@@ -245,8 +284,11 @@ class KeySoundEngine(context: Context) {
             .build()
 
         pool.setOnLoadCompleteListener { _, sampleId, status ->
+            val file = soundFiles.remove(sampleId)
             if (status == 0 && !released) {
                 loadedIds.add(sampleId)
+            } else if (status != 0) {
+                runCatching { file?.delete() }
             }
         }
 
@@ -260,7 +302,7 @@ class KeySoundEngine(context: Context) {
 
         val cacheDir = File(appContext.cacheDir, CACHE_SUBDIR).apply { mkdirs() }
         for (profile in SoundProfile.entries) {
-            if (profile == SoundProfile.Off || released) continue
+            if (profile == SoundProfile.Off || profile == SoundProfile.System || released) continue
             for (deep in booleanArrayOf(false, true)) {
                 if (released) break
                 val role = if (deep) KeyRole.Space else KeyRole.Letter
@@ -268,11 +310,28 @@ class KeySoundEngine(context: Context) {
                 runCatching {
                     if (!file.isFile || file.length() <= KeySoundSynth.HEADER_BYTES) {
                         val bytes = KeySoundSynth.generateWav(profile, role)
-                        FileOutputStream(file).use { it.write(bytes) }
+                        val tmp = File(cacheDir, "${file.name}.tmp")
+                        try {
+                            FileOutputStream(tmp).use {
+                                it.write(bytes)
+                                it.flush()
+                            }
+                            if (!tmp.renameTo(file)) {
+                                tmp.copyTo(file, overwrite = true)
+                                tmp.delete()
+                            }
+                        } catch (e: Exception) {
+                            tmp.delete()
+                            throw e
+                        }
                     }
-                    val id = pool.load(file.absolutePath, 1)
-                    if (id != 0) {
-                        soundIds[SoundVariant(profile, deep)] = id
+                    synchronized(lock) {
+                        if (released || soundPool !== pool) return@synchronized
+                        val id = pool.load(file.absolutePath, 1)
+                        if (id != 0) {
+                            soundFiles[id] = file
+                            soundIds[SoundVariant(profile, deep)] = id
+                        }
                     }
                 }
             }
@@ -281,6 +340,10 @@ class KeySoundEngine(context: Context) {
 
     fun release() {
         released = true
+        if (receiverRegistered) {
+            receiverRegistered = false
+            runCatching { appContext.unregisterReceiver(ringerReceiver) }
+        }
         val toRelease: SoundPool?
         synchronized(lock) {
             toRelease = soundPool
@@ -288,6 +351,7 @@ class KeySoundEngine(context: Context) {
         }
         loadedIds.clear()
         soundIds.clear()
+        soundFiles.clear()
         runCatching { toRelease?.release() }
         runCatching { executor.shutdownNow() }
     }

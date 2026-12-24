@@ -23,6 +23,22 @@ internal class WaveView(context: Context, private val look: KeyboardLook, privat
     private var glowWidth = -1f
     private var glowHeight = -1f
 
+    fun applyLook() {
+        if (width > 0 && height > 0) {
+            glowWidth = width.toFloat()
+            glowHeight = height.toFloat()
+            glow.shader = RadialGradient(
+                width / 2f, height / 2f, width * 0.5f,
+                intArrayOf(look.accent, look.accent and 0x00FFFFFF),
+                floatArrayOf(0f, 1f), Shader.TileMode.CLAMP,
+            )
+        } else {
+            glowWidth = -1f
+            glowHeight = -1f
+        }
+        invalidate()
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w <= 0 || h <= 0) return

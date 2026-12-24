@@ -11,15 +11,16 @@ import org.junit.Test
 
 class KeySoundSynthTest {
     @Test
-    fun offProfileProducesEmptyArray() {
+    fun offAndSystemProfilesProduceEmptyArray() {
         for (role in KeyRole.entries) {
             assertEquals(0, KeySoundSynth.generateWav(SoundProfile.Off, role).size)
+            assertEquals(0, KeySoundSynth.generateWav(SoundProfile.System, role).size)
         }
     }
 
     @Test
     fun activeProfilesEmitValidRiffWaveHeadersAndBoundedDuration() {
-        val activeProfiles = SoundProfile.entries.filter { it != SoundProfile.Off }
+        val activeProfiles = SoundProfile.entries.filter { it != SoundProfile.Off && it != SoundProfile.System }
         for (profile in activeProfiles) {
             for (role in KeyRole.entries) {
                 val wav = KeySoundSynth.generateWav(profile, role)
@@ -55,7 +56,7 @@ class KeySoundSynthTest {
 
     @Test
     fun pcmSamplesAreNonSilentAndNonClippingForEveryProfile() {
-        val activeProfiles = SoundProfile.entries.filter { it != SoundProfile.Off }
+        val activeProfiles = SoundProfile.entries.filter { it != SoundProfile.Off && it != SoundProfile.System }
         for (profile in activeProfiles) {
             for (role in KeyRole.entries) {
                 val wav = KeySoundSynth.generateWav(profile, role)
