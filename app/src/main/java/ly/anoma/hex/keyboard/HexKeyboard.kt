@@ -439,6 +439,7 @@ class HexKeyboard : InputMethodService() {
         kitchenClient.clearMemory()
         GifCache.purgeShareFiles(cacheDir)
         AndroidApiKeyStore.invalidateCachedPlaintext()
+        AndroidGifSecretStore.invalidateCachedPlaintext()
         super.onDestroy()
     }
 

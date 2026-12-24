@@ -13,7 +13,7 @@ Optional AI features (opencode.ai)
 If you save your own OpenCode Go API key (encrypted with Android Keystore AES-256-GCM) and enable optional AI features, Hex can send text over HTTPS to opencode.ai for:
 - Optional AI structuring of dictated transcripts (along with a generic field category such as chat or email — never app names, passwords or sensitive fields), with immediate local fallback if offline or unavailable.
 - Optional AI text rewrite bar actions on text you explicitly select or target.
-- Optional, opt-in background learning consolidation to refine your local vocabulary/preferences.
+- Optional, opt-in background learning consolidation to refine your local vocabulary, style profile and preferences.
 Optional "Share surrounding text" is off by default; when explicitly enabled, Hex redacts Luhn-valid payment card numbers, API/auth tokens, and OTP/PIN/CVV/code values on your device before sending at most 360 characters before the cursor, your local style profile, and non-sensitive field labels. App names, audio, passwords and incognito fields (`IME_FLAG_NO_PERSONALIZED_LEARNING`) are never sent. The app where you insert text may save or send it according to its own policy.
 
 GIF search, Emoji Kitchen and Emoji Packs

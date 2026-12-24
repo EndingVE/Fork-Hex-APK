@@ -30,8 +30,7 @@ internal object ApiKeyMask {
 internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
     private val prefs = context.applicationContext.getSharedPreferences("speech_secrets", Context.MODE_PRIVATE)
 
-    @Synchronized
-    override fun read(): String? {
+    override fun read(): String? = synchronized(storeLock) {
         val encoded = prefs.getString(PREF_ENC, null) ?: return null
         cachedPlaintext(encoded)?.let { return it }
         return try {
@@ -49,8 +48,7 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
         }
     }
 
-    @Synchronized
-    override fun write(key: String?) {
+    override fun write(key: String?) = synchronized(storeLock) {
         invalidateCachedPlaintext()
         val trimmed = key?.trim().orEmpty()
         if (trimmed.isEmpty()) {
@@ -131,6 +129,7 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
 
         private data class CachedKey(val ciphertext: String, val plaintext: String, val cachedAtMs: Long)
 
+        private val storeLock = Any()
         private val cachedKey = AtomicReference<CachedKey?>(null)
 
         internal fun cachedPlaintext(ciphertext: String, nowMs: Long = System.currentTimeMillis()): String? {
@@ -153,7 +152,9 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
         }
 
         internal fun invalidateCachedPlaintext() {
-            cachedKey.set(null)
+            synchronized(storeLock) {
+                cachedKey.set(null)
+            }
         }
 
         const val KEY_ALIAS = "ly.anoma.hex.opencode_go.api_key"

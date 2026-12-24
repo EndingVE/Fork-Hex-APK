@@ -244,7 +244,7 @@ internal class EditObserver(
                     val isCommon = fromWords.isNotEmpty() && fromWords.all { isCommonWord(it.lowercase()) }
                     learned.recordAsrAlias(pair.first, pair.second, isCommonFrom = isCommon, sessionId = span.sessionId)
                     if (' ' !in pair.first && ' ' !in pair.second) {
-                        val prevTok = if (j0 > 0) userTokens[j0 - 1] else null
+                        val prevTok = if (j0 > 0) userTokens[j0 - 1].takeIf { it in safeUserTokens } else null
                         learned.recordCorrection(
                             language = span.language,
                             from = pair.first,

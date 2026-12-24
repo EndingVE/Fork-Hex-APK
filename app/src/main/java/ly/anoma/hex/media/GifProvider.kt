@@ -117,8 +117,7 @@ internal interface GifSecretStore {
 internal class AndroidGifSecretStore(context: Context) : GifSecretStore {
     private val prefs = context.applicationContext.getSharedPreferences("gif_prefs", Context.MODE_PRIVATE)
 
-    @Synchronized
-    override fun read(key: String): String? {
+    override fun read(key: String): String? = synchronized(storeLock) {
         val legacy = prefs.getString(key, null)
         if (legacy != null) {
             val clean = legacy.trim().takeIf { it.isNotEmpty() }
@@ -150,8 +149,7 @@ internal class AndroidGifSecretStore(context: Context) : GifSecretStore {
         }
     }
 
-    @Synchronized
-    override fun write(key: String, value: String?) {
+    override fun write(key: String, value: String?) = synchronized(storeLock) {
         cachedByKey.remove(key)
         val clean = value?.trim().orEmpty()
         if (clean.isEmpty()) {
@@ -229,6 +227,7 @@ internal class AndroidGifSecretStore(context: Context) : GifSecretStore {
 
         private data class CachedSecret(val ciphertext: String, val plaintext: String, val cachedAtMs: Long)
 
+        private val storeLock = Any()
         private val cachedByKey = ConcurrentHashMap<String, CachedSecret>()
 
         internal fun cachedPlaintext(
@@ -256,7 +255,9 @@ internal class AndroidGifSecretStore(context: Context) : GifSecretStore {
         }
 
         internal fun invalidateCachedPlaintext() {
-            cachedByKey.clear()
+            synchronized(storeLock) {
+                cachedByKey.clear()
+            }
         }
 
         const val KEY_ALIAS = "ly.anoma.hex.gif.api_keys"

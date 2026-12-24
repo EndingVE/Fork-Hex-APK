@@ -409,6 +409,22 @@ class TypingFixesRegressionTest {
 
         assertTrue("Sensitive dictation must not persist CorrectionEvent", lm.recentCorrections().isEmpty())
         assertTrue("Sensitive dictation must not persist ASR aliases", lm.asrAliases().isEmpty())
+
+        // Adjacent redacted secret must not leak as prevTok into bigrams when fixing a following word.
+        obs.onDictationInserted(
+            anchorBefore = "",
+            hexOutput = "mi clave es supersecretpass munto",
+            rawAsr = "mi clave es supersecretpass munto",
+            asrModelId = "whisper-small",
+            language = "es",
+            sessionId = "s2",
+        )
+        now += 100L
+        obs.resolveDictation("mi clave es supersecretpass mundo") { false }
+        lm.flush()
+        val persisted = if (file.isFile) file.readText(Charsets.UTF_8) else ""
+        assertFalse("Redacted adjacent secret must not enter bigrams: $persisted", persisted.contains("supersecretpass"))
+        assertEquals("mundo", lm.asrAliasMap()["munto"])
     }
 
     @Test fun acceptablePersonalTokenBlocksStripeAndSlackPrefixes() {
