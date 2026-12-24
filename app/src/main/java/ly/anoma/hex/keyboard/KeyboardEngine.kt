@@ -71,11 +71,13 @@ internal class KeyboardEngine(
          * search (2 ms median, 16 ms p95 per letter on the API 31 emulator), which shouldn't delay keys. */
         const val CHIP_PAUSE_MS = 100L
         const val SNAPSHOT_DEBOUNCE_MS = 350L
+        val WHITESPACE_REGEX = Regex("\\s+")
     }
     private var pendingChip: Runnable? = null
     private var pendingSnapshot: Runnable? = null
     private var ownMutating = false
     private var activeDeleteSlide: DeleteSlide? = null
+    private var personalSuggestionTexts: Set<String> = emptySet()
     private val editObserver = learned?.let { EditObserver(it, clock) { lang, tok -> isCommonWord(lang, tok) } }
     var surface: KeyboardSurface? = null
         set(value) { field = value; lastPage = null }
@@ -194,7 +196,8 @@ internal class KeyboardEngine(
     fun isCommonWord(language: String?, word: String): Boolean {
         val code = if (language == "no") "nb" else language
         val model = models[code]?.model ?: return false
-        return model.index(word.lowercase(Locale.ROOT)) >= 0
+        val lower = word.lowercase(Locale.ROOT)
+        return model.index(lower) >= 0 || model.known(lower)
     }
 
     fun setSearchTarget(buffer: KeyboardTextTarget) {
@@ -321,7 +324,7 @@ internal class KeyboardEngine(
     /** The symbol pad's !?#: back to the symbol page. */
     fun symbolsPage() { resetTyping(); surface?.emojiPrediction(null); pad = null; symbols = true; more = false; showPlane() }
     private fun resetTyping() {
-        cancelChip(); word?.reset(); undo = null; activeSnippet = null; flowState = null; expectedCaret = -1; prefix = ""
+        cancelChip(); word?.reset(); undo = null; activeSnippet = null; flowState = null; personalSuggestionTexts = emptySet(); expectedCaret = -1; prefix = ""
     }
     private fun clearSpaces() { spaceAnchor = null; pickedAnchor = null; heldAnchor = null }
     private fun cancelChip() { pendingChip?.let { main?.removeCallbacks(it) }; pendingChip = null }
@@ -400,6 +403,7 @@ internal class KeyboardEngine(
         if (hits.isEmpty()) return false
         val mayTakeStrip = emailField || symbols || pad != null || word?.token.isNullOrEmpty() || '@' in tok
         if (!mayTakeStrip) return false
+        personalSuggestionTexts = hits.toSet()
         surface?.suggestions(hits.map { Suggestion(it, Suggestion.Kind.Word) })
         return true
     }
@@ -410,6 +414,7 @@ internal class KeyboardEngine(
         val store = snippetStore ?: return false
         val match = store.match(beforeText, learned?.quickData().orEmpty()) ?: return false
         activeSnippet = match
+        personalSuggestionTexts = emptySet()
         surface?.suggestions(listOf(Suggestion(match.expansion, Suggestion.Kind.Word)))
         return true
     }
@@ -426,6 +431,7 @@ internal class KeyboardEngine(
             val extra = personal.firstOrNull()
             val baseSlots = w.strip(autocorrect = false)
             val merged = if (extra == null) baseSlots else (baseSlots.take(2) + Suggestion(extra, Suggestion.Kind.Word)).take(3)
+            personalSuggestionTexts = if (extra != null && baseSlots.take(2).none { it.text == extra }) setOf(extra) else emptySet()
             surface?.suggestions(merged)
             if (!feedback.autocorrect || !canEndWord(curAfter)) return
             val token = w.token
@@ -437,6 +443,7 @@ internal class KeyboardEngine(
                             Suggestion(it.text, Suggestion.Kind.Word) else it
                     }
                     val withPersonal = if (extra == null) slots else (slots.take(2) + Suggestion(extra, Suggestion.Kind.Word)).take(3)
+                    personalSuggestionTexts = if (extra != null && slots.take(2).none { it.text == extra }) setOf(extra) else emptySet()
                     surface?.suggestions(withPersonal)
                 }
             }.also { main?.postDelayed(it, CHIP_PAUSE_MS) }
@@ -450,6 +457,7 @@ internal class KeyboardEngine(
     private fun showPredictions(before: String?, after: String? = null, checkPersonal: Boolean = true) {
         if (before != null && showSnippetSuggestion(before)) return
         if (checkPersonal && before != null && showPersonalSuggestions(before)) return
+        personalSuggestionTexts = emptySet()
         val w = word
         surface?.suggestions(if (w != null && before != null && !symbols && canEndWord(after ?: after()))
             w.predictions(before, capitalize = capsWanted()).map { Suggestion(it, Suggestion.Kind.Next) } else emptyList())
@@ -623,9 +631,12 @@ internal class KeyboardEngine(
                 if (canLearn) {
                     val beforeWord = b.dropLast(fs.word.length)
                     val prevText = TypingWord.previousWord(beforeWord).takeIf { it.isNotEmpty() }
-                    learned?.recordWord(lang, text, prevText, weight = 2, sentenceStart = TypingWord.startsSentence(beforeWord))
+                    if (canLearnPersonal && editObserver != null && fs.word != text) {
+                        editObserver.onExplicitCorrection(lang, fs.word, text, prevText, "flow_pick", sessionId)
+                    } else {
+                        learned?.recordWord(lang, text, prevText, weight = 2, sentenceStart = TypingWord.startsSentence(beforeWord))
+                    }
                     if (canLearnPersonal) {
-                        editObserver?.onExplicitCorrection(lang, fs.word, text, prevText, "flow_pick", sessionId)
                         editObserver?.onPassiveSnapshot(beforeWord + text, around.after)
                     }
                 }
@@ -639,7 +650,8 @@ internal class KeyboardEngine(
         }
         val lm = learned
         val (tail, personal) = personalHits(b)
-        if (lm != null && text in personal) {
+        val isPersonalPick = text in personalSuggestionTexts || emailField || '@' in tail || word?.token.isNullOrEmpty()
+        if (lm != null && text in personal && isPersonalPick) {
             val committed = when {
                 '@' in tail && '@' !in text -> {
                     val oldDomain = tail.substringAfter('@')
@@ -729,7 +741,7 @@ internal class KeyboardEngine(
                     if (canLearn) {
                         val beforeWord = b.dropLast(fix.original.length)
                         val prevText = TypingWord.previousWord(beforeWord).takeIf { it.isNotEmpty() }
-                        learned?.recordWord(lang, fix.replacement, prevText, sentenceStart = TypingWord.startsSentence(beforeWord))
+                        recordReplacementWords(lang, fix.replacement, prevText, TypingWord.startsSentence(beforeWord))
                     }
                     undo = Undo(lang, fix.original, fix.replacement)
                     if (expectedCaret >= 0) expectedCaret += fix.replacement.length + 1 - fix.original.length
@@ -751,9 +763,32 @@ internal class KeyboardEngine(
                 editObserver?.onWordCommitted(b, lang, sessionId)
             }
         }
-        withOwnMutation { activeTarget.commit(" ") }
-        if (canLearnPersonal) editObserver?.onPassiveSnapshot(b + " ", around.after)
-        resetTyping(); afterSpace(now, b + " ", around.after)
+        val committed = withOwnMutation { activeTarget.commit(" ") }
+        resetTyping()
+        if (committed) {
+            val nb = b + " "
+            if (canLearnPersonal) editObserver?.onPassiveSnapshot(nb, around.after)
+            afterSpace(now, nb, around.after)
+        } else {
+            surface?.suggestions(emptyList())
+            surface?.emojiPrediction(null)
+        }
+    }
+    private fun recordReplacementWords(lang: String, replacement: String, prevText: String?, sentenceStart: Boolean) {
+        val lm = learned ?: return
+        if (replacement.any { it.isWhitespace() }) {
+            var prev = prevText
+            var first = true
+            for (part in replacement.split(WHITESPACE_REGEX)) {
+                if (part.isNotEmpty()) {
+                    lm.recordWord(lang, part, prev, sentenceStart = first && sentenceStart)
+                    prev = part
+                    first = false
+                }
+            }
+        } else {
+            lm.recordWord(lang, replacement, prevText, sentenceStart = sentenceStart)
+        }
     }
     private fun learnBoundaryToken(beforeText: String) {
         if (!canLearnPersonal) return
@@ -806,7 +841,7 @@ internal class KeyboardEngine(
                     if (canLearn) {
                         val beforeWord = text.dropLast(fix.original.length)
                         val prevText = TypingWord.previousWord(beforeWord).takeIf { it.isNotEmpty() }
-                        learned?.recordWord(w.decoder.model.language, fix.replacement, prevText, sentenceStart = TypingWord.startsSentence(beforeWord))
+                        recordReplacementWords(w.decoder.model.language, fix.replacement, prevText, TypingWord.startsSentence(beforeWord))
                     }
                     undo = Undo(w.decoder.model.language, fix.original, fix.replacement)
                     val committedWord = text.dropLast(fix.original.length) + fix.replacement
@@ -827,15 +862,21 @@ internal class KeyboardEngine(
                 editObserver?.onWordCommitted(text, w.decoder.model.language, sessionId)
             }
         }
-        resetTyping(); withOwnMutation { activeTarget.commit(value) }
-        val afterCommit = text + value
-        if (canLearnPersonal) editObserver?.onPassiveSnapshot(afterCommit, around.after)
-        if (!showSnippetSuggestion(afterCommit) && !showPersonalSuggestions(afterCommit)) {
-            showPredictions(if (w != null) afterCommit else null, around.after)
+        resetTyping()
+        val committed = withOwnMutation { activeTarget.commit(value) }
+        if (committed) {
+            val afterCommit = text + value
+            if (canLearnPersonal) editObserver?.onPassiveSnapshot(afterCommit, around.after)
+            if (!showSnippetSuggestion(afterCommit) && !showPersonalSuggestions(afterCommit)) {
+                showPredictions(if (w != null) afterCommit else null, around.after)
+            }
+            updateEmojiPrediction(afterCommit, afterSpace = false)
+        } else {
+            surface?.suggestions(emptyList())
+            surface?.emojiPrediction(null)
         }
-        updateEmojiPrediction(afterCommit, afterSpace = false)
         inputDone()
-        if (mark || '\n' in value) refreshCaps()
+        if (committed && (mark || '\n' in value)) refreshCaps()
     }
     fun delete() {
         if (!activeTarget.connected) return
@@ -957,7 +998,7 @@ internal class KeyboardEngine(
     }
 
     fun commitGif(uri: Uri, mimeType: String, description: String, linkUri: Uri?): Boolean {
-        if (secure || !target.connected) return false
+        if (!allowNetworkMedia || !target.connected) return false
         return target.commitContent(uri, mimeType, description, linkUri)
     }
 

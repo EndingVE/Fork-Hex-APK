@@ -84,7 +84,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     private val menuDotsIcon = icon(R.drawable.ic_menu_dots)
 
     private val well = FrameLayout(context)
-    private var scope = DotScopeView(context, look)
+    private val scope = DotScopeView(context, look)
     private val cancelKey = FadeFrame()
     private val cancelIcon = icon(R.drawable.ic_cancel)
     private val hexKey = FadeFrame(fades = !look.flat)
@@ -97,8 +97,9 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     // the wave in the well and the strip's cross-fade; a Choreographer loop runs only while it moves.
     private var motion = DictationMotion(reduced = !ValueAnimator.areAnimatorsEnabled())
     private val glyph = HexGlyphView(context, look) { motion }
-    private var waveView = WaveView(context, look) { motion }
+    private val waveView = WaveView(context, look) { motion }
     private val busy = TextView(context)
+    private val revealClip = Rect()
     private var lastFrame = 0L
     private var running = false
     private var waveWasDrawn = false
@@ -397,20 +398,20 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         look.shadowed(busy)
         if (!look.flat) {
             well.background = shape(look.well, pill / 2f)
+            mark.halo = look.shadow
             mark.imageTintList = ColorStateList.valueOf(ink)
+            check.halo = look.shadow
             check.imageTintList = ColorStateList.valueOf(ink)
             spinner.indeterminateTintList = ColorStateList.valueOf(ink)
-            well.removeView(scope)
-            scope = DotScopeView(context, look)
-            well.addView(scope, LayoutParams(-1, -1).apply { marginStart = dp(10); marginEnd = dp(10) })
+            scope.applyLook()
             hexFace.background = if (idle) pressable(android.graphics.Color.TRANSPARENT) else pressable(key)
         } else {
-            well.removeView(waveView)
-            waveView = WaveView(context, look) { motion }
-            well.addView(waveView, 0, LayoutParams(-1, -1).apply { marginStart = dp(14); marginEnd = dp(14) })
+            waveView.applyLook()
             if (motion.wave > 0.002f) waveView.invalidate()
             glyph.invalidate()
         }
+        menuDotsIcon.halo = look.shadow
+        cancelIcon.halo = look.shadow
         update()
     }
 
@@ -520,6 +521,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
 
     override fun onDetachedFromWindow() {
         Choreographer.getInstance().removeFrameCallback(frame); running = false; lastFrame = 0L
+        removeCallbacks(hold); reveal?.cancel(); reveal = null
         removeCallbacks(clearNotice)
         super.onDetachedFromWindow()
     }
@@ -569,7 +571,10 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             addUpdateListener {
                 val f = it.animatedValue as Float
                 val w = well.width
-                if (w > 0) well.clipBounds = Rect((w * (1 - f)).roundToInt(), 0, w, well.height)
+                if (w > 0) {
+                    revealClip.set((w * (1 - f)).roundToInt(), 0, w, well.height)
+                    well.clipBounds = revealClip
+                }
                 cancelKey.alpha = f
             }
             start()

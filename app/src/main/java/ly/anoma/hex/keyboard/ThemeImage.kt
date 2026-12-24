@@ -28,10 +28,17 @@ internal object ThemeImage {
         val dir = File(context.filesDir, "theme").apply { mkdirs() }
         // A new name each time, so the keyboard sees a different picture even when its path would match.
         val file = File(dir, "background-${System.currentTimeMillis()}.jpg")
-        try {
-            file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
-        } catch (_: IOException) { file.delete(); return false }
-        val luma = luminanceOf(bitmap)
+        val luma = try {
+            try {
+                file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            } catch (_: IOException) {
+                file.delete()
+                return false
+            }
+            luminanceOf(bitmap)
+        } finally {
+            bitmap.recycle()
+        }
         settings.setImage(file.absolutePath, luma)
         dir.listFiles()?.forEach { if (it != file) it.delete() }
         return true
@@ -45,8 +52,12 @@ internal object ThemeImage {
 
     private fun luminanceOf(bitmap: Bitmap): Float {
         val small = Bitmap.createScaledBitmap(bitmap, SAMPLE, SAMPLE, true)
-        val pixels = IntArray(SAMPLE * SAMPLE)
-        small.getPixels(pixels, 0, SAMPLE, 0, 0, SAMPLE, SAMPLE)
-        return meanLuminance(pixels).toFloat()
+        try {
+            val pixels = IntArray(SAMPLE * SAMPLE)
+            small.getPixels(pixels, 0, SAMPLE, 0, 0, SAMPLE, SAMPLE)
+            return meanLuminance(pixels).toFloat()
+        } finally {
+            if (small !== bitmap) small.recycle()
+        }
     }
 }
