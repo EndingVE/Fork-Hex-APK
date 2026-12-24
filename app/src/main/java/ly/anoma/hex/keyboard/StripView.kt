@@ -188,12 +188,12 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         idleRow.addView(slotRow, LinearLayout.LayoutParams(0, -1, 1f))
         emojiHintText.apply {
             textSize = 20f * glyphScale
-            typeface = EmojiFontStore.typefaceFor(context, ime.emojiPrefs.selectedPack)
             includeFontPadding = false
             gravity = Gravity.CENTER
             maxLines = 1
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
+        applyEmojiTypeface()
         emojiHintView.apply {
             isFocusable = true
             visibility = GONE
@@ -378,7 +378,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         look.shadowed(statusText)
         paintOtpPill()
         paintLiveChip()
-        emojiHintText.typeface = EmojiFontStore.typefaceFor(context, ime.emojiPrefs.selectedPack)
+        applyEmojiTypeface()
         aiKeyText.setTextColor(if (host.aiBarOpen) look.accent else ink)
         look.shadowed(aiKeyText)
         for (i in 0..2) {
@@ -416,7 +416,21 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     }
 
     fun refreshEmojiPrefs() {
-        emojiHintText.typeface = EmojiFontStore.typefaceFor(context, ime.emojiPrefs.selectedPack)
+        applyEmojiTypeface()
+    }
+
+    private fun applyEmojiTypeface() {
+        val pack = ime.emojiPrefs.selectedPack
+        val cached = EmojiFontStore.cachedTypefaceFor(context, pack)
+        emojiHintText.typeface = cached
+        if (pack != ly.anoma.hex.emoji.EmojiPack.System && cached == null) {
+            EmojiFontStore.loadTypefaceAsync(context, pack) { loaded ->
+                if (ime.emojiPrefs.selectedPack == pack && emojiHintText.typeface !== loaded) {
+                    emojiHintText.typeface = loaded
+                    emojiHintText.invalidate()
+                }
+            }
+        }
     }
 
     fun update() {

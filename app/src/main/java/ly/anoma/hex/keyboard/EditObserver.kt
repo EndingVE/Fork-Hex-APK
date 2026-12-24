@@ -110,6 +110,7 @@ internal class EditObserver(
         prevWord: String?,
         source: String,
         sessionId: String,
+        sentenceStart: Boolean = false,
     ) {
         pendingEdit = null
         learned.recordCorrection(
@@ -121,6 +122,7 @@ internal class EditObserver(
             sessionId = sessionId,
             demoteFrom = true,
             isCommonFrom = isCommonLookup(language, from),
+            sentenceStart = sentenceStart,
         )
     }
 

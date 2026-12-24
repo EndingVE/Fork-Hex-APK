@@ -631,10 +631,11 @@ internal class KeyboardEngine(
                 if (canLearn) {
                     val beforeWord = b.dropLast(fs.word.length)
                     val prevText = TypingWord.previousWord(beforeWord).takeIf { it.isNotEmpty() }
+                    val sentenceStart = TypingWord.startsSentence(beforeWord)
                     if (canLearnPersonal && editObserver != null && fs.word != text) {
-                        editObserver.onExplicitCorrection(lang, fs.word, text, prevText, "flow_pick", sessionId)
+                        editObserver.onExplicitCorrection(lang, fs.word, text, prevText, "flow_pick", sessionId, sentenceStart)
                     } else {
-                        learned?.recordWord(lang, text, prevText, weight = 2, sentenceStart = TypingWord.startsSentence(beforeWord))
+                        learned?.recordWord(lang, text, prevText, weight = 2, sentenceStart = sentenceStart)
                     }
                     if (canLearnPersonal) {
                         editObserver?.onPassiveSnapshot(beforeWord + text, around.after)
@@ -950,13 +951,23 @@ internal class KeyboardEngine(
             return
         }
         notifyTextActivity()
-        val b = before()
+        val around = snapshot()
+        val b = around.before
         learnBoundaryToken(b)
         if (canLearnPersonal && TypingWord.currentToken(b) != null) {
             editObserver?.onWordCommitted(b, word?.decoder?.model?.language ?: layoutLanguage().layoutCode, sessionId)
         }
         // A text replacement that ends the text goes in before the line break or the editor's action.
-        word?.takeIf { canEndWord() }?.textReplacement(b)?.let { replace(it.original, it.replacement) }
+        val replaced = word?.takeIf { canEndWord() }?.textReplacement(b)?.let {
+            if (replace(it.original, it.replacement)) {
+                b.dropLast(it.original.length) + it.replacement
+            } else {
+                b
+            }
+        } ?: b
+        if (canLearnPersonal) {
+            editObserver?.onEditorAction(replaced + around.after)
+        }
         resetTyping(); clearSpaces(); surface?.suggestions(emptyList())
         val info = editor
         if (info?.actionLabel != null && (info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) == 0 &&

@@ -129,7 +129,7 @@ class HexKeyboard : InputMethodService() {
     override fun onCreate() {
         setTheme(R.style.HexIme)
         super.onCreate()
-        GifCache.purgeShareFiles(cacheDir)
+        purgeShareFilesAsync(expiredOnly = false)
         getSharedPreferences("typing", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(typingChanged)
         getSharedPreferences(EmojiPreferences.PREFS_NAME, MODE_PRIVATE)
             .registerOnSharedPreferenceChangeListener(emojiPrefsChanged)
@@ -381,10 +381,14 @@ class HexKeyboard : InputMethodService() {
         super.onFinishInput()
     }
 
-    internal fun purgeShareFilesAsync() {
+    internal fun purgeShareFilesAsync(expiredOnly: Boolean = true) {
         val dir = cacheDir
         if (!words.isShutdown) {
-            runCatching { words.execute { GifCache.purgeShareFiles(dir) } }
+            runCatching {
+                words.execute {
+                    if (expiredOnly) GifCache.purgeExpiredShareFiles(dir) else GifCache.purgeShareFiles(dir)
+                }
+            }
         }
     }
 
