@@ -25,4 +25,15 @@ class AiKeyStoreTest {
         AndroidApiKeyStore.invalidateCachedPlaintext()
         assertNull(AndroidApiKeyStore.cachedPlaintext("ciphertext"))
     }
+
+    @Test fun cachedPlaintextUsesIdleTtlAndExpiresWhenUnused() {
+        val t0 = 10_000L
+        val ttl = AndroidApiKeyStore.CACHE_TTL_MS
+        AndroidApiKeyStore.cachePlaintext("ciphertext", "secret", nowMs = t0)
+        assertEquals("secret", AndroidApiKeyStore.cachedPlaintext("ciphertext", nowMs = t0 + ttl - 1_000L))
+        // Accessing refreshed the idle timestamp, so t0 + ttl is still valid.
+        assertEquals("secret", AndroidApiKeyStore.cachedPlaintext("ciphertext", nowMs = t0 + ttl + 1_000L))
+        // Staying idle for a full TTL from the last read evicts it.
+        assertNull(AndroidApiKeyStore.cachedPlaintext("ciphertext", nowMs = t0 + 2 * ttl + 1_000L))
+    }
 }

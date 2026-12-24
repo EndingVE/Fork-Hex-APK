@@ -23,7 +23,23 @@ class TextTargetExtractorTest {
         assertEquals("", target.trailingWhitespace)
     }
 
-    @Test fun selectionPreservesOuterWhitespaceAndCapsAtMaxChars() {
+    @Test fun selectionPreservesOuterWhitespaceWithinMaxChars() {
+        val target = TextTargetExtractor.extract(
+            selectedText = "  hola mundo  ",
+            beforeCursor = "ignorado",
+            maxChars = 20,
+        )
+        assertNotNull(target)
+        target!!
+        assertFalse(target.tooLong)
+        assertTrue(target.isSelection)
+        assertEquals(0, target.deleteBeforeCount)
+        assertEquals("  ", target.leadingWhitespace)
+        assertEquals("hola mundo", target.text)
+        assertEquals("  ", target.trailingWhitespace)
+    }
+
+    @Test fun oversizedSelectionFailsFastWithTooLongFlag() {
         val target = TextTargetExtractor.extract(
             selectedText = "  hola mundo cruel  ",
             beforeCursor = "ignorado",
@@ -31,10 +47,11 @@ class TextTargetExtractorTest {
         )
         assertNotNull(target)
         target!!
+        assertTrue(target.tooLong)
         assertTrue(target.isSelection)
+        assertEquals("", target.text)
         assertEquals(0, target.deleteBeforeCount)
-        assertEquals("  ", target.leadingWhitespace)
-        assertEquals("hola mundo", target.text)
+        assertEquals("", target.leadingWhitespace)
         assertEquals("", target.trailingWhitespace)
     }
 

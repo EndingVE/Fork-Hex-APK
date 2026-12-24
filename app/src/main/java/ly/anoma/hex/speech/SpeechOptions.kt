@@ -142,7 +142,7 @@ internal class SpeechPreferences internal constructor(
         get() = prefs.getLong("aiKeyRevision", 0L)
         private set(value) { prefs.edit().putLong("aiKeyRevision", value).apply() }
     var aiConsolidation: Boolean
-        get() = prefs.getBoolean("aiConsolidation", true)
+        get() = prefs.getBoolean("aiConsolidation", false)
         set(value) { prefs.edit().putBoolean("aiConsolidation", value).apply() }
     var lastConsolidatedAt: Long
         get() = prefs.getLong("lastConsolidatedAt", 0L)
@@ -207,7 +207,7 @@ internal class SpeechPreferences internal constructor(
             fieldLabel = fieldMeta.second,
             aliases = aliases,
             learnedTerms = learnedTerms,
-            styleProfile = styleProfile,
+            styleProfile = if (cloudContextAllowed) styleProfile else "",
         )
     }
 }

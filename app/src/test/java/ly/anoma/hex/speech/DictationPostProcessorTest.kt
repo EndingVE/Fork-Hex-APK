@@ -244,4 +244,11 @@ class DictationPostProcessorTest {
         assertEquals(DecodeResult("hola mundo", SpeechModel.WhisperTiny), decoded)
     }
 
+    @Test fun formatSkipsDuplicateFillerPassAndPreservesUhOh() {
+        val enOpts = SpeechOptions(spoken = DictationLanguage.English, aiRewrite = false)
+        assertEquals("Uh oh.", SpokenText.format("uh oh", enOpts))
+        assertEquals("Um, yes.", SpokenText.style("um, yes", LocalFormat.Prose, "en", alreadyCleaned = true))
+        assertEquals("Yes.", SpokenText.style("um, yes", LocalFormat.Prose, "en", alreadyCleaned = false))
+    }
+
 }

@@ -94,7 +94,7 @@ internal class MicCapture(
     }
 
     fun trimMemory() {
-        if (!closed) modelLifecycle.trimMemory()
+        if (!closed) modelLifecycle.trimMemory(respectSharedClients = true)
     }
 
     fun close() {
@@ -187,11 +187,24 @@ internal class MicCapture(
                     check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING)
                     main.post { if (active === ticket && !ticket.finish) publish(SpeechPhase.Listening) }
                 }
+                var consecutiveZeroReads = 0
                 while (!ticket.finish && !ticket.cancelled && count < MAX_CAPTURE_SAMPLES) {
                     val pcm = captureBuffer(count)
                     if (count >= pcm.size) break
                     val n = record.read(pcm, count, minOf(block, pcm.size - count), AudioRecord.READ_BLOCKING)
+                    if (n == 0) {
+                        consecutiveZeroReads++
+                        check(consecutiveZeroReads <= MAX_CONSECUTIVE_ZERO_READS)
+                        Thread.yield()
+                        try {
+                            Thread.sleep(5L)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                        continue
+                    }
                     check(n > 0)
+                    consecutiveZeroReads = 0
                     val energy = voice.accept(pcm, count, n)
                     val rms = sqrt(energy.toDouble() / n) / 32768.0
                     count += n
@@ -249,5 +262,6 @@ internal class MicCapture(
         internal const val MAX_CAPTURE_SAMPLES = SAMPLE_RATE * MAX_CAPTURE_SECONDS
         internal const val IDLE_UNLOAD_MS = 180_000L
         internal const val ORUKEET_IDLE_UNLOAD_MS = 45_000L
+        internal const val MAX_CONSECUTIVE_ZERO_READS = 10
     }
 }

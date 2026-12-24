@@ -590,14 +590,17 @@ class OpenCodeGoRewriterTest {
 
     @Test fun smartBypassCoversHomophonesContextInstructionsVocabularyAndCleanupCues() {
         val homophones = listOf(
-            "a ver", "haber", "vaya", "valla", "sino", "echo", "hecho", "haya", "halla", "has", "haz",
+            "a ver", "a hacer", "a ir", "a ella", "he hecho", "ha hecho", "va a",
+            "haber", "vaya", "valla", "sino", "echo", "hecho", "haya", "halla", "has", "haz",
             "hay", "ahí", "ay", "iva", "iba", "tubo", "tuvo", "bota", "vota", "vez", "ves", "asta", "hasta",
-            "callo", "cayó", "coser", "cocer", "rallar", "rayar", "abrasar", "abrazar", "he", "e", "ha", "a",
+            "callo", "cayó", "coser", "cocer", "rallar", "rayar", "abrasar", "abrazar",
         )
         for (token in homophones) {
             val phrase = if (' ' in token) token else "$token pronto"
             assertTrue("$token must prevent the local bypass", RewritePolicy.shouldRewrite(phrase, options()))
         }
+        assertFalse(RewritePolicy.shouldRewrite("vamos a comer", options()))
+        assertFalse(RewritePolicy.shouldRewrite("llego a casa", options()))
         assertTrue(RewritePolicy.shouldRewrite("ahi pronto", options()))
         assertFalse(RewritePolicy.shouldRewrite("hola que tal", options()))
         assertFalse(RewritePolicy.shouldRewrite("hola que tal", options(aiPreset = AiPreset.Message)))
@@ -658,9 +661,25 @@ class OpenCodeGoRewriterTest {
 
     @Test fun styleProfileAppendsSanitizedPreferenceWithoutDisablingShortMessageBypass() {
         assertFalse(
+            RewritePolicy.usesEditorContext(
+                options(shareEditorContext = false, styleProfile = "Tono directo y conciso"),
+            ),
+        )
+        assertTrue(
+            RewritePolicy.usesEditorContext(
+                options(shareEditorContext = true, styleProfile = "Tono directo y conciso"),
+            ),
+        )
+        assertFalse(
             RewritePolicy.shouldRewrite(
                 "hola que tal",
                 options(styleProfile = "Tono directo y conciso"),
+            ),
+        )
+        assertTrue(
+            RewritePolicy.shouldRewrite(
+                "hola que tal",
+                options(shareEditorContext = true, styleProfile = "Tono directo y conciso"),
             ),
         )
         val prompt = RewritePolicy.systemPrompt(
@@ -775,6 +794,206 @@ class OpenCodeGoRewriterTest {
                 connectMs = 2_000,
             )
             assertEquals(CompletionOutcome.Ok("Texto mejorado."), outcome)
+        }
+    }
+
+    @Test fun rewriteValidationHandlesCompoundNumbersDecimalsAndAutoNotesOrdinals() {
+        assertTrue(RewritePolicy.isValidRewrite("ciento cincuenta euros", "150 euros."))
+        assertTrue(RewritePolicy.isValidRewrite("son veinte cinco dias", "Son 25 días."))
+        assertTrue(RewritePolicy.isValidRewrite("son veinticinco dias", "Son 25 días."))
+        assertTrue(RewritePolicy.isValidRewrite("en dos mil veinticuatro", "En 2024."))
+        assertTrue(RewritePolicy.isValidRewrite("al cien por ciento", "Al 100%."))
+        assertTrue(RewritePolicy.isValidRewrite("two hundred and five items", "205 items."))
+        assertTrue(RewritePolicy.isValidRewrite("son 50 por ciento", "Son 50%."))
+        assertTrue(RewritePolicy.isValidRewrite("son 10.50 euros", "Son 10.5 euros."))
+        assertTrue(RewritePolicy.isValidRewrite("son 10,50 euros", "Son 10.5 euros."))
+        assertTrue(RewritePolicy.isValidRewrite("son 10.00 euros", "Son 10 euros."))
+        assertFalse(RewritePolicy.isValidRewrite("ciento cincuenta euros", "140 euros."))
+
+        assertTrue(RewritePolicy.isValidRewrite(
+            "1. Pan, 2. Leche",
+            "- Pan\n- Leche",
+            preset = AiPreset.Auto,
+            editorContext = AiEditorContext.Notes,
+        ))
+        assertFalse(RewritePolicy.isValidRewrite(
+            "1. Comprar 5 manzanas",
+            "- Comprar manzanas",
+            preset = AiPreset.Auto,
+            editorContext = AiEditorContext.Notes,
+        ))
+        assertFalse(RewritePolicy.isValidRewrite(
+            "1. Pan, 2. Leche",
+            "- Pan\n- Leche",
+            preset = AiPreset.Auto,
+            editorContext = AiEditorContext.General,
+        ))
+    }
+
+    @Test fun sseAllowsWireOverheadOver64KbAndReturnsExplicitErrorOnOverflow() {
+        // Wire size > 70 KB (from SSE framing + reasoning chunks), decoded content < 64 KB -> OK.
+        val reasoningPad = "r".repeat(1200)
+        val okSse = buildString {
+            repeat(65) {
+                append("data: {\"choices\":[{\"delta\":{\"reasoning\":\"").append(reasoningPad).append("\"}}]}\n\n")
+            }
+            append("data: {\"choices\":[{\"delta\":{\"content\":\"Texto final.\"}}]}\n\n")
+            append("data: [DONE]\n\n")
+        }
+        assertTrue(okSse.toByteArray(Charsets.UTF_8).size > AiConfig.MAX_RESPONSE_BYTES)
+        LoopbackServer { _, _ -> StubReply(200, okSse) }.use { server ->
+            val rewriter = OpenCodeGoRewriter({ "sk-test" }, server.baseUrl, allowLoopbackHttp = true)
+            val outcome = rewriter.completeText(
+                systemPrompt = "Polish",
+                userPrompt = "texto",
+                maxTokens = 640,
+                temperature = 0.2,
+                budgetMs = 5_000L,
+                readMs = 4_000,
+                firstTokenMs = 4_000L,
+                stream = true,
+                connectMs = 2_000,
+            )
+            assertEquals(CompletionOutcome.Ok("Texto final."), outcome)
+        }
+
+        // Decoded delta content > 64 KB -> explicit size error, NOT "Empty model response".
+        val hugeChunk = "a".repeat(33_000)
+        val contentOverflowSse =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"$hugeChunk\"}}]}\n\n" +
+                "data: {\"choices\":[{\"delta\":{\"content\":\"$hugeChunk\"}}]}\n\n" +
+                "data: [DONE]\n\n"
+        LoopbackServer { _, _ -> StubReply(200, contentOverflowSse) }.use { server ->
+            val rewriter = OpenCodeGoRewriter({ "sk-test" }, server.baseUrl, allowLoopbackHttp = true)
+            val outcome = rewriter.completeText(
+                systemPrompt = "Polish",
+                userPrompt = "texto",
+                maxTokens = 640,
+                temperature = 0.2,
+                budgetMs = 5_000L,
+                readMs = 4_000,
+                firstTokenMs = 4_000L,
+                stream = true,
+                connectMs = 2_000,
+            )
+            assertTrue(outcome is CompletionOutcome.Failed)
+            val failed = outcome as CompletionOutcome.Failed
+            assertEquals(FallbackReason.InvalidResponse, failed.reason)
+            assertFalse("Unexpected misleading empty error: ${failed.message}", failed.message.contains("Empty", ignoreCase = true))
+            assertTrue(failed.message.contains("limit", ignoreCase = true))
+        }
+
+        // Wire bytes > 1 MB -> explicit wire limit error.
+        val wireOverflowSse = buildString {
+            val line = "data: {\"choices\":[{\"delta\":{\"reasoning\":\"" + "x".repeat(4000) + "\"}}]}\n\n"
+            repeat(280) { append(line) }
+            append("data: [DONE]\n\n")
+        }
+        assertTrue(wireOverflowSse.toByteArray(Charsets.UTF_8).size > OpenCodeGoRewriter.MAX_SSE_WIRE_BYTES)
+        LoopbackServer { _, _ -> StubReply(200, wireOverflowSse) }.use { server ->
+            val rewriter = OpenCodeGoRewriter({ "sk-test" }, server.baseUrl, allowLoopbackHttp = true)
+            val outcome = rewriter.completeText(
+                systemPrompt = "Polish",
+                userPrompt = "texto",
+                maxTokens = 640,
+                temperature = 0.2,
+                budgetMs = 5_000L,
+                readMs = 4_000,
+                firstTokenMs = 4_000L,
+                stream = true,
+                connectMs = 2_000,
+            )
+            assertTrue(outcome is CompletionOutcome.Failed)
+            val failed = outcome as CompletionOutcome.Failed
+            assertEquals(FallbackReason.InvalidResponse, failed.reason)
+            assertTrue(failed.message.contains("wire", ignoreCase = true))
+        }
+
+        // Non-SSE JSON > 64 KB -> explicit size error, NOT "Empty model response".
+        val hugeJson = """{"choices":[{"message":{"content":"${"b".repeat(70_000)}"}}]}"""
+        LoopbackServer { _, _ -> StubReply(200, hugeJson) }.use { server ->
+            val rewriter = OpenCodeGoRewriter({ "sk-test" }, server.baseUrl, allowLoopbackHttp = true)
+            val outcome = rewriter.completeText(
+                systemPrompt = "Polish",
+                userPrompt = "texto",
+                maxTokens = 640,
+                temperature = 0.2,
+                budgetMs = 5_000L,
+                readMs = 4_000,
+                firstTokenMs = 4_000L,
+                stream = false,
+                connectMs = 2_000,
+            )
+            assertTrue(outcome is CompletionOutcome.Failed)
+            val failed = outcome as CompletionOutcome.Failed
+            assertFalse(failed.message.contains("Empty", ignoreCase = true))
+            assertTrue(failed.message.contains("limit", ignoreCase = true))
+        }
+    }
+
+    @Test fun sseReadTimeoutIsNotClampedToFirstTokenTimeoutAfterFirstChunk() {
+        ServerSocket(0, 5, InetAddress.getByName("127.0.0.1")).use { server ->
+            val worker = Thread {
+                server.accept().use { sock ->
+                    val input = BufferedInputStream(sock.getInputStream())
+                    val hdrBuf = StringBuilder()
+                    while (true) {
+                        val b = input.read()
+                        if (b == -1) break
+                        hdrBuf.append(b.toChar())
+                        if (hdrBuf.endsWith("\r\n\r\n")) break
+                    }
+                    val lenLine = hdrBuf.toString().split("\r\n")
+                        .firstOrNull { it.startsWith("Content-Length:", ignoreCase = true) }
+                    val contentLen = lenLine?.substringAfter(':')?.trim()?.toIntOrNull() ?: 0
+                    var drained = 0
+                    while (drained < contentLen) {
+                        if (input.read() == -1) break
+                        drained++
+                    }
+
+                    val out = sock.getOutputStream()
+                    out.write(
+                        ("HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: text/event-stream\r\n" +
+                            "Connection: close\r\n\r\n").toByteArray(Charsets.US_ASCII),
+                    )
+                    out.flush()
+
+                    Thread.sleep(40L)
+                    out.write("data: {\"choices\":[{\"delta\":{\"content\":\"Hola \"}}]}\n\n".toByteArray(Charsets.UTF_8))
+                    out.flush()
+
+                    // Single inter-chunk gap (260ms) exceeds firstTokenMs (120ms), but stays well within readMs (1500ms).
+                    Thread.sleep(260L)
+                    out.write("data: {\"choices\":[{\"delta\":{\"content\":\"mundo.\"}}]}\n\n".toByteArray(Charsets.UTF_8))
+                    out.write("data: [DONE]\n\n".toByteArray(Charsets.UTF_8))
+                    out.flush()
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+
+            val rewriter = OpenCodeGoRewriter(
+                keyProvider = { "sk-test" },
+                baseUrl = "http://127.0.0.1:${server.localPort}",
+                allowLoopbackHttp = true,
+                firstTokenTimeoutMs = 120L,
+            )
+            val outcome = rewriter.completeText(
+                systemPrompt = "Polish",
+                userPrompt = "texto",
+                maxTokens = 640,
+                temperature = 0.2,
+                budgetMs = 3_000L,
+                readMs = 1_500,
+                firstTokenMs = 120L,
+                stream = true,
+                connectMs = 2_000,
+            )
+            worker.join(2_000L)
+            assertEquals(CompletionOutcome.Ok("Hola mundo."), outcome)
         }
     }
 

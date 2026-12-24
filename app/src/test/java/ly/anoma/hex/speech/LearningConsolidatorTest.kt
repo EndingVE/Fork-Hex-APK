@@ -355,4 +355,113 @@ class LearningConsolidatorTest {
             assertEquals(0L, prefs.lastConsolidatedEventTs)
         }
     }
+
+    @Test fun speechPreferencesDefaultConsolidationOffAndGateStyleProfileOnContextSharing() {
+        val prefs = testPreferences(hasKey = true)
+        assertFalse(prefs.aiConsolidation)
+
+        prefs.language = DictationLanguage.Spanish
+        prefs.aiRewrite = true
+        prefs.aiShareEditorContext = false
+        val withoutContext = prefs.options(nextEnglish = null, styleProfile = "Directo y conciso")
+        assertEquals("", withoutContext.styleProfile)
+
+        prefs.aiShareEditorContext = true
+        val withContext = prefs.options(nextEnglish = null, styleProfile = "Directo y conciso")
+        assertEquals("Directo y conciso", withContext.styleProfile)
+    }
+
+    @Test fun buildUserPromptTracksOnlySerializedSamplesForWatermark() {
+        val samples = (1..25).map { idx ->
+            ConsolidationSample(
+                timestamp = idx * 1_000L,
+                source = "asr",
+                language = "es",
+                from = "typo$idx " + "a".repeat(50),
+                to = "word$idx " + "b".repeat(50),
+                rawAsr = "raw " + "c".repeat(110),
+                hexOutput = "hex " + "d".repeat(110),
+                userFinal = "final " + "e".repeat(110),
+            )
+        }
+        val built = LearningConsolidator.buildUserPrompt(ConsolidationInput(samples), "batch_test")
+        assertTrue(built.serializedSamples.isNotEmpty())
+        assertTrue(built.serializedSamples.size < samples.size)
+        val maxSerializedTs = built.serializedSamples.maxOf { it.timestamp }
+        val maxTotalTs = samples.maxOf { it.timestamp }
+        assertTrue(maxSerializedTs < maxTotalTs)
+    }
+
+    @Test fun consolidateLearnedModelUsesConfiguredModelPreservesLanguageAndRejectsMalformedOutput() {
+        val learned = LearnedModel(File(temp.root, "learned_cfg.dat"))
+        val prefs = testPreferences()
+        prefs.language = DictationLanguage.Spanish
+        prefs.aiModel = "glm-5.2"
+
+        // 2 ES samples + 1 EN sample -> dominantLang is "es", but "teh -> the" must stay in "en".
+        learned.recordCorrectionEvent(
+            LearnedModel.CorrectionEvent(1_000L, "typing", "es", "kaza", "casa")
+        )
+        learned.recordCorrectionEvent(
+            LearnedModel.CorrectionEvent(2_000L, "typing", "es", "perrozz", "perros")
+        )
+        learned.recordCorrectionEvent(
+            LearnedModel.CorrectionEvent(3_000L, "typing", "en", "tehx", "thex")
+        )
+
+        // First: malformed non-TSV output must NOT advance watermark.
+        LoopbackChatServer("""{"choices":[{"message":{"content":"Sorry, I cannot comply."}}]}""").use { server ->
+            val rewriter = OpenCodeGoRewriter({ "sk-test-key" }, server.baseUrl, allowLoopbackHttp = true)
+            val err = LearningConsolidator.consolidateLearnedModel(
+                learned = learned,
+                preferences = prefs,
+                rewriter = rewriter,
+                force = true,
+                nowMs = 10_000L,
+            )
+            assertTrue(err is ConsolidationStatus.Error)
+            assertEquals(0L, prefs.lastConsolidatedAt)
+            assertEquals(0L, prefs.lastConsolidatedEventTs)
+            assertEquals(10_000L, prefs.lastConsolidationFailedAt)
+            val req = JsonLite.parse(server.requests[0]) as Map<*, *>
+            assertEquals("glm-5.2", req["model"])
+        }
+
+        // Second: empty output must NOT advance watermark.
+        LoopbackChatServer("""{"choices":[{"message":{"content":"   "}}]}""").use { server ->
+            val rewriter = OpenCodeGoRewriter({ "sk-test-key" }, server.baseUrl, allowLoopbackHttp = true)
+            val err = LearningConsolidator.consolidateLearnedModel(
+                learned = learned,
+                preferences = prefs,
+                rewriter = rewriter,
+                force = true,
+                nowMs = 20_000L,
+            )
+            assertTrue(err is ConsolidationStatus.Error)
+            assertEquals(0L, prefs.lastConsolidatedAt)
+            assertEquals(0L, prefs.lastConsolidatedEventTs)
+        }
+
+        // Third: valid TSV output forwards configured model and keeps per-sample language.
+        val tsv = "T\ttehx\tthex\nT\tperrozz\tperros\nV\tperros"
+        LoopbackChatServer("""{"choices":[{"message":{"content":${JsonLite.quote(tsv)}}}]}""").use { server ->
+            val rewriter = OpenCodeGoRewriter({ "sk-test-key" }, server.baseUrl, allowLoopbackHttp = true)
+            val ok = LearningConsolidator.consolidateLearnedModel(
+                learned = learned,
+                preferences = prefs,
+                rewriter = rewriter,
+                force = true,
+                nowMs = 30_000L,
+            )
+            assertTrue(ok is ConsolidationStatus.Ok)
+            val req = JsonLite.parse(server.requests[0]) as Map<*, *>
+            assertEquals("glm-5.2", req["model"])
+            assertEquals(1, learned.typingCorrections("en").size)
+            assertEquals("tehx", learned.typingCorrections("en")[0].from)
+            assertEquals(1, learned.typingCorrections("es").size)
+            assertEquals("perrozz", learned.typingCorrections("es")[0].from)
+            assertEquals(30_000L, prefs.lastConsolidatedAt)
+            assertEquals(3_000L, prefs.lastConsolidatedEventTs)
+        }
+    }
 }

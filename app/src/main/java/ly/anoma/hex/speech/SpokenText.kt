@@ -30,7 +30,15 @@ internal object SpokenText {
         } else {
             LocalFormat.Prose
         }
-        val styled = style(cleaned, format, language, options.endWithPeriod, options.formatLists, options.spokenPunctuation)
+        val styled = style(
+            cleaned,
+            format,
+            language,
+            options.endWithPeriod,
+            options.formatLists,
+            options.spokenPunctuation,
+            alreadyCleaned = language in setOf("en", "es", "de", "no"),
+        )
         val singleLine = collapseIfSingleLine(styled, options.editorContext)
         // French spacing goes last, since formatting takes the spaces before marks out.
         return FrenchSpacing.apply(finished(singleLine, options), language)
@@ -66,18 +74,19 @@ internal object SpokenText {
      * after the fillers. With [endsWithPeriod] off no line ends with a full stop, though "?" and
      * "!" stay. */
     fun style(raw: String, format: LocalFormat = LocalFormat.Prose, language: String? = null, endsWithPeriod: Boolean = true,
-              lists: Boolean = false, punctuation: Boolean = false): String {
-        val styled = styled(raw, format, language, lists, punctuation)
+              lists: Boolean = false, punctuation: Boolean = false, alreadyCleaned: Boolean = false): String {
+        val styled = styled(raw, format, language, lists, punctuation, alreadyCleaned)
         if (endsWithPeriod) return styled
         return styled.split('\n').joinToString("\n", transform = ::droppingFinalFullStop)
     }
 
-    private fun styled(raw: String, format: LocalFormat, language: String?, lists: Boolean, punctuation: Boolean): String {
+    private fun styled(raw: String, format: LocalFormat, language: String?, lists: Boolean, punctuation: Boolean,
+                       alreadyCleaned: Boolean): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return ""
         val english = code(language) == "en"
         // Lists first, so "dash … dash …" stays a list and "comma, new line" keeps its comma.
-        val stripped = stripFillers(trimmed, fillers(language))
+        val stripped = if (alreadyCleaned) collapse(trimmed) else stripFillers(trimmed, fillers(language))
         val listed = if (lists) SpokenLists.format(stripped, language) else stripped
         val cleaned = if (punctuation) SpokenPunctuation.format(listed, language) else listed
         return when (format) {

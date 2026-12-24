@@ -7,11 +7,12 @@ import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
 
 internal object OrukeetEngine {
     private data class LoadResult(val recognizer: OfflineRecognizer?, val created: Boolean)
 
-    private val lock = Any()
+    private val lock = ReentrantLock()
     private var recognizer: OfflineRecognizer? = null
     private var loadedKey: String? = null
     private val cancelledGen = AtomicLong(0)
@@ -26,16 +27,19 @@ internal object OrukeetEngine {
     internal fun isCancelled(generation: Long): Boolean = cancelledGen.get() >= generation
 
     fun release() {
-        synchronized(lock) {
+        if (!lock.tryLock()) return
+        try {
             releaseLocked()
+        } finally {
+            lock.unlock()
         }
     }
 
     fun prewarm(dir: File, threads: Int): Boolean = prewarm(dir, threads, Long.MAX_VALUE)
 
     fun prewarm(dir: File, threads: Int, generation: Long): Boolean {
-        if (isCancelled(generation)) return false
-        synchronized(lock) {
+        if (isCancelled(generation) || !lock.tryLock()) return false
+        try {
             if (isCancelled(generation)) return false
             val loaded = try {
                 ensureLoadedLocked(dir, threads)
@@ -48,6 +52,8 @@ internal object OrukeetEngine {
                 return false
             }
             return loaded.recognizer != null
+        } finally {
+            lock.unlock()
         }
     }
 
@@ -61,7 +67,8 @@ internal object OrukeetEngine {
         for (i in 0 until count) floats[i] = pcm[offset + i] * (1.0f / 32768.0f)
         if (isCancelled(generation)) return null
 
-        synchronized(lock) {
+        lock.lock()
+        try {
             if (isCancelled(generation)) return null
             val rec = try {
                 ensureLoadedLocked(dir, threads).recognizer
@@ -86,6 +93,8 @@ internal object OrukeetEngine {
             }
             if (isCancelled(generation)) return null
             return text.trim()
+        } finally {
+            lock.unlock()
         }
     }
 

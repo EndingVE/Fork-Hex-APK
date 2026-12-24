@@ -132,11 +132,7 @@ internal class AiTextBarView(
                         onActionClick?.invoke(action)
                     }
                 }
-                val liveActive = currentLiveMode != LiveTranslateMode.Off
-                val liveLabel = if (liveActive) currentLiveMode.label else "ES↔EN"
-                addChip(label = liveLabel, accented = liveActive) {
-                    onLiveTranslateToggle?.invoke()
-                }
+                addLiveTranslateChip()
                 configureTrailing(isCancel = false)
             }
 
@@ -167,6 +163,7 @@ internal class AiTextBarView(
                         onActionClick?.invoke(action)
                     }
                 }
+                addLiveTranslateChip()
                 configureTrailing(isCancel = false)
             }
 
@@ -212,6 +209,14 @@ internal class AiTextBarView(
         )
     }
 
+    private fun addLiveTranslateChip() {
+        val liveActive = currentLiveMode != LiveTranslateMode.Off
+        val liveLabel = if (liveActive) currentLiveMode.label else "ES↔EN"
+        addChip(label = liveLabel, accented = liveActive) {
+            onLiveTranslateToggle?.invoke()
+        }
+    }
+
     private fun addChip(
         label: String,
         accented: Boolean,
@@ -225,7 +230,7 @@ internal class AiTextBarView(
             textSize = 13f * fit.stripGlyph
             useInter(if (bold || accented) 600 else 500)
             includeFontPadding = false
-            setTextColor(if (accented) look.active else look.active)
+            setTextColor(if (accented) look.accent else look.active)
             maxLines = 1
             gravity = Gravity.CENTER
             setPadding(dp(11), 0, dp(11), 0)
