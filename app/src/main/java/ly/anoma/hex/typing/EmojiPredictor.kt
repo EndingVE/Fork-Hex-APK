@@ -17,6 +17,7 @@ internal data class EmojiPrediction(
  * remains a pure JVM type in unit tests and learning can be disabled by sharing no store at all. */
 internal class EmojiFrequencyStore(private val file: File? = null) {
     private val lock = Any()
+    private val ioLock = Any()
     private val counts = HashMap<String, Int>()
     private var maximum = 0
 
@@ -46,30 +47,32 @@ internal class EmojiFrequencyStore(private val file: File? = null) {
 
     fun increment(emoji: String) {
         if (emoji.isEmpty()) return
-        val snapshot: String
-        synchronized(lock) {
-            if (emoji !in counts && counts.size >= MAX_ENTRIES) {
-                val victim = counts.entries
-                    .minWithOrNull(compareBy<Map.Entry<String, Int>> { it.value }.thenBy { it.key })?.key
-                if (victim != null) counts.remove(victim)
+        synchronized(ioLock) {
+            val snapshot: String
+            synchronized(lock) {
+                if (emoji !in counts && counts.size >= MAX_ENTRIES) {
+                    val victim = counts.entries
+                        .minWithOrNull(compareBy<Map.Entry<String, Int>> { it.value }.thenBy { it.key })?.key
+                    if (victim != null) counts.remove(victim)
+                }
+                val next = ((counts[emoji] ?: 0) + 1).coerceAtMost(100_000)
+                counts[emoji] = next
+                maximum = maxOf(maximum, next)
+                snapshot = buildString {
+                    for ((e, count) in counts) append(e).append('\t').append(count).append('\n')
+                }
             }
-            val next = ((counts[emoji] ?: 0) + 1).coerceAtMost(100_000)
-            counts[emoji] = next
-            maximum = maxOf(maximum, next)
-            snapshot = buildString {
-                for ((e, count) in counts) append(e).append('\t').append(count).append('\n')
+            val target = file ?: return
+            try {
+                target.parentFile?.mkdirs()
+                val tmp = File(target.parentFile, target.name + ".tmp")
+                tmp.writeText(snapshot, Charsets.UTF_8)
+                if (!tmp.renameTo(target)) {
+                    target.writeText(snapshot, Charsets.UTF_8)
+                    tmp.delete()
+                }
+            } catch (_: Exception) {
             }
-        }
-        val target = file ?: return
-        try {
-            target.parentFile?.mkdirs()
-            val tmp = File(target.parentFile, target.name + ".tmp")
-            tmp.writeText(snapshot, Charsets.UTF_8)
-            if (!tmp.renameTo(target)) {
-                target.writeText(snapshot, Charsets.UTF_8)
-                tmp.delete()
-            }
-        } catch (_: Exception) {
         }
     }
 
@@ -113,7 +116,7 @@ internal class EmojiPredictor(
     }
 
     private fun eligible(folded: String): Boolean {
-        if (folded.length < 3) return false
+        if (folded.length < 2) return false
         if (folded == "http" || folded == "https" || folded == "www") return false
         return folded.all { it in 'a'..'z' }
     }

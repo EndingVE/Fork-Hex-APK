@@ -31,6 +31,16 @@ class ClipboardStoreTest {
         store.recordText("4532-0151-1283-0366")
         store.recordText("-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw")
         store.recordText("sk-proj-abc1234567890secret")
+        store.recordText("sk_live_abc1234567890secret")
+        store.recordText("xoxb-1234567890-abcdef")
+        store.recordText("xoxa-1234567890-abcdef")
+        store.recordText("xoxp-1234567890-abcdef")
+        store.recordText("xoxr-1234567890-abcdef")
+        store.recordText("xoxs-1234567890-abcdef")
+        store.recordText("Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig")
+        store.recordText("Bearer abcdefgh12345678")
+        store.recordText("P@ssword123")
+        store.recordText("Tr0ub4dor&3")
         store.recordText("ghp_1234567890abcdef123456")
         store.recordText("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTYifQ.sig")
         store.recordText("secret password", sensitive = true)
@@ -38,10 +48,13 @@ class ClipboardStoreTest {
         assertTrue(store.recents().isEmpty())
         assertNull(store.activeOtp())
 
-        // Regular text and 20-digit bank account numbers are NOT rejected
+        // Regular text, emails, URLs, prose with "Bearer", and 20-digit bank account numbers are NOT rejected
         store.recordText("0102-0123-45-1234567890")
-        assertEquals(1, store.recents().size)
-        assertEquals("0102-0123-45-1234567890", store.recents()[0].text)
+        store.recordText("John.Doe12@example.com")
+        store.recordText("https://example.com/Path123?a=1")
+        store.recordText("Bearer of good news")
+        assertEquals(4, store.recents().size)
+        assertTrue(store.recents().any { it.text == "0102-0123-45-1234567890" })
     }
 
     @Test
@@ -80,6 +93,7 @@ class ClipboardStoreTest {
 
         val pinTarget = store.recents().first { it.text == multiline }
         store.pin(pinTarget.id)
+        store.flushNow()
 
         assertEquals(1, store.pinned().size)
         assertEquals(1, store.recents().size)
@@ -99,6 +113,7 @@ class ClipboardStoreTest {
         // Unpin within TTL moves back to recents and updates file; delete removes completely
         val reloadedSameTime = ClipboardStore(file) { now }
         reloadedSameTime.unpin(pinTarget.id)
+        reloadedSameTime.flushNow()
         assertTrue(reloadedSameTime.pinned().isEmpty())
         assertEquals(1, reloadedSameTime.recents().size)
 
@@ -106,7 +121,41 @@ class ClipboardStoreTest {
         assertTrue(reloadedAfterUnpin.pinned().isEmpty())
 
         reloadedSameTime.delete(pinTarget.id)
+        reloadedSameTime.flushNow()
         assertTrue(reloadedSameTime.allEntries().isEmpty())
+    }
+
+    @Test
+    fun disallowsPinningOtpClipsAndClearPinnedPersistsAndNotifiesOnce() {
+        val now = 2_000_000L
+        val file = File(temp.root, "pinned_clips.tsv")
+        val store = ClipboardStore(file) { now }
+
+        store.recordText("Tu código de verificación es 482910")
+        val otpEntry = store.recents().single()
+        assertEquals("482910", otpEntry.otpCode)
+        store.pin(otpEntry.id)
+        store.flushNow()
+        assertTrue(store.pinned().isEmpty())
+        assertEquals(1, store.recents().size)
+
+        store.recordText("Dirección de entrega")
+        store.recordText("Horario de oficina")
+        for (entry in store.recents()) {
+            store.pin(entry.id)
+        }
+        store.flushNow()
+        assertEquals(2, store.pinned().size)
+
+        var notifications = 0
+        store.addListener { notifications++ }
+        store.clearPinned()
+        store.flushNow()
+        assertEquals(1, notifications)
+        assertTrue(store.pinned().isEmpty())
+
+        val reloaded = ClipboardStore(file) { now }
+        assertTrue(reloaded.pinned().isEmpty())
     }
 
     @Test
@@ -139,5 +188,18 @@ class ClipboardStoreTest {
         assertNull(store.activeOtp())
 
         store.removeListener(listener)
+    }
+
+    @Test
+    fun blocksAdditionalSlackAndStripeTestPrefixes() {
+        val samples = listOf(
+            "xoxc-1234567890-abcdef",
+            "xoxe-1234567890-abcdef",
+            "xoxd-1234567890-abcdef",
+            "sk_test_1234567890abcdef",
+        )
+        for (sample in samples) {
+            assertTrue("Expected sensitive clip: $sample", ClipboardStore.isSensitiveClip(null, sample))
+        }
     }
 }

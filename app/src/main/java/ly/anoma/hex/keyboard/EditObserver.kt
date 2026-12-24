@@ -1,5 +1,6 @@
 package ly.anoma.hex.keyboard
 
+import ly.anoma.hex.speech.EditorContextSanitizer
 import ly.anoma.hex.typing.LearnedModel
 import ly.anoma.hex.typing.TypingWord
 
@@ -23,6 +24,7 @@ internal class EditObserver(
 
     private data class DictationSpan(
         val anchorBefore: String,
+        val anchorAfter: String,
         val hexOutput: String,
         val rawAsr: String,
         val asrModelId: String,
@@ -108,6 +110,7 @@ internal class EditObserver(
         prevWord: String?,
         source: String,
         sessionId: String,
+        sentenceStart: Boolean = false,
     ) {
         pendingEdit = null
         learned.recordCorrection(
@@ -119,6 +122,7 @@ internal class EditObserver(
             sessionId = sessionId,
             demoteFrom = true,
             isCommonFrom = isCommonLookup(language, from),
+            sentenceStart = sentenceStart,
         )
     }
 
@@ -134,7 +138,7 @@ internal class EditObserver(
         }
         learned.recordCorrectionEvent(
             LearnedModel.CorrectionEvent(
-                timestamp = clock(),
+                timestamp = learned.now(),
                 source = "undo",
                 language = language,
                 from = cleanReplacement,
@@ -150,9 +154,11 @@ internal class EditObserver(
         asrModelId: String,
         language: String,
         sessionId: String,
+        anchorAfter: String = "",
     ) {
         dictationSpan = DictationSpan(
             anchorBefore = anchorBefore.takeLast(MAX_DICTATION_ANCHOR),
+            anchorAfter = anchorAfter.take(MAX_DICTATION_ANCHOR),
             hexOutput = hexOutput,
             rawAsr = rawAsr,
             asrModelId = asrModelId,
@@ -171,12 +177,18 @@ internal class EditObserver(
         val span = dictationSpan ?: return
         dictationSpan = null
         if (clock() > span.expiresAt) return
-        val editedSpan = if (span.anchorBefore.isEmpty()) {
+        var editedSpan = if (span.anchorBefore.isEmpty()) {
             currentFullBefore
         } else {
-            val idx = currentFullBefore.indexOf(span.anchorBefore)
+            val idx = currentFullBefore.lastIndexOf(span.anchorBefore)
             if (idx < 0) return
             currentFullBefore.substring(idx + span.anchorBefore.length)
+        }
+        if (span.anchorAfter.isNotEmpty()) {
+            val endIdx = editedSpan.lastIndexOf(span.anchorAfter)
+            if (endIdx > 0 || (endIdx == 0 && editedSpan == span.anchorAfter)) {
+                editedSpan = editedSpan.substring(0, endIdx)
+            }
         }
         val hexOut = span.hexOutput.trim()
         val userFinal = editedSpan.trim()
@@ -189,6 +201,20 @@ internal class EditObserver(
         val anchors = lcsAnchors(hexTokens, userTokens)
         val total = maxOf(hexTokens.size, userTokens.size)
         if ((total - anchors.size) * 10 > total * 6) return
+
+        // Trim pure follow-up tokens typed after the dictation's last unchanged word.
+        val lastAnchor = anchors.lastOrNull()
+        val boundedUserFinal = if (lastAnchor != null && lastAnchor.first == hexTokens.size - 1 && lastAnchor.second < userTokens.size - 1) {
+            userTokens.subList(0, lastAnchor.second + 1).joinToString(" ")
+        } else {
+            userFinal
+        }
+
+        val redactedRawAsr = sanitizeEventText(span.rawAsr)
+        val redactedHexOut = sanitizeEventText(hexOut)
+        val redactedUserFinal = sanitizeEventText(boundedUserFinal)
+        val safeHexTokens = tokenize(redactedHexOut).toSet()
+        val safeUserTokens = tokenize(redactedUserFinal).toSet()
 
         val pairs = ArrayList<Pair<String, String>>()
         var prevI = -1
@@ -206,25 +232,34 @@ internal class EditObserver(
                 else -> null
             }
             if (pair != null && pair.first != pair.second) {
-                pairs.add(pair)
-                val isCommon = ' ' !in pair.first && isCommonWord(pair.first.lowercase())
-                learned.recordAsrAlias(pair.first, pair.second, isCommonFrom = isCommon)
-                if (' ' !in pair.first && ' ' !in pair.second) {
-                    val prevTok = if (j0 > 0) userTokens[j0 - 1] else null
-                    learned.recordCorrection(
-                        language = span.language,
-                        from = pair.first,
-                        to = pair.second,
-                        previousWord = prevTok,
-                        source = "dictation",
-                        sessionId = span.sessionId,
-                        demoteFrom = true,
-                        isCommonFrom = isCommon,
-                        recordEvent = false,
-                    )
-                } else {
-                    for (w in pair.second.split(' ')) {
-                        if (!LearnedModel.isBlockedToken(w)) learned.recordWord(span.language, w, weight = 2)
+                val fromWords = pair.first.split(' ')
+                val toWords = pair.second.split(' ')
+                val survivedRedaction = fromWords.all { it in safeHexTokens } && toWords.all { it in safeUserTokens }
+                val fromBlocked = fromWords.any { LearnedModel.isBlockedToken(it) }
+                val toBlocked = toWords.any { LearnedModel.isBlockedToken(it) }
+                val sensitivePair = EditorContextSanitizer.containsSensitive(pair.first) ||
+                    EditorContextSanitizer.containsSensitive(pair.second)
+                if (survivedRedaction && !sensitivePair && !fromBlocked && !toBlocked) {
+                    pairs.add(pair)
+                    val isCommon = fromWords.isNotEmpty() && fromWords.all { isCommonWord(it.lowercase()) }
+                    learned.recordAsrAlias(pair.first, pair.second, isCommonFrom = isCommon, sessionId = span.sessionId)
+                    if (' ' !in pair.first && ' ' !in pair.second) {
+                        val prevTok = if (j0 > 0) userTokens[j0 - 1].takeIf { it in safeUserTokens } else null
+                        learned.recordCorrection(
+                            language = span.language,
+                            from = pair.first,
+                            to = pair.second,
+                            previousWord = prevTok,
+                            source = "dictation",
+                            sessionId = span.sessionId,
+                            demoteFrom = true,
+                            isCommonFrom = isCommon,
+                            recordEvent = false,
+                        )
+                    } else {
+                        for (w in toWords) {
+                            if (!LearnedModel.isBlockedToken(w)) learned.recordWord(span.language, w, weight = 2)
+                        }
                     }
                 }
             }
@@ -239,14 +274,27 @@ internal class EditObserver(
                     language = span.language,
                     from = pairs.first().first,
                     to = pairs.first().second,
-                    rawAsr = span.rawAsr,
-                    hexOutput = hexOut,
-                    userFinal = userFinal,
+                    rawAsr = redactedRawAsr,
+                    hexOutput = redactedHexOut,
+                    userFinal = redactedUserFinal,
                     asrModel = span.asrModelId,
                 )
             )
         }
     }
+
+    fun onEditorAction(currentBefore: String = lastStableBefore + lastStableAfter) {
+        val pending = pendingEdit
+        if (pending != null) {
+            onWordCommitted(currentBefore, pending.language, pending.sessionId)
+        }
+        if (dictationSpan != null) {
+            resolveDictation(currentBefore)
+        }
+    }
+
+    private fun sanitizeEventText(text: String): String =
+        if (text.isEmpty()) "" else EditorContextSanitizer.sanitizeBeforeCursor(text, maxChars = maxOf(text.length * 2, text.length + 32)).orEmpty()
 
     fun onExternalClearOrLeave() = onExternalClearOrLeave { word ->
         val lang = pendingEdit?.language ?: dictationSpan?.language.orEmpty()

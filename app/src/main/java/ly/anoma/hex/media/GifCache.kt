@@ -6,6 +6,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 internal class GifCache(maxMemoryKb: Int = 16 * 1024) {
     private val thumbnails = object : LruCache<String, ByteArray>(maxMemoryKb) {
@@ -16,7 +17,7 @@ internal class GifCache(maxMemoryKb: Int = 16 * 1024) {
 
     fun loadThumbnail(url: String, allowLoopbackHttp: Boolean = false): ByteArray? {
         thumbnail(url)?.let { return it }
-        val bytes = downloadBytes(url, allowLoopbackHttp) ?: return null
+        val bytes = downloadBytes(url, allowLoopbackHttp, MAX_THUMBNAIL_BYTES) ?: return null
         putThumbnail(url, bytes)
         return bytes
     }
@@ -36,17 +37,26 @@ internal class GifCache(maxMemoryKb: Int = 16 * 1024) {
 
     companion object {
         const val MAX_SHARE_BYTES = 8 * 1024 * 1024
+        const val MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024
+        const val SHARE_TTL_MS = 60_000L
         private const val CONNECT_TIMEOUT_MS = 3_000
         private const val READ_TIMEOUT_MS = 6_000
+        private val shareSeq = AtomicLong(0L)
 
         @Synchronized
-        fun writeSingleShareFile(cacheDir: File, bytes: ByteArray, extension: String = "gif"): File? {
+        fun writeSingleShareFile(
+            cacheDir: File,
+            bytes: ByteArray,
+            extension: String = "gif",
+            nowMs: Long = System.currentTimeMillis(),
+        ): File? {
             val dir = shareDir(cacheDir)
-            purgeShareFiles(cacheDir)
+            purgeExpiredShareFiles(cacheDir, SHARE_TTL_MS, nowMs)
             if (!dir.isDirectory && !dir.mkdirs()) return null
             val safeExtension = extension.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }.take(5).ifEmpty { "gif" }
-            val target = File(dir, "shared.$safeExtension")
-            val temp = File(dir, ".shared.tmp")
+            val seq = shareSeq.incrementAndGet()
+            val target = File(dir, "share_${seq}_$nowMs.$safeExtension")
+            val temp = File(dir, ".share_${seq}_$nowMs.tmp")
             return try {
                 temp.writeBytes(bytes)
                 if (temp.renameTo(target)) target else null
@@ -54,6 +64,19 @@ internal class GifCache(maxMemoryKb: Int = 16 * 1024) {
                 null
             } finally {
                 if (temp.exists()) temp.delete()
+            }
+        }
+
+        @Synchronized
+        fun purgeExpiredShareFiles(
+            cacheDir: File,
+            maxAgeMs: Long = SHARE_TTL_MS,
+            nowMs: Long = System.currentTimeMillis(),
+        ) {
+            shareDir(cacheDir).listFiles()?.forEach { file ->
+                if (nowMs - file.lastModified() >= maxAgeMs) {
+                    if (file.isDirectory) file.deleteRecursively() else file.delete()
+                }
             }
         }
 

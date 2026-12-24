@@ -8,6 +8,7 @@ internal data class ExtractedTarget(
     val deleteBeforeCount: Int,
     val leadingWhitespace: String,
     val trailingWhitespace: String,
+    val tooLong: Boolean = false,
 )
 
 internal object TextTargetExtractor {
@@ -21,8 +22,17 @@ internal object TextTargetExtractor {
         if (maxChars <= 0) return null
 
         if (!selectedText.isNullOrBlank()) {
-            val bounded = if (selectedText.length > maxChars) selectedText.take(maxChars) else selectedText
-            val parts = splitOuterWhitespace(bounded) ?: return null
+            if (selectedText.length > maxChars) {
+                return ExtractedTarget(
+                    text = "",
+                    isSelection = true,
+                    deleteBeforeCount = 0,
+                    leadingWhitespace = "",
+                    trailingWhitespace = "",
+                    tooLong = true,
+                )
+            }
+            val parts = splitOuterWhitespace(selectedText) ?: return null
             if (!meetsMinimum(parts.core)) return null
             return ExtractedTarget(
                 text = parts.core,

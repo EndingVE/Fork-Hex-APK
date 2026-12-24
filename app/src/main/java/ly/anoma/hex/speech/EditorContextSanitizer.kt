@@ -6,21 +6,21 @@ import java.util.Locale
 internal object EditorContextSanitizer {
     private val tokenPatterns = listOf(
         Regex("sk-[A-Za-z0-9_-]{12,}"),
-        Regex("sk_live_[A-Za-z0-9]{12,}"),
+        Regex("sk_(?:live|test)_[A-Za-z0-9]{12,}"),
         Regex("ghp_[A-Za-z0-9]{20,}"),
         Regex("(?:gho|github_pat)_[A-Za-z0-9_]{20,}"),
         Regex("AIza[0-9A-Za-z_-]{30,}"),
         Regex("AKIA[0-9A-Z]{16}"),
-        Regex("xox[baprs]-[A-Za-z0-9-]{10,}"),
+        Regex("xox[baprsedc]-[A-Za-z0-9-]{10,}"),
         Regex("""eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+)?"""),
         Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----"),
         Regex("""(?i)Bearer\s+\S{12,}"""),
     )
     private val sensitiveValue = Regex(
-        """(?iu)\b(?:otp|pin|cvv|cvc|clave|c[oó]digo|token|password|contrase[nñ]a|secret|passcode)\b\s*(?::|=|-|\bes\b|\bis\b)?\s*(?:\d(?:[\s-]?\d){5,7}|\S+)"""
+        """(?iu)\b(?:otp|pin|nip|totp|2fa|mfa|iban|seed|mnemonic|passphrase|recovery|cvv|cvc|ccv|one[- ]time|bearer|api[- ]key|ssn|routing|swift|clave|c[oó]digo|token|password|contrase[nñ]a|secret|passcode)\b\s*(?::|=|-|\bes\b|\bis\b)?\s*(?:\d(?:[\s-]?\d){5,7}|\S+)"""
     )
     private val sensitiveFieldMeta = Regex(
-        """(?iu)(?:\b(?:password|passcode|pin|otp|cvv|cvc|2fa|token|clave|c[oó]digo|secret|tarjeta|card)\b|\bverif\w*)"""
+        """(?iu)(?:\b(?:password|passcode|pin|nip|otp|totp|2fa|mfa|iban|seed|mnemonic|passphrase|recovery|cvv|cvc|ccv|one[- ]time|bearer|api[- ]key|ssn|routing|swift|auth|backup|respaldo|token|clave|c[oó]digo|secret|tarjeta|card)\b|\bverif\w*)"""
     )
     private val styleUrlOrEmail = Regex("""(?i)(?:https?://\S+|www\.\S+|\S+@\S+|@\S*)""")
     private val styleCollapseWhitespace = Regex("""\s+""")
@@ -91,12 +91,33 @@ internal object EditorContextSanitizer {
         return neutralizeTagDelimiters(collapsed.take(maxChars))
     }
 
+    /** Checks directly for Luhn-valid cards, token patterns, and sensitive key/value pairs,
+     * independent of whether the text already contains the literal "[REDACTED]" marker. */
+    fun containsSensitive(text: String): Boolean {
+        if (text.isEmpty()) return false
+        if (containsLuhnCard(text)) return true
+        if (tokenPatterns.any { it.containsMatchIn(text) }) return true
+        return sensitiveValue.containsMatchIn(text)
+    }
+
     private fun redactSensitive(text: String): String {
         var out = redactCards(text)
         for (pattern in tokenPatterns) out = pattern.replace(out, "[REDACTED]")
         return sensitiveValue.replace(out, "[REDACTED]")
     }
 
+    private fun containsLuhnCard(text: String): Boolean {
+        var i = 0
+        while (i < text.length) {
+            if (!text[i].isDigit() || (i > 0 && text[i - 1].isDigit())) {
+                i++
+                continue
+            }
+            if (findLuhnCardEnd(text, i) >= 0) return true
+            i++
+        }
+        return false
+    }
 
     /** Redacts the first Luhn-valid 13-19 digit run at each candidate start. A manual scan avoids
      * greedy regexes swallowing unrelated digits after a card and missing the valid card prefix. */
@@ -109,25 +130,7 @@ internal object EditorContextSanitizer {
                 i++
                 continue
             }
-            val digits = StringBuilder()
-            var j = i
-            var redactEnd = -1
-            while (j < text.length) {
-                val c = text[j]
-                if (c.isDigit()) {
-                    digits.append(c)
-                    j++
-                    val end = j
-                    if (digits.length in 13..19 && (end == text.length || !text[end].isDigit()) && luhnValid(digits.toString())) {
-                        redactEnd = end
-                    }
-                    if (digits.length >= 19) break
-                } else if ((c == ' ' || c == '-') && j + 1 < text.length && text[j + 1].isDigit() && digits.length < 19) {
-                    j++
-                } else {
-                    break
-                }
-            }
+            val redactEnd = findLuhnCardEnd(text, i)
             if (redactEnd >= 0) {
                 out.append("[REDACTED]")
                 i = redactEnd
@@ -137,6 +140,29 @@ internal object EditorContextSanitizer {
             }
         }
         return out.toString()
+    }
+
+    private fun findLuhnCardEnd(text: String, start: Int): Int {
+        val digits = StringBuilder()
+        var j = start
+        var redactEnd = -1
+        while (j < text.length) {
+            val c = text[j]
+            if (c.isDigit()) {
+                digits.append(c)
+                j++
+                val end = j
+                if (digits.length in 13..19 && (end == text.length || !text[end].isDigit()) && luhnValid(digits.toString())) {
+                    redactEnd = end
+                }
+                if (digits.length >= 19) break
+            } else if ((c == ' ' || c == '-') && j + 1 < text.length && text[j + 1].isDigit() && digits.length < 19) {
+                j++
+            } else {
+                break
+            }
+        }
+        return redactEnd
     }
 
     private fun luhnValid(digits: String): Boolean {

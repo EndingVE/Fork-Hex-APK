@@ -22,6 +22,7 @@ import ly.anoma.hex.ai.TextRewriteController
 import ly.anoma.hex.emoji.EmojiKitchenCatalog
 import ly.anoma.hex.emoji.EmojiKitchenClient
 import ly.anoma.hex.emoji.EmojiPreferences
+import ly.anoma.hex.media.AndroidGifSecretStore
 import ly.anoma.hex.media.GifCache
 import ly.anoma.hex.productivity.ClipboardStore
 import ly.anoma.hex.productivity.SnippetStore
@@ -84,7 +85,8 @@ class HexKeyboard : InputMethodService() {
         if (isInputViewShown) prewarmSpeech()
         false
     }
-    private val dictionaryChanged = object : ContentObserver(Handler(Looper.getMainLooper())) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val dictionaryChanged = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) = engine.personalWordsChanged()
     }
     internal val engine by lazy {
@@ -95,7 +97,7 @@ class HexKeyboard : InputMethodService() {
             loadDecoder = { SpatialDecoder(TypingModel.asset(assets, it)) },
             readPersonal = { PersonalWords.read(contentResolver, it) },
             background = words,
-            main = Handler(Looper.getMainLooper()),
+            main = mainHandler,
             learned = learned,
             emojiPredictor = { emojiPredictor },
             snippetStore = snippetStore,
@@ -107,7 +109,7 @@ class HexKeyboard : InputMethodService() {
         )
     }
     private val typingChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == TypingPreferences.SUGGEST_SWEAR_WORDS) engine.swearWordsChanged()
+        if (key == TypingPreferences.SUGGEST_SWEAR_WORDS) mainHandler.post { engine.swearWordsChanged() }
         if (key == TypingPreferences.LEARNED_CLEARED_AT) words.execute { learned.clear() }
         if (key == TypingPreferences.QUICK_DATA_CHANGED_AT) view?.post { view?.refreshClipboard() }
         if (key in ThemeSettings.KEYS) view?.post { refreshTheme() }
@@ -119,6 +121,7 @@ class HexKeyboard : InputMethodService() {
         if (key in SensoryPreferences.KEYS) view?.post { refreshSensory() }
     }
     private val primaryClipListener = ClipboardManager.OnPrimaryClipChangedListener {
+        if (engine.secure || !engine.allowCloudRewrite) return@OnPrimaryClipChangedListener
         val clip = runCatching { clipboardManager?.primaryClip }.getOrNull()
         clipboardStore.observePrimaryClip(clip)
     }
@@ -127,7 +130,7 @@ class HexKeyboard : InputMethodService() {
     override fun onCreate() {
         setTheme(R.style.HexIme)
         super.onCreate()
-        GifCache.purgeShareFiles(cacheDir)
+        purgeShareFilesAsync(expiredOnly = false)
         getSharedPreferences("typing", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(typingChanged)
         getSharedPreferences(EmojiPreferences.PREFS_NAME, MODE_PRIVATE)
             .registerOnSharedPreferenceChangeListener(emojiPrefsChanged)
@@ -196,6 +199,8 @@ class HexKeyboard : InputMethodService() {
             chrome(shown.look)
             return
         }
+        shown.cancelGestures()
+        shown.reset()
         shown.destroy()
         setInputView(onCreateInputView())
         engine.configureTyping(keepWord = true)
@@ -208,6 +213,8 @@ class HexKeyboard : InputMethodService() {
             shown.applySensoryInPlace()
             return
         }
+        shown.cancelGestures()
+        shown.reset()
         shown.destroy()
         setInputView(onCreateInputView())
         engine.configureTyping(keepWord = true)
@@ -375,11 +382,24 @@ class HexKeyboard : InputMethodService() {
         super.onFinishInput()
     }
 
+    internal fun purgeShareFilesAsync(expiredOnly: Boolean = true) {
+        val dir = cacheDir
+        if (!words.isShutdown) {
+            runCatching {
+                words.execute {
+                    if (expiredOnly) GifCache.purgeExpiredShareFiles(dir) else GifCache.purgeShareFiles(dir)
+                }
+            }
+        }
+    }
+
     override fun onWindowHidden() {
         leaveEditor()
         gifCache.clearMemory()
         kitchenClient.clearMemory()
-        GifCache.purgeShareFiles(cacheDir)
+        AndroidApiKeyStore.invalidateCachedPlaintext()
+        AndroidGifSecretStore.invalidateCachedPlaintext()
+        purgeShareFilesAsync()
         super.onWindowHidden()
     }
 
@@ -391,6 +411,7 @@ class HexKeyboard : InputMethodService() {
             kitchenClient.clearMemory()
             KeyboardLook.clearBitmapCache()
             AndroidApiKeyStore.invalidateCachedPlaintext()
+            AndroidGifSecretStore.invalidateCachedPlaintext()
         }
     }
 
@@ -418,6 +439,7 @@ class HexKeyboard : InputMethodService() {
         kitchenClient.clearMemory()
         GifCache.purgeShareFiles(cacheDir)
         AndroidApiKeyStore.invalidateCachedPlaintext()
+        AndroidGifSecretStore.invalidateCachedPlaintext()
         super.onDestroy()
     }
 

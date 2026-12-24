@@ -102,29 +102,28 @@ class LearnedModelV2Test {
         assertFalse(lm.recordAsrAlias("Vocalia", "bocalia")) // reverse cycle rejected
     }
 
-    @Test fun lexiconRevisionBumpsOnlyOnAddRemoveThresholdCrossDemotionOrClear() {
+    @Test fun lexiconRevisionBumpsOnlyOnThresholdCrossDemotionOrClear() {
         val lm = LearnedModel(File(temp.root, "rev.dat"))
         val r0 = lm.lexiconRevision
-        lm.recordWord("en", "alpha") // add (count=1)
+        lm.recordWord("en", "alpha") // add (count=1) does not expose word to decoders yet
+        assertEquals(r0, lm.lexiconRevision)
+
+        lm.recordWord("en", "alpha") // cross <2 -> >=2
         val r1 = lm.lexiconRevision
         assertTrue(r1 > r0)
 
-        lm.recordWord("en", "alpha") // cross <2 -> >=2
+        lm.recordWord("en", "alpha") // routine increment of already-learned word
+        assertEquals(r1, lm.lexiconRevision)
+
+        lm.recordWord("en", "alpha")
+        assertEquals(r1, lm.lexiconRevision)
+
+        lm.demoteWord("en", "alpha", penalty = 2) // demotion
         val r2 = lm.lexiconRevision
         assertTrue(r2 > r1)
 
-        lm.recordWord("en", "alpha") // routine increment of already-learned word
-        assertEquals(r2, lm.lexiconRevision)
-
-        lm.recordWord("en", "alpha")
-        assertEquals(r2, lm.lexiconRevision)
-
-        lm.demoteWord("en", "alpha", penalty = 2) // demotion
-        val r3 = lm.lexiconRevision
-        assertTrue(r3 > r2)
-
         lm.clear()
-        assertTrue(lm.lexiconRevision > r3)
+        assertTrue(lm.lexiconRevision > r2)
     }
 
     @Test fun demotionSuppressesTypingAndFlowAndClearPreservesQuickData() {

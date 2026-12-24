@@ -76,6 +76,9 @@ internal class LearnedModel(
         var toDisplay: String,
         var count: Int,
         var lastUsed: Long,
+        var sessions: Int = 1,
+        var lastSessionId: String = "",
+        var requireRepeat: Boolean = false,
     )
 
     private val lock = Any()
@@ -105,6 +108,10 @@ internal class LearnedModel(
     @Volatile private var dirty = false
     @Volatile private var logDirty = false
     @Volatile private var loaded = false
+    @Volatile private var loadFailed = false
+    @Volatile private var loadPending = false
+    @Volatile private var mainCreated = false
+    @Volatile private var logCreated = false
     @Volatile private var flushQueued = false
     private var generation = 0
 
@@ -127,16 +134,23 @@ internal class LearnedModel(
     internal fun now(): Long = clock()
 
     fun loadAsync() {
+        if (loaded) return
+        loadPending = true
         background.execute { loadSync() }
     }
 
     /** Reads and parses the whole file without holding [lock], then merges it into memory. Entries
      * written while the parse ran (for example an early keystroke) win over their older disk copy. */
     fun loadSync(force: Boolean = false) {
-        if (!force && loaded) return
+        if (!force && loaded) {
+            synchronized(lock) { loadPending = false }
+            return
+        }
         val parsed = Parsed()
         val parts = ArrayList<String>(10)
         val startGen: Int
+        var mainReadFailed = false
+        var logReadFailed = false
         synchronized(ioLock) {
             if (force && (dirty || logDirty)) flush()
             startGen = synchronized(lock) { generation }
@@ -210,8 +224,14 @@ internal class LearnedModel(
                                         val fromNorm = parts[1]; val fromDisplay = parts[2]; val toDisplay = parts[3]
                                         val count = parts[4].toIntOrNull() ?: return@forEachLine
                                         val ts = parts[5].toLongOrNull() ?: 0L
+                                        val sessions = parts.getOrNull(6)?.toIntOrNull() ?: 1
+                                        val lastSessionId = parts.getOrNull(7).orEmpty()
+                                        val requireRepeat = parts.getOrNull(8) == "1"
                                         if (fromNorm.isNotEmpty() && fromDisplay.isNotEmpty() && toDisplay.isNotEmpty()) {
-                                            parsed.asrAliases[fromNorm] = AsrAliasEntry(fromNorm, fromDisplay, toDisplay, count, ts)
+                                            parsed.asrAliases[fromNorm] = AsrAliasEntry(
+                                                fromNorm, fromDisplay, toDisplay, count, ts,
+                                                sessions = sessions, lastSessionId = lastSessionId, requireRepeat = requireRepeat,
+                                            )
                                         }
                                     }
                                     "S" -> if (parts.size >= 2) {
@@ -222,7 +242,7 @@ internal class LearnedModel(
                         }
                     }
                 } catch (_: Exception) {
-                    // Corrupt lines are ignored safely.
+                    mainReadFailed = true
                 }
             }
             val logFile = correctionsLogFile
@@ -250,12 +270,22 @@ internal class LearnedModel(
                         }
                     }
                 } catch (_: Exception) {
+                    logReadFailed = true
                 }
             }
         }
         synchronized(lock) {
-            if (generation != startGen) return
-            loaded = true
+            if (generation != startGen) {
+                loadPending = false
+                return
+            }
+            loadPending = false
+            if (mainReadFailed || logReadFailed) {
+                loadFailed = true
+            } else {
+                loadFailed = false
+                loaded = true
+            }
             var lexiconChanged = false
             for ((lang, map) in parsed.unigrams) {
                 val into = unigrams.getOrPut(lang) { HashMap() }
@@ -263,7 +293,7 @@ internal class LearnedModel(
                     val current = into[lower]
                     if (current == null) {
                         into[lower] = incoming
-                        lexiconChanged = true
+                        if (incoming.count >= 2) lexiconChanged = true
                     } else if (incoming.lastUsed > current.lastUsed ||
                         (incoming.lastUsed == current.lastUsed && incoming.count > current.count)) {
                         val wasLearned = current.count >= 2
@@ -494,7 +524,7 @@ internal class LearnedModel(
                 unigramCount++
                 indexUnigramLocked(language, lower)
                 if (unigramCount > trimLimit(MAX_UNIGRAMS)) unigramPrunePending = true
-                lexiconChanged = true
+                if (weight >= 2) lexiconChanged = true
             }
             if (prevLower != null && prevLower != lower) {
                 val langBi = bigrams.getOrPut(language) { HashMap() }
@@ -534,6 +564,7 @@ internal class LearnedModel(
         demoteFrom: Boolean = true,
         isCommonFrom: Boolean = false,
         recordEvent: Boolean = true,
+        sentenceStart: Boolean = false,
     ) {
         val cleanFrom = from.trim()
         val cleanTo = to.trim()
@@ -561,7 +592,7 @@ internal class LearnedModel(
             revision++
         }
         changed()
-        recordWord(language, cleanTo, previousWord, weight = if (source == "edit") 2 else 3)
+        recordWord(language, cleanTo, previousWord, weight = if (source == "edit") 2 else 3, sentenceStart = sentenceStart)
         if (demoteFrom && !isCommonFrom && !cleanFrom.equals(cleanTo, ignoreCase = true)) {
             demoteWord(language, cleanFrom, penalty = if (source == "undo") 2 else 1)
         }
@@ -570,7 +601,9 @@ internal class LearnedModel(
         }
     }
 
-    fun recordAsrAlias(from: String, to: String, isCommonFrom: Boolean = false): Boolean {
+    private fun isActiveAliasLocked(entry: AsrAliasEntry): Boolean = !entry.requireRepeat || entry.sessions >= 2
+
+    fun recordAsrAlias(from: String, to: String, isCommonFrom: Boolean = false, sessionId: String = ""): Boolean {
         val cleanFrom = from.trim()
         val cleanTo = to.trim()
         if (cleanFrom.length !in 2..64 || cleanTo.length !in 2..64) return false
@@ -582,6 +615,7 @@ internal class LearnedModel(
         val fromNorm = fold(cleanFrom)
         val toNorm = fold(cleanTo)
         if (fromNorm.isEmpty() || toNorm.isEmpty() || fromNorm == toNorm) return false
+        val needsRepeat = isCommonFrom && fromWords.size > 1
         val now = clock()
         synchronized(lock) {
             if (asrAliases.containsKey(toNorm)) return false
@@ -592,6 +626,13 @@ internal class LearnedModel(
                 existing.toDisplay = cleanTo
                 existing.count = (existing.count + 1).coerceAtMost(100_000)
                 existing.lastUsed = now
+                if (sessionId.isNotEmpty() && sessionId != existing.lastSessionId) {
+                    existing.sessions = (existing.sessions + 1).coerceAtMost(100_000)
+                    existing.lastSessionId = sessionId
+                } else if (sessionId.isEmpty() && existing.requireRepeat) {
+                    existing.sessions = (existing.sessions + 1).coerceAtMost(100_000)
+                }
+                if (!needsRepeat) existing.requireRepeat = false
             } else {
                 if (asrAliases.size >= MAX_ASR_ALIASES) {
                     val victim = asrAliases.entries.minWithOrNull(
@@ -599,7 +640,16 @@ internal class LearnedModel(
                     )?.key
                     if (victim != null) asrAliases.remove(victim)
                 }
-                asrAliases[fromNorm] = AsrAliasEntry(fromNorm, cleanFrom, cleanTo, 1, now)
+                asrAliases[fromNorm] = AsrAliasEntry(
+                    fromNormalized = fromNorm,
+                    fromDisplay = cleanFrom,
+                    toDisplay = cleanTo,
+                    count = 1,
+                    lastUsed = now,
+                    sessions = 1,
+                    lastSessionId = sessionId,
+                    requireRepeat = needsRepeat,
+                )
             }
             revision++
         }
@@ -616,18 +666,21 @@ internal class LearnedModel(
 
     fun asrAliases(): List<AsrAlias> = synchronized(lock) {
         asrAliases.values
+            .filter(::isActiveAliasLocked)
             .sortedWith(compareByDescending<AsrAliasEntry> { it.count }.thenByDescending { it.lastUsed })
             .map { AsrAlias(it.fromNormalized, it.fromDisplay, it.toDisplay, it.count, it.lastUsed) }
     }
 
     fun asrAliasMap(): Map<String, String> = synchronized(lock) {
         asrAliases.values
+            .filter(::isActiveAliasLocked)
             .sortedWith(compareByDescending<AsrAliasEntry> { it.count }.thenByDescending { it.lastUsed })
             .associate { it.fromNormalized to it.toDisplay }
     }
 
     fun asrCanonicalTerms(limit: Int = 30): List<String> = synchronized(lock) {
         asrAliases.values
+            .filter(::isActiveAliasLocked)
             .sortedWith(compareByDescending<AsrAliasEntry> { it.count }.thenByDescending { it.lastUsed })
             .map { it.toDisplay }
             .distinct()
@@ -893,6 +946,15 @@ internal class LearnedModel(
         unigrams[language]?.values?.filter { it.count >= 2 }?.map { it.display to it.count }.orEmpty()
     }
 
+    /** Learned (`count >= 2`), non-demoted words for [language] fetched under one lock acquisition. */
+    fun activeWords(language: String): List<String> = synchronized(lock) {
+        val langMap = unigrams[language] ?: return emptyList()
+        langMap.entries.asSequence()
+            .filter { it.value.count >= 2 && !isDemotedLocked(language, it.key) }
+            .map { it.value.display }
+            .toList()
+    }
+
     /** Learned words of exactly [length], selected through the length index so decoders do not copy
      * and scan the whole learned lexicon for every key or glide. */
     fun wordsOfLength(language: String, length: Int): List<Pair<String, Int>> = synchronized(lock) {
@@ -1076,6 +1138,16 @@ internal class LearnedModel(
         val lastUsed: Long,
     )
     private data class DemotionRow(val lang: String, val lower: String, val count: Int, val lastUsed: Long)
+    private data class AliasRow(
+        val fromNormalized: String,
+        val from: String,
+        val to: String,
+        val count: Int,
+        val lastUsed: Long,
+        val sessions: Int,
+        val lastSessionId: String,
+        val requireRepeat: Boolean,
+    )
 
     private class Snapshot {
         val unigrams = ArrayList<UnigramRow>()
@@ -1085,12 +1157,18 @@ internal class LearnedModel(
         val tokens = ArrayList<TokenRow>()
         val corrections = ArrayList<CorrectionRow>()
         val demotions = ArrayList<DemotionRow>()
-        val aliases = ArrayList<AsrAlias>()
+        val aliases = ArrayList<AliasRow>()
         var styleProfile = ""
     }
 
     fun flush() {
+        var reschedule = false
         synchronized(ioLock) {
+            val existingOnDisk = (!mainCreated && file.isFile) || (!logCreated && correctionsLogFile.isFile)
+            if (loadFailed || (!loaded && (loadPending || existingOnDisk))) {
+                if (loadPending && !loadFailed) reschedule = true
+                return@synchronized
+            }
             var writeMain = false
             var writeLog = false
             val snap = Snapshot()
@@ -1098,7 +1176,7 @@ internal class LearnedModel(
             synchronized(lock) {
                 writeMain = dirty || unigramPrunePending || bigramPrunePending
                 writeLog = logDirty
-                if (!writeMain && !writeLog) return
+                if (!writeMain && !writeLog) return@synchronized
                 if (writeMain) {
                     if (unigramPrunePending) {
                         val trimmed = trimUnigramsLocked()
@@ -1132,7 +1210,9 @@ internal class LearnedModel(
                         for ((lower, d) in map) snap.demotions.add(DemotionRow(lang, lower, d.count, d.lastUsed))
                     }
                     for (a in asrAliases.values) {
-                        snap.aliases.add(AsrAlias(a.fromNormalized, a.fromDisplay, a.toDisplay, a.count, a.lastUsed))
+                        snap.aliases.add(
+                            AliasRow(a.fromNormalized, a.fromDisplay, a.toDisplay, a.count, a.lastUsed, a.sessions, a.lastSessionId, a.requireRepeat)
+                        )
                     }
                     snap.styleProfile = styleProfile
                     dirty = false
@@ -1177,13 +1257,19 @@ internal class LearnedModel(
                     }
                     for (a in snap.aliases) {
                         append("A\t").append(sanitize(a.fromNormalized)).append('\t').append(sanitize(a.from))
-                            .append('\t').append(sanitize(a.to)).append('\t').append(a.count).append('\t').append(a.lastUsed).append('\n')
+                            .append('\t').append(sanitize(a.to)).append('\t').append(a.count).append('\t').append(a.lastUsed)
+                        if (a.requireRepeat || a.sessions > 1 || a.lastSessionId.isNotEmpty()) {
+                            append('\t').append(a.sessions).append('\t').append(sanitize(a.lastSessionId))
+                                .append('\t').append(if (a.requireRepeat) 1 else 0)
+                        }
+                        append('\n')
                     }
                     if (snap.styleProfile.isNotEmpty()) {
                         append("S\t").append(sanitizeStyleProfile(snap.styleProfile)).append('\n')
                     }
                 }
-                if (!writeAtomic(file, snapshot)) synchronized(lock) { dirty = true }
+                if (writeAtomic(file, snapshot)) mainCreated = true
+                else synchronized(lock) { dirty = true }
             }
             if (writeLog) {
                 val logText = buildString {
@@ -1199,22 +1285,30 @@ internal class LearnedModel(
                             .append(sanitize(ev.asrModel)).append('\n')
                     }
                 }
-                if (!writeAtomic(correctionsLogFile, logText)) synchronized(lock) { logDirty = true }
+                if (writeAtomic(correctionsLogFile, logText)) logCreated = true
+                else synchronized(lock) { logDirty = true }
             }
         }
+        if (reschedule) scheduleFlush()
     }
 
     private fun writeAtomic(target: File, content: String): Boolean {
+        val parent = target.parentFile
+        val tmp = File(parent, target.name + ".tmp")
         return try {
-            target.parentFile?.mkdirs()
-            val tmp = File(target.parentFile, target.name + ".tmp")
-            tmp.writeText(content, Charsets.UTF_8)
-            if (!tmp.renameTo(target)) {
-                target.writeText(content, Charsets.UTF_8)
-                tmp.delete()
+            parent?.mkdirs()
+            java.io.FileOutputStream(tmp).use { out ->
+                out.write(content.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
             }
-            true
+            if (!tmp.renameTo(target)) {
+                tmp.delete()
+                false
+            } else {
+                true
+            }
         } catch (_: Exception) {
+            try { tmp.delete() } catch (_: Exception) {}
             false
         }
     }
@@ -1244,9 +1338,14 @@ internal class LearnedModel(
                 demotionCount = 0
                 unigramPrunePending = false
                 bigramPrunePending = false
+                loadPending = false
+                loadFailed = false
+                loaded = true
                 logDirty = false
+                logCreated = false
                 hasQuick = quick.isNotEmpty()
                 dirty = hasQuick
+                if (!hasQuick) mainCreated = false
             }
             try {
                 correctionsLogFile.delete()
@@ -1364,12 +1463,35 @@ internal class LearnedModel(
         private const val FLUSH_DELAY_MS = 2_000L
         val EMAIL_REGEX = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
         private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+        private val HEX_TOKEN_REGEX = Regex("^[0-9a-fA-F]{16,}$")
+        private val DOMAIN_OR_PATH_REGEX = Regex(
+            "(?i)^(?:[a-z0-9-]+\\.)+(?:com|org|net|io|ai|dev|app|co|es|de|no|uk|gov|edu|me|ly|tv|info|biz)(?:[/?#].*)?$"
+        )
         private val WHITESPACE_REGEX = Regex("\\s+")
-        private val API_KEY_PREFIXES = arrayOf("sk-", "ghp_", "gho_", "github_pat_", "AIza", "AKIA", "xox", "eyJ")
+        private val API_KEY_PREFIXES = arrayOf(
+            "sk-",
+            "sk_live_",
+            "sk_test_",
+            "ghp_",
+            "gho_",
+            "github_pat_",
+            "AIza",
+            "AKIA",
+            "xoxb-",
+            "xoxa-",
+            "xoxp-",
+            "xoxr-",
+            "xoxs-",
+            "xoxc-",
+            "xoxe-",
+            "xoxd-",
+            "xox",
+            "eyJ",
+        )
         val DEFAULT_DOMAINS = listOf("gmail.com", "outlook.com", "hotmail.com", "icloud.com", "yahoo.com")
         private val TOKEN_WRAPPERS = charArrayOf('(', ')', '<', '>', '[', ']', '?', '!', ',', ';', ':', '"', '\'')
         private val SENSITIVE = Regex(
-            "(password|passcode|pin|otp|cvv|cvc|2fa|token|clave|c[oó]digo|verif|secret|tarjeta|card|contrase[nñ]a|nip|totp|mfa|seed|mnemonic|passphrase|iban|ccv|recovery)",
+            "(password|passcode|pin|otp|cvv|cvc|2fa|token|clave|c[oó]digo|verif|secret|tarjeta|card|contrase[nñ]a|nip|totp|mfa|seed|mnemonic|passphrase|iban|ccv|recovery|one[- ]time|auth|backup|respaldo|ssn|routing|swift|bearer|api[- ]key)",
             RegexOption.IGNORE_CASE,
         )
         private val EMAIL_TRIGGERS = setOf("correo", "email", "mail", "e-mail")
@@ -1421,7 +1543,11 @@ internal class LearnedModel(
 
         fun isBlockedToken(word: String): Boolean {
             if (word.isBlank() || word.length > 32) return true
-            if ('@' in word) return true
+            if (word.any(Char::isWhitespace)) return true
+            if ('@' in word || '/' in word || "://" in word) return true
+            val lower = word.lowercase()
+            if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("www.")) return true
+            if (DOMAIN_OR_PATH_REGEX.matches(lower)) return true
             val digits = word.count { it.isDigit() }
             if (digits >= 4 || word.all { it.isDigit() }) return true
             return word.none { it.isLetter() }
@@ -1471,12 +1597,21 @@ internal class LearnedModel(
             if (display.isEmpty() || normalized.length !in 7..34) return false
             if (UUID_REGEX.matches(display)) return false
             if (API_KEY_PREFIXES.any { display.startsWith(it) }) return false
-            if (display.length >= 16 && ' ' !in display && '.' !in display &&
-                display.any { it.isUpperCase() } && display.any { it.isLowerCase() } && display.any { it.isDigit() }) {
-                return false
-            }
             val digits = normalized.count { it.isDigit() }
             if (digits < 7) return false
+            // Pure 7–12 digit runs are frequently OTP or recovery codes; formatted IDs and pinned quick data still work.
+            if (display.all { it.isDigit() } && display.length in 7..12) return false
+            // Hex tokens >= 16 chars require at least one hex letter so 16–20 digit bank accounts stay allowed.
+            if (HEX_TOKEN_REGEX.matches(normalized) && normalized.any { it in 'a'..'f' }) return false
+            val letters = normalized.count { it.isLetter() }
+            val hasUpper = display.any { it.isUpperCase() }
+            val hasLower = display.any { it.isLowerCase() }
+            if (' ' !in display && '.' !in display) {
+                if (display.length >= 16 && hasUpper && hasLower && digits > 0) return false
+                if (display.length >= 8 && hasUpper && letters >= 2 && digits >= 2) {
+                    if ('-' !in display || (hasUpper && hasLower) || (letters >= 3 && digits >= 4)) return false
+                }
+            }
             if (normalized.all { it.isDigit() } && normalized.length in 13..19 && luhnValid(normalized)) return false
             return true
         }

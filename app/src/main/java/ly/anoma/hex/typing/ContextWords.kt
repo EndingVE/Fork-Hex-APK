@@ -78,18 +78,27 @@ internal object ContextWords {
         "responde", "contestó", "contesta", "asintió", "confirmó", "confirma")
     private val spanishPredicateWords = setOf("bien", "mal", "mejor", "peor", "aquí", "ahí", "alli", "allí", "lista", "listo",
         "cansada", "cansado", "contenta", "contento", "en", "con", "sin", "muy", "tan", "ya", "todavia", "todavía")
-    private val spanishQuestionFollowers = setOf("estas", "estás", "esta", "está", "es", "va", "vas", "se", "te", "me",
-        "funciona", "ser", "hacer", "hago", "haces", "puedo", "quieres")
+    private val spanishMiNonNominalFollowers = setOf(
+        "y", "o", "u", "e", "ni", "pero", "sino", "porque", "aunque", "que", "cuando", "donde", "como", "si",
+        "a", "de", "del", "al", "en", "con", "sin", "por", "para", "sobre", "hacia", "hasta", "desde",
+        "no", "sí", "me", "te", "se", "le", "lo", "la", "es", "son", "fue", "era", "está", "estaba", "va", "voy",
+        "también", "tampoco", "ya", "aún", "solo", "sólo", "mismo", "misma",
+    )
+    private val spanishInterrogativeContext = setOf("preguntó", "pregunta", "preguntas", "sé", "¿")
     private fun spanishChoice(lower: String, previous: String?, next: String?): String? = when (lower) {
         "si" -> if (previous in spanishAffirmationVerbs) "sí" else null
         "tu" -> if (next in spanishSecondPerson) "tú" else null
         "el" -> if (next in spanishThirdPersonVerbs) "él" else null
-        "mi" -> if (previous in setOf("a", "de", "para", "por", "con", "sin", "sobre", "según", "hacia")) "mí" else null
+        "mi" -> if (previous in setOf("a", "de", "para", "por", "con", "sin", "sobre", "según", "hacia") &&
+            next != null && (next.firstOrNull()?.let { it in ".,;:!?)\"" } == true || next in spanishMiNonNominalFollowers)
+        ) "mí" else null
         "se" -> if (previous == "yo") "sé" else null
         "te" -> if (previous in setOf("un", "el", "este", "ese", "mi", "tu", "su") || next in setOf("caliente", "verde", "negro", "rojo")) "té" else null
         "mas" -> if (next != null) "más" else null
-        "esta" -> if (previous in setOf("cómo", "como") || next in spanishPredicateWords || (previous in setOf("él", "ella", "usted") && next !in setOf("casa", "noche", "mañana", "semana", "vez", "ciudad", "mujer", "persona"))) "está" else null
-        "como" -> if (next in spanishQuestionFollowers || previous in setOf("preguntó", "pregunta", "preguntas", "sé")) "cómo" else null
+        "esta" -> if (previous == "cómo" || next in spanishPredicateWords ||
+            (previous in setOf("él", "ella", "usted") && next !in setOf("casa", "noche", "mañana", "semana", "vez", "ciudad", "mujer", "persona"))
+        ) "está" else null
+        "como" -> if (previous in spanishInterrogativeContext || previous?.startsWith("¿") == true) "cómo" else null
         else -> null
     }
 

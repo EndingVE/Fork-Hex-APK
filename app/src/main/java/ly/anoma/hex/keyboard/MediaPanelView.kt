@@ -18,6 +18,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
+import android.util.LruCache
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -32,6 +33,7 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -73,14 +75,19 @@ internal class MediaPanelView(
     private val fit get() = look.fit(context)
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val mediaPool: ExecutorService = Executors.newFixedThreadPool(3) { runnable ->
-        Thread(runnable, "Hex media").apply { isDaemon = true }
+    private val gifApiPool: ExecutorService = Executors.newFixedThreadPool(2) { runnable ->
+        Thread(runnable, "Hex gif api").apply { isDaemon = true }
+    }
+    private val mediaThumbPool: ExecutorService = Executors.newFixedThreadPool(2) { runnable ->
+        Thread(runnable, "Hex media thumb").apply { isDaemon = true }
     }
     @Volatile private var destroyed = false
 
     private val gifPreferences = GifPreferences(context)
     private val gifRouter: GifProviderRouter by lazy { GifProviderRouter.fromPreferences(gifPreferences) }
     private val gifRequestSeq = AtomicLong(0L)
+    private val typefaceRequestSeq = AtomicLong(0L)
+    private var lastGifKeyFingerprint: String? = null
     private var activeTab = Tab.Emojis
     private var searchOpen = false
     private var currentQuery = ""
@@ -160,7 +167,7 @@ internal class MediaPanelView(
 
     // Recents & emoji data
     private val recentsPrefs = context.getSharedPreferences("emoji_recents", Context.MODE_PRIVATE)
-    private var activeEmojiTypeface: Typeface? = EmojiFontStore.typefaceFor(context, ime.emojiPrefs.selectedPack)
+    private var activeEmojiTypeface: Typeface? = EmojiFontStore.cachedTypefaceFor(context, ime.emojiPrefs.selectedPack)
     private var activeEmojiSizeSp: Float = ime.emojiPrefs.emojiSizeSp
     private val emojiSpanCount get() = if (landscape) (if (ime.emojiPrefs.gridColumns <= 6) 10 else 12) else ime.emojiPrefs.gridColumns
     private val emojiLayoutManager = GridLayoutManager(context, emojiSpanCount)
@@ -172,6 +179,9 @@ internal class MediaPanelView(
     private val kitchenItems = ArrayList<KitchenMashup>()
     private val kitchenAdapter = KitchenAdapter()
     private val kitchenRequestSeq = AtomicLong(0L)
+    private val kitchenBitmaps = object : LruCache<String, Bitmap>(KITCHEN_BITMAP_CACHE_KB) {
+        override fun sizeOf(key: String, value: Bitmap): Int = maxOf(1, value.byteCount / 1024)
+    }
     private var lastTappedEmoji: String? = null
     private var previousTappedEmoji: String? = null
 
@@ -462,6 +472,8 @@ internal class MediaPanelView(
         pendingGifSearch = null
         gifRequestSeq.incrementAndGet()
         kitchenRequestSeq.incrementAndGet()
+        gifRecycler.alpha = 1f
+        kitchenBitmaps.evictAll()
         if (searchOpen) {
             searchOpen = false
             currentQuery = ""
@@ -475,7 +487,8 @@ internal class MediaPanelView(
     fun destroy() {
         destroyed = true
         close()
-        mediaPool.shutdownNow()
+        gifApiPool.shutdownNow()
+        mediaThumbPool.shutdownNow()
     }
 
     fun refreshClipboard() {
@@ -488,22 +501,35 @@ internal class MediaPanelView(
     }
 
     fun refreshEmojiPrefs(rebuild: Boolean = true) {
-        activeEmojiTypeface = EmojiFontStore.typefaceFor(context, ime.emojiPrefs.selectedPack)
+        val pack = ime.emojiPrefs.selectedPack
+        applyEmojiTypeface(EmojiFontStore.cachedTypefaceFor(context, pack))
         activeEmojiSizeSp = ime.emojiPrefs.emojiSizeSp
         val targetSpans = emojiSpanCount
         if (emojiLayoutManager.spanCount != targetSpans) {
             emojiLayoutManager.spanCount = targetSpans
         }
-        for (tv in categoryViews) {
-            tv.typeface = activeEmojiTypeface
-        }
-        magnifierText.typeface = activeEmojiTypeface
         if (rebuild && activeTab == Tab.Emojis) {
             if (searchOpen) filterEmojis(currentQuery) else rebuildEmojiItems()
             refreshKitchenStrip()
         } else if (rebuild) {
             emojiAdapter.notifyDataSetChanged()
         }
+        val seq = typefaceRequestSeq.incrementAndGet()
+        EmojiFontStore.loadTypefaceAsync(context, pack) { loaded ->
+            if (destroyed || seq != typefaceRequestSeq.get()) return@loadTypefaceAsync
+            if (loaded !== activeEmojiTypeface) {
+                applyEmojiTypeface(loaded)
+                emojiAdapter.notifyDataSetChanged()
+            }
+        }
+    }
+
+    private fun applyEmojiTypeface(typeface: Typeface?) {
+        activeEmojiTypeface = typeface
+        for (tv in categoryViews) {
+            tv.typeface = typeface
+        }
+        magnifierText.typeface = typeface
     }
 
     fun applyLook(nextLook: KeyboardLook) {
@@ -1017,7 +1043,7 @@ internal class MediaPanelView(
         }
         ime.hapticEngine.perform(this, KeyRole.Emoji, ime.sensoryPrefs.hapticIntensity, vibrates(context, ime.feedback.haptics))
         ime.keySoundEngine.play(KeyRole.Emoji, ime.sensoryPrefs.soundProfile, ime.sensoryPrefs.soundVolume)
-        runMedia {
+        runGifApi {
             val file = ime.kitchenClient.prepareSharePng(context.cacheDir, mashup.url)
             val uri = if (file != null) {
                 runCatching {
@@ -1027,10 +1053,18 @@ internal class MediaPanelView(
                 null
             }
             mainHandler.post {
-                if (destroyed) return@post
+                if (destroyed) {
+                    file?.delete()
+                    return@post
+                }
+                if (!ime.engine.allowNetworkMedia) {
+                    file?.delete()
+                    refreshKitchenStrip()
+                    return@post
+                }
                 val committed = uri != null && ime.engine.commitGif(uri, "image/png", mashup.description, null)
                 if (!committed) {
-                    GifCache.purgeShareFiles(context.cacheDir)
+                    file?.delete()
                     showPanelNotice(context.getString(R.string.media_kitchen_failed))
                 }
             }
@@ -1042,13 +1076,28 @@ internal class MediaPanelView(
         skinOverlay = null
     }
 
-    private fun runMedia(work: () -> Unit) {
+    private fun runGifApi(work: () -> Unit) {
         if (destroyed) return
         try {
-            mediaPool.execute(work)
+            gifApiPool.execute(work)
         } catch (_: RejectedExecutionException) {
             // Pool already shut down by destroy().
         }
+    }
+
+    private fun runThumb(work: () -> Unit) {
+        if (destroyed) return
+        try {
+            mediaThumbPool.execute(work)
+        } catch (_: RejectedExecutionException) {
+            // Pool already shut down by destroy().
+        }
+    }
+
+    private fun gifKeyFingerprint(): String {
+        val raw = "${gifPreferences.effectiveKlipyKey.orEmpty()}\u0000${gifPreferences.effectiveGiphyKey.orEmpty()}"
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(Locale.ROOT, it) }
     }
 
     // ---- GIF logic ----
@@ -1058,6 +1107,7 @@ internal class MediaPanelView(
             pendingGifSearch?.let(mainHandler::removeCallbacks)
             pendingGifSearch = null
             gifRequestSeq.incrementAndGet()
+            gifRecycler.alpha = 1f
             gifItems.clear()
             currentAttribution = ""
             gifHasLoadedOnce = false
@@ -1065,8 +1115,19 @@ internal class MediaPanelView(
             updateChromeVisibility()
             return
         }
+        val fingerprint = gifKeyFingerprint()
+        if (lastGifKeyFingerprint != null && fingerprint != lastGifKeyFingerprint) {
+            gifHasLoadedOnce = false
+            lastGifLoadedQuery = null
+            gifItems.clear()
+            currentAttribution = ""
+            attributionLabel.text = ""
+            gifAdapter.notifyDataSetChanged()
+        }
+        lastGifKeyFingerprint = fingerprint
         val q = currentQuery.trim()
         if (q.isEmpty() && gifHasLoadedOnce && lastGifLoadedQuery == "" && gifItems.isNotEmpty()) {
+            gifRecycler.alpha = 1f
             gifAdapter.notifyDataSetChanged()
             updateChromeVisibility()
             return
@@ -1098,8 +1159,15 @@ internal class MediaPanelView(
             refreshGifTab()
             return
         }
+        val fingerprint = gifKeyFingerprint()
+        if (fingerprint != lastGifKeyFingerprint) {
+            lastGifKeyFingerprint = fingerprint
+            gifHasLoadedOnce = false
+            lastGifLoadedQuery = null
+        }
         if (gifPreferences.effectiveKlipyKey == null && gifPreferences.effectiveGiphyKey == null) {
             gifRequestSeq.incrementAndGet()
+            gifRecycler.alpha = 1f
             gifItems.clear()
             currentAttribution = ""
             attributionLabel.text = ""
@@ -1111,8 +1179,15 @@ internal class MediaPanelView(
         val seq = gifRequestSeq.incrementAndGet()
         val locale = Locale.getDefault().language.ifBlank { "es" }
         emptyNotice.text = context.getString(R.string.media_gif_loading)
-        if (gifItems.isEmpty()) emptyNotice.visibility = VISIBLE
-        runMedia {
+        if (gifItems.isEmpty()) {
+            emptyNotice.visibility = VISIBLE
+            gifRecycler.alpha = 1f
+        } else if (query.isNotEmpty()) {
+            gifRecycler.alpha = 0.6f
+            attributionLabel.text = context.getString(R.string.media_gif_loading)
+            attributionLabel.visibility = VISIBLE
+        }
+        runGifApi {
             val result: GifSearchResult? = if (query.isEmpty()) {
                 gifRouter.trending(limit = 24, locale = locale)
             } else {
@@ -1124,6 +1199,7 @@ internal class MediaPanelView(
                     refreshGifTab()
                     return@post
                 }
+                gifRecycler.alpha = 1f
                 gifHasLoadedOnce = true
                 lastGifLoadedQuery = query
                 gifItems.clear()
@@ -1185,7 +1261,7 @@ internal class MediaPanelView(
             fallbackCopyGifLink(item)
             return
         }
-        runMedia {
+        runGifApi {
             val file = ime.gifCache.prepareShareFile(context.cacheDir, variant.url)
             val uri = if (file != null) {
                 runCatching {
@@ -1195,13 +1271,21 @@ internal class MediaPanelView(
                 null
             }
             mainHandler.post {
-                if (destroyed) return@post
+                if (destroyed) {
+                    file?.delete()
+                    return@post
+                }
+                if (!ime.engine.allowNetworkMedia) {
+                    file?.delete()
+                    updateEmptyState()
+                    return@post
+                }
                 val linkUri = runCatching { Uri.parse(item.shareUrl) }.getOrNull()
                 val committed = uri != null && ime.engine.commitGif(uri, variant.mimeType, item.title, linkUri)
                 if (committed) {
                     if (searchOpen) setInlineSearch(false)
                 } else {
-                    GifCache.purgeShareFiles(context.cacheDir)
+                    file?.delete()
                     fallbackCopyGifLink(item)
                 }
             }
@@ -1278,16 +1362,22 @@ internal class MediaPanelView(
             image.setImageDrawable(null)
             if (!ime.engine.allowNetworkMedia) return
 
+            val cachedBitmap = kitchenBitmaps.get(url)
+            if (cachedBitmap != null && !cachedBitmap.isRecycled) {
+                image.setImageBitmap(cachedBitmap)
+                return
+            }
             val cached = ime.kitchenClient.getCached(url)
             if (cached != null) {
                 decodeAndApply(url, cached)
                 return
             }
             val seq = kitchenRequestSeq.get()
-            runMedia {
-                if (destroyed || !ime.engine.allowNetworkMedia || seq != kitchenRequestSeq.get()) return@runMedia
-                val bytes = ime.kitchenClient.loadPng(url) ?: return@runMedia
-                val bmp = decodeKitchenBitmap(bytes) ?: return@runMedia
+            runThumb {
+                if (destroyed || !ime.engine.allowNetworkMedia || seq != kitchenRequestSeq.get()) return@runThumb
+                val bytes = ime.kitchenClient.loadPng(url) ?: return@runThumb
+                val bmp = decodeKitchenBitmap(bytes) ?: return@runThumb
+                kitchenBitmaps.put(url, bmp)
                 mainHandler.post {
                     if (destroyed || boundUrl != url || seq != kitchenRequestSeq.get()) return@post
                     image.setImageBitmap(bmp)
@@ -1296,8 +1386,9 @@ internal class MediaPanelView(
         }
 
         private fun decodeAndApply(url: String, bytes: ByteArray) {
-            runMedia {
-                val bmp = decodeKitchenBitmap(bytes) ?: return@runMedia
+            runThumb {
+                val bmp = decodeKitchenBitmap(bytes) ?: return@runThumb
+                kitchenBitmaps.put(url, bmp)
                 mainHandler.post {
                     if (destroyed || boundUrl != url) return@post
                     image.setImageBitmap(bmp)
@@ -1474,6 +1565,10 @@ internal class MediaPanelView(
         override fun onViewRecycled(holder: GifViewHolder) {
             holder.stopAnimation()
         }
+
+        override fun onViewDetachedFromWindow(holder: GifViewHolder) {
+            holder.stopAnimation()
+        }
     }
 
     private inner class GifViewHolder(
@@ -1515,12 +1610,14 @@ internal class MediaPanelView(
                 decodeAndApply(url, cachedBytes)
                 return
             }
-            runMedia {
-                if (destroyed || !ime.engine.allowNetworkMedia) return@runMedia
-                val bytes = ime.gifCache.loadThumbnail(url) ?: return@runMedia
-                val drawable = decodeGifDrawable(bytes) ?: return@runMedia
+            val reqSeq = gifRequestSeq.get()
+            runThumb {
+                if (destroyed || !ime.engine.allowNetworkMedia || reqSeq != gifRequestSeq.get()) return@runThumb
+                val bytes = ime.gifCache.loadThumbnail(url) ?: return@runThumb
+                if (destroyed || reqSeq != gifRequestSeq.get()) return@runThumb
+                val drawable = decodeGifDrawable(bytes) ?: return@runThumb
                 mainHandler.post {
-                    if (destroyed || boundUrl != url) {
+                    if (destroyed || boundUrl != url || reqSeq != gifRequestSeq.get()) {
                         (drawable as? AnimatedImageDrawable)?.stop()
                         return@post
                     }
@@ -1530,10 +1627,12 @@ internal class MediaPanelView(
         }
 
         private fun decodeAndApply(url: String, bytes: ByteArray) {
-            runMedia {
-                val drawable = decodeGifDrawable(bytes) ?: return@runMedia
+            val reqSeq = gifRequestSeq.get()
+            runThumb {
+                if (destroyed || reqSeq != gifRequestSeq.get()) return@runThumb
+                val drawable = decodeGifDrawable(bytes) ?: return@runThumb
                 mainHandler.post {
-                    if (destroyed || boundUrl != url) {
+                    if (destroyed || boundUrl != url || reqSeq != gifRequestSeq.get()) {
                         (drawable as? AnimatedImageDrawable)?.stop()
                         return@post
                     }
@@ -1572,6 +1671,7 @@ internal class MediaPanelView(
         private const val MAX_RECENTS = 32
         private const val GIF_SEARCH_DEBOUNCE_MS = 350L
         private const val KITCHEN_STRIP_HEIGHT_DP = 52
+        private const val KITCHEN_BITMAP_CACHE_KB = 4 * 1024
         private const val MAGNIFIER_WIDTH_DP = 64
         private const val MAGNIFIER_HEIGHT_DP = 64
         private const val MAGNIFIER_TEXT_SP = 44f

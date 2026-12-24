@@ -14,13 +14,13 @@ import android.graphics.drawable.StateListDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import ly.anoma.hex.R
 import ly.anoma.hex.ai.AiTextBarView
 import ly.anoma.hex.ai.TextAiAction
-import ly.anoma.hex.media.GifCache
 import ly.anoma.hex.productivity.ClipboardStore
 import ly.anoma.hex.productivity.EditPadView
 import ly.anoma.hex.sensory.OneHandedMode
@@ -259,7 +259,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
             model = ime.preferences.aiModel,
             allowCloud = ime.engine.allowCloudRewrite && ime.preferences.hasApiKey(),
             secure = ime.engine.secure,
-            styleProfile = ime.learned.styleProfile(),
+            styleProfile = if (ime.preferences.aiShareEditorContext) ime.learned.styleProfile() else "",
             onApply = { replacement, extracted ->
                 ime.engine.applyAiTextReplacement(extracted, replacement).also { applied ->
                     if (!applied) showNotice(context.getString(R.string.keyboard_ai_modified_cancelled))
@@ -319,11 +319,19 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
     }
 
     private fun applyBackgroundBlur() {
-        val r = look.blurRadiusDp * resources.displayMetrics.density
-        if (r > 0f && backgroundLayer.isHardwareAccelerated) {
+        val blurPx = (look.blurRadiusDp * resources.displayMetrics.density).roundToInt()
+        if (backgroundLayer.background is CoverDrawable && blurPx > 0 && backgroundLayer.isHardwareAccelerated) {
+            val r = blurPx.toFloat()
             backgroundLayer.setRenderEffect(RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP))
         } else {
             backgroundLayer.setRenderEffect(null)
+        }
+        val window = ime.window?.window
+        if (window != null) {
+            val isFrosted = ime.feedback.theme.theme == KeyboardTheme.FrostedGlass
+            val crossBlur = isFrosted && blurPx > 0 &&
+                (context.getSystemService(WindowManager::class.java)?.isCrossWindowBlurEnabled == true)
+            runCatching { window.setBackgroundBlurRadius(if (crossBlur) blurPx else 0) }
         }
     }
 
@@ -444,7 +452,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
         keys.visibility = VISIBLE
         strip.visibility = VISIBLE
         strip.update()
-        GifCache.purgeShareFiles(context.cacheDir)
+        ime.purgeShareFilesAsync()
     }
 
     fun openMenu() {

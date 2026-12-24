@@ -92,6 +92,10 @@ internal class TextRewriteController internal constructor(
             updateState(UiState.Error("IA en la nube desactivada"))
             return
         }
+        if (target.tooLong) {
+            updateState(UiState.Error("Selección demasiado larga"))
+            return
+        }
         if (containsSensitiveSecret(target.text)) {
             updateState(UiState.Error("Texto sensible no enviado"))
             return
@@ -220,16 +224,14 @@ internal class TextRewriteController internal constructor(
     private fun containsSensitiveSecret(text: String): Boolean {
         val trimmed = text.trim()
         if (isPasswordLikeSingleToken(trimmed)) return true
-        val neutralized = EditorContextSanitizer.neutralizeTagDelimiters(trimmed)
-        if (!trimmed.contains("[REDACTED]")) {
-            val sanitized = EditorContextSanitizer.sanitizeBeforeCursor(trimmed, maxChars = trimmed.length + 16)
-            if (sanitized != neutralized) return true
-        }
-        return false
+        return EditorContextSanitizer.containsSensitive(trimmed)
     }
 
     private fun isPasswordLikeSingleToken(trimmed: String): Boolean {
         if (trimmed.length < 8 || trimmed.any(Char::isWhitespace)) return false
+        if (isoDatePattern.matches(trimmed) || semverPattern.matches(trimmed) || productTokenPattern.matches(trimmed)) {
+            return false
+        }
         var hasDigit = false
         var hasUpper = false
         var hasLower = false
@@ -262,6 +264,10 @@ internal class TextRewriteController internal constructor(
         const val READ_TIMEOUT_MS = 15_000
         const val FIRST_TOKEN_MS = 12_000L
         const val MIN_MAX_TOKENS = 640
+
+        private val isoDatePattern = Regex("""^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?$""")
+        private val semverPattern = Regex("""^[vV]?\d+(?:\.\d+){1,3}(?:-[A-Za-z0-9.]+)?(?:\+[A-Za-z0-9.]+)?$""")
+        private val productTokenPattern = Regex("""^[A-Za-z]{2,}\d{1,2}$|^[A-Za-z]{2,5}-\d{1,3}(?:-[A-Za-z][A-Za-z0-9]*)+$""")
 
         private val defaultExecutor: Executor by lazy {
             Executors.newSingleThreadExecutor { runnable ->

@@ -6,6 +6,9 @@ import android.graphics.fonts.Font
 import android.graphics.fonts.FontFamily
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import ly.anoma.hex.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,8 +17,10 @@ import java.net.URL
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 
@@ -66,6 +71,9 @@ internal object EmojiFontStore {
     private val cacheLocks = EmojiPack.entries.associateWith { Any() }
     private val activeJobs = ConcurrentHashMap<EmojiPack, DownloadJob>()
     private val typefaceCache = ConcurrentHashMap<EmojiPack, CachedTypeface>()
+    private val typefaceExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "Hex emoji typeface").apply { isDaemon = true }
+    }
 
     private val mutableStates = MutableStateFlow(
         EmojiPack.entries.associateWith<EmojiPack, State> { State.NotInstalled },
@@ -128,7 +136,7 @@ internal object EmojiFontStore {
         }
         Thread({
             job.thread = Thread.currentThread()
-            var result: State = State.Failed("Error al descargar el paquete")
+            var result: State = State.Failed(app.getString(R.string.emoji_err_download_failed))
             try {
                 synchronized(packLocks.getValue(pack)) {
                     result = runDownload(app, pack, url, job)
@@ -172,15 +180,15 @@ internal object EmojiFontStore {
     fun importCustomFont(context: Context, uri: Uri): ImportResult {
         val app = context.applicationContext
         val target = customFontFile(app)
-        val dir = target.parentFile ?: return ImportResult.Error("Directorio de destino no disponible")
+        val dir = target.parentFile ?: return ImportResult.Error(app.getString(R.string.emoji_err_target_unavailable))
         if (!dir.exists() && !dir.mkdirs()) {
-            return ImportResult.Error("No se pudo preparar la carpeta de fuentes")
+            return ImportResult.Error(app.getString(R.string.emoji_err_mkdir_fonts))
         }
         val temp = File(dir, "$CUSTOM_FONT_FILE_NAME.part")
         temp.delete()
         return try {
             val stream = app.contentResolver.openInputStream(uri)
-                ?: return ImportResult.Error("No se pudo abrir el archivo seleccionado")
+                ?: return ImportResult.Error(app.getString(R.string.emoji_err_open_file))
             var total = 0L
             stream.use { input ->
                 temp.outputStream().use { output ->
@@ -190,7 +198,7 @@ internal object EmojiFontStore {
                         if (read == -1) break
                         total += read
                         if (total > MAX_FONT_BYTES) {
-                            return ImportResult.Error("La fuente supera el límite de 120 MB")
+                            return ImportResult.Error(app.getString(R.string.emoji_err_size_limit))
                         }
                         output.write(buffer, 0, read)
                     }
@@ -198,17 +206,16 @@ internal object EmojiFontStore {
                 }
             }
             if (total <= 0L) {
-                return ImportResult.Error("El archivo está vacío")
+                return ImportResult.Error(app.getString(R.string.emoji_err_empty_file))
             }
 
             val header = readHeader(temp)
             val tables = OpenTypeColorInspector.detectColorTables(header)
             if (!OpenTypeColorInspector.isAndroidColorFont(tables)) {
-                val reason = if ("SVG " in tables) {
-                    "Fuente OpenType-SVG no compatible con Android (requiere COLR/CPAL, CBDT/CBLC o sbix)"
-                } else {
-                    "El archivo no es una fuente OpenType de emojis a color válida"
-                }
+                val reason = app.getString(
+                    if ("SVG " in tables) R.string.emoji_err_svg_unsupported
+                    else R.string.emoji_err_invalid_color_font,
+                )
                 return ImportResult.Error(reason)
             }
 
@@ -218,7 +225,7 @@ internal object EmojiFontStore {
                 runCatching { Typeface.createFromFile(temp) }.isSuccess
             }
             if (!validFont) {
-                return ImportResult.Error("Archivo de fuente corrupto o ilegible")
+                return ImportResult.Error(app.getString(R.string.emoji_err_corrupt_font))
             }
 
             synchronized(packLocks.getValue(EmojiPack.Custom)) {
@@ -230,7 +237,7 @@ internal object EmojiFontStore {
             }
             ImportResult.Ok(target, tables)
         } catch (e: Exception) {
-            ImportResult.Error(e.message?.takeIf { it.isNotBlank() } ?: "Error al importar la fuente")
+            ImportResult.Error(e.message?.takeIf { it.isNotBlank() } ?: app.getString(R.string.emoji_err_import_failed))
         } finally {
             temp.delete()
         }
@@ -245,6 +252,26 @@ internal object EmojiFontStore {
                 typefaceCache.remove(EmojiPack.Custom)
                 updateState(EmojiPack.Custom, State.NotInstalled)
             }
+        }
+    }
+
+    /** Memory-cache lookup only; never touches disk or invokes Font.Builder / Typeface.createFromFile. */
+    fun cachedTypefaceFor(context: Context, pack: EmojiPack): Typeface? {
+        if (pack == EmojiPack.System) return null
+        return typefaceCache[pack]?.typeface
+    }
+
+    /** Loads the emoji pack typeface on a background executor and invokes [onReady] on the main thread. */
+    fun loadTypefaceAsync(context: Context, pack: EmojiPack, onReady: (Typeface?) -> Unit) {
+        val mainHandler = Handler(Looper.getMainLooper())
+        if (pack == EmojiPack.System) {
+            mainHandler.post { onReady(null) }
+            return
+        }
+        val app = context.applicationContext
+        typefaceExecutor.execute {
+            val loaded = typefaceFor(app, pack)
+            mainHandler.post { onReady(loaded) }
         }
     }
 
@@ -292,16 +319,18 @@ internal object EmojiFontStore {
     ): State {
         val dir = downloadsDir(context)
         if (!dir.exists() && !dir.mkdirs()) {
-            return State.Failed("No se pudo crear la carpeta de descargas")
+            return State.Failed(context.getString(R.string.emoji_err_mkdir_downloads))
         }
-        val dest = packFile(context, pack) ?: return State.Failed("Paquete sin destino")
+        val dest = packFile(context, pack) ?: return State.Failed(context.getString(R.string.emoji_err_no_dest))
         if (dest.isFile && dest.length() > 0L) {
             return State.Installed(dest, dest.length())
         }
 
-        val expectedMin = pack.approxSizeBytes.coerceAtLeast(1L)
+        val expectedSize = pack.exactSizeBytes
+        val maxAllowedBytes = if (expectedSize > 0L) minOf(expectedSize, MAX_FONT_BYTES) else MAX_FONT_BYTES
+        val expectedMin = maxOf(expectedSize, 1L)
         if (dir.usableSpace <= expectedMin + FREE_SPACE_MARGIN_BYTES) {
-            return State.Failed("Espacio insuficiente en el dispositivo")
+            return State.Failed(context.getString(R.string.emoji_err_low_space))
         }
 
         val part = File(dir, "${dest.name}.part")
@@ -311,15 +340,16 @@ internal object EmojiFontStore {
             job.connection = conn
             try {
                 val contentLength = conn.contentLengthLong
-                if (contentLength > MAX_FONT_BYTES) {
-                    return State.Failed("El paquete supera el límite de 120 MB")
+                if (contentLength > maxAllowedBytes) {
+                    return State.Failed(context.getString(R.string.emoji_err_pack_too_large))
                 }
                 val requiredSpace = maxOf(contentLength, expectedMin)
                 if (dir.usableSpace <= requiredSpace + FREE_SPACE_MARGIN_BYTES) {
-                    return State.Failed("Espacio insuficiente en el dispositivo")
+                    return State.Failed(context.getString(R.string.emoji_err_low_space))
                 }
 
                 val denom = if (contentLength > 0L) contentLength else expectedMin
+                val digest = MessageDigest.getInstance("SHA-256")
                 var total = 0L
                 var lastStep = -1
 
@@ -333,9 +363,10 @@ internal object EmojiFontStore {
                             val count = input.read(buffer)
                             if (count == -1) break
                             total += count
-                            if (total > MAX_FONT_BYTES) {
-                                return State.Failed("El paquete supera el límite de 120 MB")
+                            if (total > maxAllowedBytes) {
+                                return State.Failed(context.getString(R.string.emoji_err_pack_too_large))
                             }
+                            digest.update(buffer, 0, count)
                             output.write(buffer, 0, count)
                             val fraction = (total.toFloat() / denom.toFloat()).coerceIn(0f, 0.99f)
                             val step = (fraction * 100f).toInt()
@@ -351,13 +382,15 @@ internal object EmojiFontStore {
                 if (job.cancelled.get()) {
                     return cancelledState(dest)
                 }
-                if (total <= 0L) {
-                    return State.Failed("Descarga vacía")
+
+                val actualSha256 = toHexLower(digest.digest())
+                verifyDownloadedPackRes(expectedSize, pack.sha256, total, actualSha256)?.let { errorRes ->
+                    return State.Failed(context.getString(errorRes))
                 }
 
                 val header = readHeader(part)
                 if (!OpenTypeColorInspector.isAndroidColorFont(header)) {
-                    return State.Failed("Fuente incompatible: no contiene tablas de emoji a color")
+                    return State.Failed(context.getString(R.string.emoji_err_incompatible_font))
                 }
 
                 synchronized(cacheLocks.getValue(pack)) {
@@ -373,12 +406,42 @@ internal object EmojiFontStore {
             if (job.cancelled.get()) {
                 cancelledState(dest)
             } else {
-                State.Failed(e.message?.takeIf { it.isNotBlank() } ?: "Error de red al descargar")
+                State.Failed(e.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.emoji_err_network))
             }
         } finally {
             part.delete()
         }
     }
+
+    internal fun verifyDownloadedPackRes(
+        expectedSizeBytes: Long,
+        expectedSha256: String?,
+        actualSizeBytes: Long,
+        actualSha256Hex: String,
+    ): Int? {
+        if (actualSizeBytes <= 0L) return R.string.emoji_err_empty_download
+        if (expectedSizeBytes <= 0L || actualSizeBytes != expectedSizeBytes) return R.string.emoji_err_size_mismatch
+        val pinned = expectedSha256?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+            ?: return R.string.emoji_err_missing_sha256
+        if (actualSha256Hex != pinned) return R.string.emoji_err_sha256_mismatch
+        return null
+    }
+
+    internal fun verifyDownloadedPack(
+        expectedSizeBytes: Long,
+        expectedSha256: String?,
+        actualSizeBytes: Long,
+        actualSha256Hex: String,
+    ): String? = when (verifyDownloadedPackRes(expectedSizeBytes, expectedSha256, actualSizeBytes, actualSha256Hex)) {
+        R.string.emoji_err_empty_download -> "Download is empty"
+        R.string.emoji_err_size_mismatch -> "Pack size does not match expected value"
+        R.string.emoji_err_missing_sha256 -> "Pack lacks verifiable SHA-256 signature"
+        R.string.emoji_err_sha256_mismatch -> "Pack SHA-256 verification failed"
+        else -> null
+    }
+
+    internal fun toHexLower(bytes: ByteArray): String =
+        bytes.joinToString("") { "%02x".format(Locale.ROOT, it) }
 
     private fun cancelledState(dest: File): State =
         if (dest.isFile && dest.length() > 0L) State.Installed(dest, dest.length()) else State.NotInstalled

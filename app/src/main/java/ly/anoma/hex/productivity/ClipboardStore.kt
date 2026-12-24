@@ -8,6 +8,7 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
 internal data class ClipboardEntry(
@@ -40,6 +41,9 @@ internal class ClipboardStore(
 
     private val lock = Any()
     private val ioLock = Any()
+    private val persistExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "Hex clipboard persist").apply { isDaemon = true }
+    }
     private val recentsList = ArrayList<ClipboardEntry>()
     private val pinnedList = ArrayList<ClipboardEntry>()
     private val listeners = CopyOnWriteArraySet<Listener>()
@@ -129,6 +133,7 @@ internal class ClipboardStore(
         synchronized(lock) {
             val idx = recentsList.indexOfFirst { it.id == id }
             if (idx < 0) return
+            if (recentsList[idx].otpCode != null) return
             val entry = recentsList.removeAt(idx).copy(pinned = true)
             pinnedList.removeAll { it.id == id || it.text == entry.text }
             pinnedList.add(0, entry)
@@ -138,7 +143,7 @@ internal class ClipboardStore(
             pinnedSnap = pinnedList.toList()
         }
         pinnedSnap?.let {
-            persistPinned(it)
+            persistPinnedAsync(it)
             notifyListeners()
         }
     }
@@ -161,7 +166,7 @@ internal class ClipboardStore(
             pinnedSnap = pinnedList.toList()
         }
         pinnedSnap?.let {
-            persistPinned(it)
+            persistPinnedAsync(it)
             notifyListeners()
         }
     }
@@ -178,8 +183,20 @@ internal class ClipboardStore(
                 pinnedSnap = pinnedList.toList()
             }
         }
-        pinnedSnap?.let(::persistPinned)
+        pinnedSnap?.let(::persistPinnedAsync)
         if (changed) notifyListeners()
+    }
+
+    fun clearPinned() {
+        val had = synchronized(lock) {
+            val nonEmpty = pinnedList.isNotEmpty()
+            pinnedList.clear()
+            nonEmpty
+        }
+        if (had) {
+            persistPinnedAsync(emptyList())
+            notifyListeners()
+        }
     }
 
     fun clearRecents() {
@@ -268,6 +285,14 @@ internal class ClipboardStore(
         }
     }
 
+    internal fun flushNow() {
+        persistExecutor.submit {}.get()
+    }
+
+    private fun persistPinnedAsync(entries: List<ClipboardEntry>) {
+        persistExecutor.execute { persistPinned(entries) }
+    }
+
     private fun persistPinned(entries: List<ClipboardEntry>) {
         synchronized(ioLock) {
             if (entries.isEmpty()) {
@@ -301,10 +326,30 @@ internal class ClipboardStore(
         private const val PINNED_FILENAME = "pinned_clips.tsv"
         private const val FILE_HEADER = "HXCLIP"
         private const val FILE_VERSION = 1
+        private const val EXTRA_IS_SENSITIVE_COMPAT = "android.content.extra.IS_SENSITIVE"
 
         private val CARD_CANDIDATE_REGEX = Regex("""(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)""")
+        private val BEARER_TOKEN_REGEX = Regex("""\bBearer\s+[A-Za-z0-9\-._~+/=]{8,}""", RegexOption.IGNORE_CASE)
+        private val EMAIL_REGEX = Regex("""^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$""")
         private val TOKEN_DELIMITERS = charArrayOf(' ', '\t', '\n', '\r', '=', ':', '"', '\'', '(', ')', '<', '>', ',')
-        private val SECRET_PREFIXES = arrayOf("sk-", "ghp_", "gho_", "github_pat_", "AIza", "AKIA")
+        private val SECRET_PREFIXES = arrayOf(
+            "sk-",
+            "sk_live_",
+            "sk_test_",
+            "ghp_",
+            "gho_",
+            "github_pat_",
+            "AIza",
+            "AKIA",
+            "xoxb-",
+            "xoxa-",
+            "xoxp-",
+            "xoxr-",
+            "xoxs-",
+            "xoxc-",
+            "xoxe-",
+            "xoxd-",
+        )
 
         private val sharedLock = Any()
         @Volatile private var sharedStore: ClipboardStore? = null
@@ -317,13 +362,21 @@ internal class ClipboardStore(
             }
 
         fun isSensitiveClip(description: ClipDescription?, text: String): Boolean {
-            if (description != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                if (description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true) {
-                    return true
+            if (description != null) {
+                val extras = description.extras
+                if (extras != null) {
+                    val sensitiveExtra = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false)
+                    } else {
+                        extras.getBoolean(EXTRA_IS_SENSITIVE_COMPAT, false)
+                    }
+                    if (sensitiveExtra) return true
                 }
             }
             if (text.isBlank() || text.length > MAX_CLIP_CHARS) return true
             if ("-----BEGIN" in text) return true
+            if (BEARER_TOKEN_REGEX.containsMatchIn(text)) return true
+            if (looksLikePasswordToken(text.trim())) return true
 
             for (match in CARD_CANDIDATE_REGEX.findAll(text)) {
                 val digits = match.value.filter { it.isDigit() }
@@ -345,6 +398,33 @@ internal class ClipboardStore(
             }
 
             return false
+        }
+
+        private fun looksLikePasswordToken(trimmed: String): Boolean {
+            if (trimmed.length !in 10..64) return false
+            if (trimmed.any { it.isWhitespace() }) return false
+            if (trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true) ||
+                trimmed.startsWith("www.", ignoreCase = true)
+            ) {
+                return false
+            }
+            if (trimmed.count { it == '/' } >= 2) return false
+            if (EMAIL_REGEX.matches(trimmed)) return false
+            var hasLower = false
+            var hasUpper = false
+            var hasDigit = false
+            var hasSymbol = false
+            for (c in trimmed) {
+                when {
+                    c in 'a'..'z' -> hasLower = true
+                    c in 'A'..'Z' -> hasUpper = true
+                    c in '0'..'9' -> hasDigit = true
+                    c in '!'..'~' -> hasSymbol = true
+                    else -> return false
+                }
+            }
+            return hasLower && hasUpper && hasDigit && hasSymbol
         }
 
         private fun luhnValid(digits: String): Boolean {

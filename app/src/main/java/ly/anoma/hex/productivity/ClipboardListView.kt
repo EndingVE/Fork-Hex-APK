@@ -126,15 +126,15 @@ internal class ClipboardListView(
             )
         }
 
-        setupChip(recentsChip, "Recientes", Filter.Recents)
-        setupChip(pinnedChip, "Fijados", Filter.Pinned)
-        setupChip(quickChip, "Datos rápidos", Filter.QuickData)
+        setupChip(recentsChip, context.getString(R.string.clipboard_filter_recents), Filter.Recents)
+        setupChip(pinnedChip, context.getString(R.string.clipboard_filter_pinned), Filter.Pinned)
+        setupChip(quickChip, context.getString(R.string.clipboard_filter_quick), Filter.QuickData)
 
         chipScroller.addView(chipRow, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         topBar.addView(chipScroller, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
         clearButton.apply {
-            text = "Limpiar"
+            text = context.getString(R.string.clipboard_clear)
             textSize = 12f * fit.stripGlyph
             useInter(600)
             includeFontPadding = false
@@ -232,7 +232,7 @@ internal class ClipboardListView(
             recycler.visibility = GONE
             clearButton.visibility = GONE
             noticeIcon.visibility = VISIBLE
-            noticeText.text = "Portapapeles oculto en campos privados o de contraseña"
+            noticeText.text = context.getString(R.string.clipboard_hidden_secure)
             noticeContainer.visibility = VISIBLE
             adapter.notifyDataSetChanged()
             return
@@ -250,11 +250,13 @@ internal class ClipboardListView(
         if (visibleRows.isEmpty()) {
             recycler.visibility = GONE
             noticeIcon.visibility = GONE
-            noticeText.text = when (activeFilter) {
-                Filter.Recents -> "No hay clips recientes"
-                Filter.Pinned -> "No hay clips fijados"
-                Filter.QuickData -> "Sin datos rápidos guardados"
-            }
+            noticeText.text = context.getString(
+                when (activeFilter) {
+                    Filter.Recents -> R.string.clipboard_empty_recents
+                    Filter.Pinned -> R.string.clipboard_empty_pinned
+                    Filter.QuickData -> R.string.clipboard_empty_quick
+                },
+            )
             noticeContainer.visibility = VISIBLE
         } else {
             noticeContainer.visibility = GONE
@@ -267,9 +269,9 @@ internal class ClipboardListView(
         val elapsedMs = maxOf(0L, System.currentTimeMillis() - timestampMs)
         val minutes = elapsedMs / 60_000L
         return when {
-            minutes < 1L -> "Ahora"
-            minutes < 60L -> "Hace $minutes min"
-            else -> "Hace ${minutes / 60L} h"
+            minutes < 1L -> context.getString(R.string.clipboard_age_now)
+            minutes < 60L -> context.getString(R.string.clipboard_age_minutes, minutes.toInt())
+            else -> context.getString(R.string.clipboard_age_hours, (minutes / 60L).toInt())
         }
     }
 
@@ -350,7 +352,7 @@ internal class ClipboardListView(
                 setImageResource(R.drawable.ic_cancel)
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 setPadding(dp(8), dp(8), dp(8), dp(8))
-                contentDescription = "Eliminar"
+                contentDescription = context.getString(R.string.clipboard_delete)
                 isFocusable = true
             }
             card.addView(pinBtn, LayoutParams(dp(34), dp(34)))
@@ -371,11 +373,12 @@ internal class ClipboardListView(
             when (item) {
                 is RowItem.Clip -> {
                     val entry = item.entry
-                    holder.metaLabel.text = if (entry.pinned) "Fijado · ${formatAge(entry.timestampMs)}" else formatAge(entry.timestampMs)
+                    val age = formatAge(entry.timestampMs)
+                    holder.metaLabel.text = if (entry.pinned) context.getString(R.string.clipboard_meta_pinned, age) else age
                     holder.metaLabel.setTextColor(if (entry.pinned) look.accent else look.quiet)
 
                     if (entry.otpCode != null) {
-                        holder.otpBadge.text = "Código ${entry.otpCode}"
+                        holder.otpBadge.text = context.getString(R.string.clipboard_otp_badge, entry.otpCode)
                         holder.otpBadge.setTextColor(look.active)
                         holder.otpBadge.background = GradientDrawable().apply {
                             cornerRadius = dp(6).toFloat()
@@ -391,7 +394,9 @@ internal class ClipboardListView(
                     val pinColor = if (entry.pinned) look.accent else look.quiet
                     holder.pinBtn.visibility = VISIBLE
                     holder.pinBtn.setImageDrawable(PinDrawable(pinColor, filled = entry.pinned))
-                    holder.pinBtn.contentDescription = if (entry.pinned) "Desfijar" else "Fijar"
+                    holder.pinBtn.contentDescription = context.getString(
+                        if (entry.pinned) R.string.clipboard_unpin else R.string.clipboard_pin,
+                    )
                     holder.pinBtn.setOnClickListener {
                         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         onPinToggle(entry)

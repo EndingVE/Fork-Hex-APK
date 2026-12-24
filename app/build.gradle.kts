@@ -15,10 +15,12 @@ plugins {
 val modelAssets = layout.buildDirectory.dir("generated/whisper/assets")
 val modelRevision = "5359861c739e955e79d9a303bcbc70fb988958b1"
 val modelSha256 = "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7"
+val expectedTinySize = 32_152_673L
 val prepareSpeechModel by tasks.registering {
     val modelUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/$modelRevision/ggml-tiny-q5_1.bin"
     inputs.property("url", modelUrl)
     inputs.property("sha256", modelSha256)
+    inputs.property("size", expectedTinySize)
     val destination = modelAssets.map { it.file("whisper-tiny.bin") }
     outputs.file(destination)
     doLast {
@@ -27,16 +29,28 @@ val prepareSpeechModel by tasks.registering {
         val part = Files.createTempFile(file.parentFile.toPath(), "whisper", ".part")
         try {
             val digest = MessageDigest.getInstance("SHA-256")
+            var total = 0L
             URI(modelUrl).toURL().openConnection().apply {
                 connectTimeout = 30_000
                 readTimeout = 120_000
             }.getInputStream().use { stream ->
                 DigestInputStream(stream, digest).use { input ->
-                    Files.newOutputStream(part).use { output -> input.copyTo(output) }
+                    Files.newOutputStream(part).use { output ->
+                        val buffer = ByteArray(128 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            total += read
+                            check(total <= expectedTinySize) {
+                                "Whisper model size exceeded $expectedTinySize bytes"
+                            }
+                            output.write(buffer, 0, read)
+                        }
+                    }
                 }
             }
-            check(digest.digest().joinToString("") { "%02x".format(it) } == modelSha256) {
-                "Whisper model checksum mismatch"
+            check(total == expectedTinySize && digest.digest().joinToString("") { "%02x".format(it) } == modelSha256) {
+                "Whisper model size or checksum mismatch"
             }
             Files.move(part, file.toPath(), StandardCopyOption.REPLACE_EXISTING)
         } finally {
@@ -175,6 +189,7 @@ fun sha256File(file: File): String {
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
+// Verified offline-cached AAR; resolved during configuration so unit-test and offline Gradle runs succeed cleanly.
 fun ensureSherpaOnnxAar(): File {
     val aarUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-static-link-onnxruntime-2.0.3.aar"
     val expectedSize = 39_999_115L

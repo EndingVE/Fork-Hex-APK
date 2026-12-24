@@ -4,12 +4,14 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.io.IOException
 import java.net.URL
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 
@@ -85,7 +87,7 @@ internal object ModelStore {
         data class Loading(val percent: Int) : State
     }
 
-    private class DownloadJob(
+    internal class DownloadJob(
         val cancelled: AtomicBoolean = AtomicBoolean(false),
         @Volatile var connection: HttpsURLConnection? = null,
         @Volatile var thread: Thread? = null,
@@ -94,6 +96,10 @@ internal object ModelStore {
     private val stateLock = Any()
     private val modelLocks = SpeechModel.entries.associateWith { Any() }
     private val activeJobs = ConcurrentHashMap<SpeechModel, DownloadJob>()
+    private val deletingModels = ConcurrentHashMap.newKeySet<SpeechModel>()
+    private val deleteExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "Hex model delete").apply { isDaemon = true }
+    }
 
     private fun initialStates(): Map<SpeechModel, State> = SpeechModel.entries.associateWith {
         if (it.downloadable) State.Available else State.Ready
@@ -189,27 +195,50 @@ internal object ModelStore {
         if (!model.downloadable) return
         val app = context.applicationContext
         val job = DownloadJob()
+        val worker = Thread({
+            var result: State = State.Retry
+            try {
+                synchronized(modelLocks.getValue(model)) {
+                    result = runDownload(app.noBackupFilesDir, model, job)
+                    completeJobIfActive(model, job, result)
+                }
+            } finally {
+                completeJobIfActive(model, job, result)
+            }
+        }, "Hex model download (${model.id})")
         synchronized(stateLock) {
             if (isInstalled(app, model)) {
                 progress.value = progress.value.toMutableMap().apply { put(model, State.Ready) }
                 return
             }
+            if (deletingModels.contains(model)) return
             if (activeJobs.putIfAbsent(model, job) != null) return
+            job.thread = worker
             progress.value = progress.value.toMutableMap().apply { put(model, State.Loading(0)) }
         }
-        Thread({
-            job.thread = Thread.currentThread()
-            var result: State = State.Retry
-            try {
-                synchronized(modelLocks.getValue(model)) {
-                    result = runDownload(app.noBackupFilesDir, model, job)
-                }
-            } finally {
-                activeJobs.remove(model, job)
-                updateState(model, result)
-            }
-        }, "Hex model download (${model.id})").start()
+        worker.start()
     }
+
+    internal fun registerActiveJobForTest(model: SpeechModel, job: DownloadJob) {
+        synchronized(stateLock) {
+            activeJobs[model] = job
+            progress.value = progress.value.toMutableMap().apply { put(model, State.Loading(0)) }
+        }
+    }
+
+    internal fun isJobActiveForTest(model: SpeechModel, job: DownloadJob): Boolean =
+        synchronized(stateLock) { activeJobs[model] === job }
+
+    internal fun completeJobIfActive(model: SpeechModel, job: DownloadJob, result: State): Boolean =
+        synchronized(stateLock) {
+            if (activeJobs[model] === job) {
+                progress.value = progress.value.toMutableMap().apply { put(model, result) }
+                activeJobs.remove(model, job)
+                true
+            } else {
+                false
+            }
+        }
 
     fun cancelDownload(model: SpeechModel) {
         val job = activeJobs[model] ?: return
@@ -223,8 +252,34 @@ internal object ModelStore {
         onReleaseModel: (SpeechModel) -> Unit = ::releaseEngine,
     ) {
         if (!model.downloadable) return
+        if (!deletingModels.add(model)) return
         val app = context.applicationContext
         activeJobs[model]?.let { job ->
+            job.cancelled.set(true)
+            runCatching { job.connection?.disconnect() }
+        }
+        try {
+            deleteExecutor.execute {
+                try {
+                    deleteBlocking(app, model, onReleaseModel)
+                } finally {
+                    deletingModels.remove(model)
+                }
+            }
+        } catch (t: Throwable) {
+            deletingModels.remove(model)
+            throw t
+        }
+    }
+
+    internal fun deleteBlocking(
+        app: Context,
+        model: SpeechModel,
+        onReleaseModel: (SpeechModel) -> Unit = ::releaseEngine,
+    ) {
+        if (!model.downloadable) return
+        val cancelledJob = activeJobs[model]
+        cancelledJob?.let { job ->
             job.cancelled.set(true)
             runCatching { job.connection?.disconnect() }
             runCatching { job.thread?.join(5_000) }
@@ -247,7 +302,12 @@ internal object ModelStore {
                     cohereNanoInstalled = cohereNanoInstalled,
                 )
             }
-            updateState(model, State.Available)
+            synchronized(stateLock) {
+                if (cancelledJob != null && activeJobs[model] === cancelledJob) {
+                    activeJobs.remove(model, cancelledJob)
+                }
+                progress.value = progress.value.toMutableMap().apply { put(model, State.Available) }
+            }
         }
     }
 
@@ -260,6 +320,7 @@ internal object ModelStore {
     }
 
     private fun runDownload(baseDir: File, model: SpeechModel, job: DownloadJob): State {
+        if (job.cancelled.get()) return if (isInstalled(baseDir, model)) State.Ready else State.Available
         val specs = specsFor(model)
         val targetDir = modelDir(baseDir, model)
         if (!targetDir.exists() && !targetDir.mkdirs()) return State.Retry
@@ -289,7 +350,7 @@ internal object ModelStore {
             val part = File(targetDir, "${spec.name}.part")
             part.delete()
             try {
-                val connection = connect(spec.url)
+                val connection = connect(spec.url, job)
                 job.connection = connection
                 try {
                     val digest = MessageDigest.getInstance("SHA-256")
@@ -366,9 +427,10 @@ internal object ModelStore {
 
     private fun digestHex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 
-    private fun connect(initialUrl: String): HttpsURLConnection {
+    private fun connect(initialUrl: String, job: DownloadJob): HttpsURLConnection {
         var target = URL(initialUrl)
         repeat(6) {
+            if (job.cancelled.get()) throw IOException("Download cancelled")
             val host = target.host.lowercase()
             check(
                 target.protocol == "https" &&
@@ -377,7 +439,9 @@ internal object ModelStore {
                     (host == "huggingface.co" || host.endsWith(".cdn.hf.co") || host == "cas-bridge.xethub.hf.co"),
             )
             val http = target.openConnection() as HttpsURLConnection
+            job.connection = http
             try {
+                if (job.cancelled.get()) throw IOException("Download cancelled")
                 http.instanceFollowRedirects = false
                 http.connectTimeout = 15_000
                 http.readTimeout = 45_000
@@ -385,14 +449,22 @@ internal object ModelStore {
                 http.setRequestProperty("User-Agent", "HexModelDownloader/1")
                 http.setRequestProperty("Accept-Encoding", "identity")
                 when (http.responseCode) {
-                    200 -> return http
-                    301, 302, 303, 307, 308 -> target = URL(target, checkNotNull(http.getHeaderField("Location")))
+                    200 -> {
+                        if (job.cancelled.get()) throw IOException("Download cancelled")
+                        return http
+                    }
+                    301, 302, 303, 307, 308 -> {
+                        if (job.cancelled.get()) throw IOException("Download cancelled")
+                        target = URL(target, checkNotNull(http.getHeaderField("Location")))
+                    }
                     else -> error("Model host unavailable")
                 }
             } catch (e: Exception) {
+                if (job.connection === http) job.connection = null
                 http.disconnect()
                 throw e
             }
+            if (job.connection === http) job.connection = null
             http.disconnect()
         }
         error("Unexpected model redirect")

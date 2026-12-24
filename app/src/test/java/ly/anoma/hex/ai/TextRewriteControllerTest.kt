@@ -103,6 +103,8 @@ class TextRewriteControllerTest {
             "usa sk-abcd1234efgh5678 por favor",
             "mi tarjeta es 4111 1111 1111 1111 hoy",
             "el codigo otp: 123456 llegó",
+            "texto [REDACTED] con sk-abcd1234efgh5678",
+            "texto [REDACTED] nip: 4321",
             "P@ssw0rd!99",
             "Abc12345",
         )
@@ -121,6 +123,10 @@ class TextRewriteControllerTest {
             "Hola Ana, quedamos a las 15:30 en el café 😊",
             "ortografía",
             "super-rapido",
+            "iPhone15",
+            "GPT-4-Turbo",
+            "v2.1.0-rc1",
+            "2025-12-23",
         )
         for (normal in normalInputs) {
             controller.rewrite(
@@ -408,5 +414,38 @@ class TextRewriteControllerTest {
         assertTrue(TextRewriteController.READ_TIMEOUT_MS >= 12_000)
         assertTrue(TextRewriteController.BUDGET_MS >= 18_000L)
         assertTrue(TextRewriteController.MIN_MAX_TOKENS >= 640)
+    }
+
+    @Test fun oversizedSelectionReturnsErrorWithoutCallingModel() {
+        val calls = AtomicInteger(0)
+        val controller = TextRewriteController(
+            completeFn = { _, _, _, _ ->
+                calls.incrementAndGet()
+                CompletionOutcome.Ok("never")
+            },
+            executor = immediateExecutor,
+            mainPost = immediateMain,
+        )
+        val oversized = ExtractedTarget(
+            text = "",
+            isSelection = true,
+            deleteBeforeCount = 0,
+            leadingWhitespace = "",
+            trailingWhitespace = "",
+            tooLong = true,
+        )
+        var applied = false
+        controller.rewrite(
+            target = oversized,
+            action = TextAiAction.Polish,
+            allowCloud = true,
+            secure = false,
+        ) { _, _ ->
+            applied = true
+            true
+        }
+        assertEquals(0, calls.get())
+        assertFalse(applied)
+        assertEquals(TextRewriteController.UiState.Error("Selección demasiado larga"), controller.state)
     }
 }

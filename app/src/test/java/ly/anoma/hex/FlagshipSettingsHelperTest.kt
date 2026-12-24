@@ -35,6 +35,17 @@ class FlagshipSettingsHelperTest {
             ),
         )
         assertEquals(
+            "Medium · System · Inter",
+            formatSensorySummary(
+                haptic = HapticIntensity.Medium,
+                sound = SoundProfile.System,
+                keyFont = KeyFont.Inter,
+                numberRow = false,
+                oneHanded = OneHandedMode.Off,
+                numberRowLabel = "Fila 1–0",
+            ),
+        )
+        assertEquals(
             "Strong · Thock · Mono · Fila 1–0 · Left",
             formatSensorySummary(
                 haptic = HapticIntensity.Strong,

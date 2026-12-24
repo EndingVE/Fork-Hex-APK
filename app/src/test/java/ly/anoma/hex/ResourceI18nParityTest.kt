@@ -1,0 +1,82 @@
+package ly.anoma.hex
+
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.w3c.dom.Element
+
+class ResourceI18nParityTest {
+
+    private val placeholderRegex = Regex("""(?<!%)%(?:\d+\$)?[-#+ 0,(]*\d*(?:\.\d+)?[a-zA-Z]""")
+
+    private fun resolveResDir(): File {
+        val candidates = listOf(File("src/main/res"), File("app/src/main/res"))
+        return candidates.firstOrNull { it.isDirectory }
+            ?: error("Could not locate Android res dir from ${File(".").absolutePath}")
+    }
+
+    private fun parseStrings(dir: File, localeLabel: String): Map<String, String> {
+        val files = dir.listFiles { file ->
+            file.isFile && file.name.startsWith("strings") && file.name.endsWith(".xml")
+        }?.sortedBy { it.name }.orEmpty()
+        assertTrue("Expected strings*.xml files in ${dir.path}", files.isNotEmpty())
+
+        val factory = DocumentBuilderFactory.newInstance()
+        val allSeen = HashSet<String>()
+        val result = LinkedHashMap<String, String>()
+        val duplicates = ArrayList<String>()
+
+        for (file in files) {
+            val doc = factory.newDocumentBuilder().parse(file)
+            val nodes = doc.getElementsByTagName("string")
+            for (i in 0 until nodes.length) {
+                val el = nodes.item(i) as? Element ?: continue
+                val name = el.getAttribute("name")
+                if (name.isBlank()) continue
+                if (!allSeen.add(name)) {
+                    duplicates.add("$localeLabel:${file.name}:$name")
+                    continue
+                }
+                if (el.getAttribute("translatable").equals("false", ignoreCase = true)) continue
+                result[name] = el.textContent.orEmpty()
+            }
+        }
+        assertTrue("Duplicate <string> keys found: $duplicates", duplicates.isEmpty())
+        return result
+    }
+
+    private fun extractPlaceholders(value: String): Map<String, Int> {
+        val sanitized = value.replace("%%", "")
+        val counts = LinkedHashMap<String, Int>()
+        for (match in placeholderRegex.findAll(sanitized)) {
+            val token = match.value
+            counts[token] = (counts[token] ?: 0) + 1
+        }
+        return counts
+    }
+
+    @Test
+    fun englishAndSpanishResourcesHaveExactKeyAndPlaceholderParity() {
+        val resDir = resolveResDir()
+        val en = parseStrings(File(resDir, "values"), "values")
+        val es = parseStrings(File(resDir, "values-es"), "values-es")
+
+        val missingInEs = en.keys - es.keys
+        val extraInEs = es.keys - en.keys
+        assertTrue("Keys missing in values-es: $missingInEs", missingInEs.isEmpty())
+        assertTrue("Extra keys in values-es not in values: $extraInEs", extraInEs.isEmpty())
+
+        val placeholderMismatches = ArrayList<String>()
+        for ((key, enVal) in en) {
+            val esVal = es.getValue(key)
+            val enPh = extractPlaceholders(enVal)
+            val esPh = extractPlaceholders(esVal)
+            if (enPh != esPh) {
+                placeholderMismatches.add("$key: en=$enPh es=$esPh")
+            }
+        }
+        assertEquals("Placeholder mismatches between values and values-es", emptyList<String>(), placeholderMismatches)
+    }
+}

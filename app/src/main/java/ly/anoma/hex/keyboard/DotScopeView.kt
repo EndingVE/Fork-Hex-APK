@@ -12,10 +12,15 @@ import kotlin.math.sqrt
 internal class DotScopeView(context: Context, private val look: KeyboardLook) : View(context) {
     private val levels = FloatArray(66)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val ink = look.letter
+    private var ink = look.letter
     /** The flat themes draw the wave's crest in the accent: it is the active part. */
-    private val crest = if (look.flat) look.accent else look.letter
+    private var crest = if (look.flat) look.accent else look.letter
     private var tick = 0
+    fun applyLook() {
+        ink = look.letter
+        crest = if (look.flat) look.accent else look.letter
+        invalidate()
+    }
     fun clear() { tick = 0; levels.fill(0f); invalidate() }
     fun push(rms: Float) {
         levels.copyInto(levels, 0, 1, levels.size)

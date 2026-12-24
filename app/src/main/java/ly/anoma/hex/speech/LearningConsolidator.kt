@@ -129,27 +129,65 @@ internal object LearningConsolidator {
                 val lower = word.lowercase(Locale.ROOT)
                 isCommonWord?.invoke(dominantLang, word) == true || SpokenText.commonWord(lower, dominantLang)
             }
-            val status = consolidate(input, rewriter, isCommonWord = combinedCommonCheck, cancel = cancel)
+            val model = preferences.aiModel.ifBlank { AiConfig.DEFAULT_MODEL }
+            val status = consolidate(
+                input = input,
+                rewriter = rewriter,
+                isCommonWord = combinedCommonCheck,
+                cancel = cancel,
+                model = model,
+            )
             when (status) {
                 is ConsolidationStatus.Ok -> {
                     val output = status.output
+                    fun resolveLang(vararg tokens: String): String {
+                        val wanted = tokens.map { whitespace.replace(VocabularySpelling.foldDiacritics(it), " ").trim() }
+                            .filter { it.isNotEmpty() }
+                        val langs = input.samples.asSequence()
+                            .filter { sample ->
+                                val lang = sample.language.trim()
+                                if (lang.isEmpty()) return@filter false
+                                val exactPairs = listOf(sample.from, sample.to).map {
+                                    whitespace.replace(VocabularySpelling.foldDiacritics(it), " ").trim()
+                                }
+                                if (wanted.any { it in exactPairs }) return@filter true
+                                val sampleTokens = listOf(sample.rawAsr, sample.hexOutput, sample.userFinal)
+                                    .joinToString(" ") {
+                                        " " + wordRegex.findAll(VocabularySpelling.foldDiacritics(it))
+                                            .joinToString(" ") { m -> m.value } + " "
+                                    }
+                                wanted.any { tok ->
+                                    val tokWords = wordRegex.findAll(tok).joinToString(" ") { it.value }
+                                    tokWords.isNotEmpty() && sampleTokens.contains(" $tokWords ")
+                                }
+                            }
+                            .map { it.language.trim() }
+                            .toSet()
+                        return langs.singleOrNull() ?: dominantLang
+                    }
                     for ((from, to) in output.asrAliases) {
-                        learned.recordAsrAlias(from, to, isCommonFrom = combinedCommonCheck(from))
+                        val lang = resolveLang(from, to)
+                        val isCommon = isCommonWord?.invoke(lang, from) == true ||
+                            SpokenText.commonWord(from.lowercase(Locale.ROOT), lang)
+                        learned.recordAsrAlias(from, to, isCommonFrom = isCommon)
                     }
                     for ((from, to) in output.typingPairs) {
+                        val lang = resolveLang(from, to)
+                        val isCommon = isCommonWord?.invoke(lang, from) == true ||
+                            SpokenText.commonWord(from.lowercase(Locale.ROOT), lang)
                         learned.recordCorrection(
-                            language = dominantLang,
+                            language = lang,
                             from = from,
                             to = to,
                             source = "ai",
                             sessionId = "ai_$nowMs",
                             demoteFrom = false,
-                            isCommonFrom = combinedCommonCheck(from),
+                            isCommonFrom = isCommon,
                             recordEvent = false,
                         )
                     }
                     for (term in output.vocabulary) {
-                        learned.recordWord(dominantLang, term, weight = 2)
+                        learned.recordWord(resolveLang(term), term, weight = 2)
                     }
                     if (output.styleProfile.isNotBlank()) {
                         learned.setStyleProfile(output.styleProfile)
@@ -169,20 +207,27 @@ internal object LearningConsolidator {
         }
     }
 
+    internal data class BuiltPrompt(val text: String, val serializedSamples: List<ConsolidationSample>)
+
+    private data class ParsedConsolidation(val output: ConsolidationOutput, val recognizedLines: Int)
+
     fun consolidate(
         input: ConsolidationInput,
         rewriter: OpenCodeGoRewriter,
         isCommonWord: ((String) -> Boolean)? = null,
         cancel: RewriteCancel = RewriteCancel(),
+        model: String = AiConfig.DEFAULT_MODEL,
     ): ConsolidationStatus {
         if (input.samples.isEmpty()) return ConsolidationStatus.Skipped("No samples")
         val nonce = "batch_" + UUID.randomUUID().toString().replace("-", "").take(12)
         val systemPrompt = buildSystemPrompt(nonce)
-        val userPrompt = buildUserPrompt(input, nonce)
+        val built = buildUserPrompt(input, nonce)
+        if (built.serializedSamples.isEmpty()) return ConsolidationStatus.Skipped("No samples fit in prompt")
+        val processedThroughTs = built.serializedSamples.maxOfOrNull { it.timestamp } ?: 0L
         val outcome = rewriter.completeText(
             systemPrompt = systemPrompt,
-            userPrompt = userPrompt,
-            model = AiConfig.DEFAULT_MODEL,
+            userPrompt = built.text,
+            model = model.ifBlank { AiConfig.DEFAULT_MODEL },
             maxTokens = 600,
             temperature = 0.1,
             budgetMs = 15_000L,
@@ -193,10 +238,20 @@ internal object LearningConsolidator {
         return when (outcome) {
             is CompletionOutcome.Failed -> ConsolidationStatus.Error(outcome.message)
             is CompletionOutcome.Ok -> {
-                val output = parseAndValidate(outcome.text, input, isCommonWord)
+                val parsed = parseAndValidateInternal(
+                    outcome.text,
+                    input.copy(samples = built.serializedSamples),
+                    isCommonWord,
+                    processedThroughTs,
+                )
+                val output = parsed.output
                 val applied = output.asrAliases.size + output.typingPairs.size + output.vocabulary.size +
                     if (output.styleProfile.isNotEmpty()) 1 else 0
-                ConsolidationStatus.Ok(output, applied)
+                if (applied == 0 && parsed.recognizedLines == 0) {
+                    ConsolidationStatus.Error("Malformed or empty consolidation output")
+                } else {
+                    ConsolidationStatus.Ok(output, applied)
+                }
             }
         }
     }
@@ -207,7 +262,7 @@ internal object LearningConsolidator {
             "Output ONLY lines starting with: A\\tfrom\\tto (ASR alias), T\\tfrom\\tto (typing pair), V\\tterm (vocabulary), or S\\tstyle (short style summary). " +
             "Only emit exact tokens or phrases observed in the batch; never invent words, digits, URLs, or handles."
 
-    internal fun buildUserPrompt(input: ConsolidationInput, nonce: String): String {
+    internal fun buildUserPrompt(input: ConsolidationInput, nonce: String): BuiltPrompt {
         val closeTag = "</$nonce>"
         val openTag = "<$nonce>"
         fun cleanField(raw: String, maxChars: Int = 180): String {
@@ -225,6 +280,7 @@ internal object LearningConsolidator {
         if (input.existingVocabulary.isNotEmpty()) {
             body.append("vocab: ").append(input.existingVocabulary.take(30).joinToString(", ") { cleanField(it, 32) }).append('\n')
         }
+        val serialized = ArrayList<ConsolidationSample>(input.samples.size)
         for (sample in input.samples) {
             val line = listOf(
                 cleanField(sample.source, 24),
@@ -237,16 +293,29 @@ internal object LearningConsolidator {
             ).joinToString("\t") + "\n"
             if (body.length + line.length + closeTag.length + 1 > MAX_USER_PROMPT_CHARS) break
             body.append(line)
+            serialized.add(sample)
         }
         body.append(closeTag)
-        return body.toString().take(MAX_USER_PROMPT_CHARS)
+        return BuiltPrompt(body.toString().take(MAX_USER_PROMPT_CHARS), serialized)
     }
 
     internal fun parseAndValidate(
         rawResponse: String,
         input: ConsolidationInput,
         isCommonWord: ((String) -> Boolean)? = null,
-    ): ConsolidationOutput {
+    ): ConsolidationOutput = parseAndValidateInternal(
+        rawResponse = rawResponse,
+        input = input,
+        isCommonWord = isCommonWord,
+        processedThroughTs = input.samples.maxOfOrNull { it.timestamp } ?: 0L,
+    ).output
+
+    private fun parseAndValidateInternal(
+        rawResponse: String,
+        input: ConsolidationInput,
+        isCommonWord: ((String) -> Boolean)? = null,
+        processedThroughTs: Long,
+    ): ParsedConsolidation {
         var text = thinkBlock.replace(rawResponse, "")
         text = unclosedThink.replace(text, "").trim()
         text = codeFenceStart.replace(text, "")
@@ -257,6 +326,7 @@ internal object LearningConsolidator {
         val rawTypingPairs = LinkedHashMap<String, String>()
         val rawVocab = ArrayList<String>()
         var rawStyle = ""
+        var recognizedLines = 0
 
         for (rawLine in text.lineSequence()) {
             val line = rawLine.trimEnd('\r')
@@ -266,24 +336,37 @@ internal object LearningConsolidator {
                 "A" -> if (parts.size >= 3) {
                     val from = parts[1].trim()
                     val to = parts[2].trim()
-                    if (isSafeGroundedToken(from, grounded) && isSafeGroundedToken(to, grounded)) {
-                        rawAsrAliases[from] = to
+                    if (from.isNotEmpty() && to.isNotEmpty()) {
+                        recognizedLines++
+                        if (isSafeGroundedToken(from, grounded) && isSafeGroundedToken(to, grounded)) {
+                            rawAsrAliases[from] = to
+                        }
                     }
                 }
                 "T" -> if (parts.size >= 3) {
                     val from = parts[1].trim()
                     val to = parts[2].trim()
-                    if (isSafeGroundedToken(from, grounded) && isSafeGroundedToken(to, grounded)) {
-                        rawTypingPairs[from] = to
+                    if (from.isNotEmpty() && to.isNotEmpty()) {
+                        recognizedLines++
+                        if (isSafeGroundedToken(from, grounded) && isSafeGroundedToken(to, grounded)) {
+                            rawTypingPairs[from] = to
+                        }
                     }
                 }
                 "V" -> if (parts.size >= 2) {
                     val term = parts[1].trim()
-                    if (isSafeGroundedToken(term, grounded)) rawVocab += term
+                    if (term.isNotEmpty()) {
+                        recognizedLines++
+                        if (isSafeGroundedToken(term, grounded)) rawVocab += term
+                    }
                 }
                 "S" -> if (parts.size >= 2) {
-                    val sanitized = EditorContextSanitizer.sanitizeStyleProfile(parts[1])
-                    if (sanitized.isNotEmpty()) rawStyle = sanitized
+                    val raw = parts[1].trim()
+                    if (raw.isNotEmpty()) {
+                        recognizedLines++
+                        val sanitized = EditorContextSanitizer.sanitizeStyleProfile(raw)
+                        if (sanitized.isNotEmpty()) rawStyle = sanitized
+                    }
                 }
             }
         }
@@ -292,8 +375,10 @@ internal object LearningConsolidator {
         val asrAliases = VocabularySpelling.sanitizeAliases(rawAsrAliases, vocabulary, isCommonWord)
         val typingPairs = VocabularySpelling.sanitizeAliases(rawTypingPairs, vocabulary, isCommonWord)
         val styleProfile = rawStyle.ifEmpty { EditorContextSanitizer.sanitizeStyleProfile(input.existingStyle) }
-        val processedThroughTs = input.samples.maxOfOrNull { it.timestamp } ?: 0L
-        return ConsolidationOutput(asrAliases, typingPairs, vocabulary, styleProfile, processedThroughTs)
+        return ParsedConsolidation(
+            ConsolidationOutput(asrAliases, typingPairs, vocabulary, styleProfile, processedThroughTs),
+            recognizedLines,
+        )
     }
 
     private fun isSafeGroundedToken(token: String, grounded: Set<String>): Boolean {

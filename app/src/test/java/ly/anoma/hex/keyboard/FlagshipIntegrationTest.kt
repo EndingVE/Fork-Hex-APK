@@ -1,5 +1,6 @@
 package ly.anoma.hex.keyboard
 
+import android.net.Uri
 import android.text.InputType
 import android.view.inputmethod.EditorInfo
 import java.io.File
@@ -30,6 +31,9 @@ class FlagshipIntegrationTest {
         var selectedText: String = initialSelection
         var batchDepth = 0
         var maxBatchDepth = 0
+        var commitResult = true
+        var commitContentCalls = 0
+        var commitContentResult = true
 
         override val connected = true
         override fun before(length: Int): String = buffer.toString().takeLast(length)
@@ -38,11 +42,17 @@ class FlagshipIntegrationTest {
         override fun capsMode(mask: Int): Int = 0
 
         override fun commit(text: String): Boolean {
+            if (!commitResult) return false
             if (selectedText.isNotEmpty()) {
                 selectedText = ""
             }
             buffer.append(text)
             return true
+        }
+
+        override fun commitContent(uri: Uri, mimeType: String, description: String, linkUri: Uri?): Boolean {
+            commitContentCalls++
+            return commitContentResult
         }
 
         override fun deleteBefore(length: Int): Boolean {
@@ -284,5 +294,179 @@ class FlagshipIntegrationTest {
         incogEngine.configureTyping()
         assertNull(incogEngine.extractAiTarget())
         assertFalse(incogEngine.applyAiTextReplacement(validExtracted, "Bloqueado"))
+    }
+
+    private fun testUri(): Uri {
+        val srcDir = temp.newFolder("uri_src_${System.nanoTime()}")
+        val pkgDir = File(srcDir, "android/net").apply { mkdirs() }
+        val srcFile = File(pkgDir, "TestFakeUri.java")
+        srcFile.writeText(
+            """
+            package android.net;
+            import android.os.Parcel;
+            import java.util.Collections;
+            import java.util.List;
+            public final class TestFakeUri extends Uri {
+                @Override public Uri.Builder buildUpon() { return null; }
+                @Override public int describeContents() { return 0; }
+                @Override public String getAuthority() { return null; }
+                @Override public String getEncodedAuthority() { return null; }
+                @Override public String getEncodedFragment() { return null; }
+                @Override public String getEncodedPath() { return null; }
+                @Override public String getEncodedQuery() { return null; }
+                @Override public String getEncodedSchemeSpecificPart() { return null; }
+                @Override public String getEncodedUserInfo() { return null; }
+                @Override public String getFragment() { return null; }
+                @Override public String getHost() { return null; }
+                @Override public String getLastPathSegment() { return null; }
+                @Override public String getPath() { return null; }
+                @Override public List<String> getPathSegments() { return Collections.emptyList(); }
+                @Override public int getPort() { return -1; }
+                @Override public String getQuery() { return null; }
+                @Override public String getScheme() { return "content"; }
+                @Override public String getSchemeSpecificPart() { return null; }
+                @Override public String getUserInfo() { return null; }
+                @Override public boolean isHierarchical() { return true; }
+                @Override public boolean isRelative() { return false; }
+                @Override public String toString() { return "content://hex/test.gif"; }
+                @Override public void writeToParcel(Parcel dest, int flags) {}
+            }
+            """.trimIndent(),
+        )
+        val provider = Class.forName("javax.tools.ToolProvider")
+        val compiler = provider.getMethod("getSystemJavaCompiler").invoke(null)
+        check(compiler != null) { "JDK compiler unavailable for test Uri stub" }
+        val outDir = temp.newFolder("uri_out_${System.nanoTime()}")
+        val toolClass = Class.forName("javax.tools.Tool")
+        val runMethod = toolClass.getMethod(
+            "run",
+            java.io.InputStream::class.java,
+            java.io.OutputStream::class.java,
+            java.io.OutputStream::class.java,
+            Array<String>::class.java,
+        )
+        val args = arrayOf(
+            "-cp",
+            System.getProperty("java.class.path"),
+            "-d",
+            outDir.absolutePath,
+            srcFile.absolutePath,
+        )
+        val rc = runMethod.invoke(compiler, null, null, null, args) as Int
+        check(rc == 0) { "Failed to compile TestFakeUri (exit $rc)" }
+        val classBytes = File(outDir, "android/net/TestFakeUri.class").readBytes()
+        val mhClass = Class.forName("java.lang.invoke.MethodHandles")
+        val lookupClass = Class.forName("java.lang.invoke.MethodHandles\$Lookup")
+        val baseLookup = mhClass.getMethod("lookup").invoke(null)
+        val uriLookup = mhClass.getMethod("privateLookupIn", Class::class.java, lookupClass)
+            .invoke(null, Uri::class.java, baseLookup)
+        val defined = lookupClass.getMethod("defineClass", ByteArray::class.java)
+            .invoke(uriLookup, classBytes) as Class<*>
+        return defined.getDeclaredConstructor().newInstance() as Uri
+    }
+
+    @Test fun incognitoAndSensitiveEditorsBlockCloudMediaAndCommitGif() {
+        val learned = LearnedModel(File(temp.root, "learned_incog.bin"))
+        val snippets = SnippetStore(File(temp.root, "snippets_incog.tsv"))
+        val target = EditorFakeTarget("hola ")
+        val engine = buildEngine(target, learned, snippets) {}
+        val dummyUri = testUri()
+
+        // Normal field permits cloud rewrite, network media, and commitGif.
+        engine.startInput(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT })
+        engine.configureTyping()
+        assertTrue(engine.allowCloudRewrite)
+        assertTrue(engine.allowNetworkMedia)
+        assertTrue(engine.commitGif(dummyUri, "image/gif", "cat", null))
+        assertEquals(1, target.commitContentCalls)
+
+        // IME_FLAG_NO_PERSONALIZED_LEARNING blocks all three.
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        })
+        engine.configureTyping()
+        assertFalse(engine.allowCloudRewrite)
+        assertFalse(engine.allowNetworkMedia)
+        assertFalse(engine.commitGif(dummyUri, "image/gif", "cat", null))
+        assertEquals(1, target.commitContentCalls)
+
+        // Sensitive editor (OTP/PIN hint) blocks all three.
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            hintText = "Código OTP"
+        })
+        engine.configureTyping()
+        assertFalse(engine.allowCloudRewrite)
+        assertFalse(engine.allowNetworkMedia)
+        assertFalse(engine.commitGif(dummyUri, "image/gif", "cat", null))
+        assertEquals(1, target.commitContentCalls)
+    }
+
+    @Test fun pickSuggestionDoesNotHijackNormalWordOverlappingPersonalHits() {
+        val learned = LearnedModel(File(temp.root, "learned_overlap.bin"))
+        learned.putQuickData("Casa", "casa")
+        assertTrue(learned.personalTokenSuggestions("ca", null).contains("casa"))
+
+        val snippets = SnippetStore(File(temp.root, "snippets_overlap.tsv"))
+        val target = EditorFakeTarget("")
+        var shown = emptyList<Suggestion>()
+        val engine = KeyboardEngine(
+            target = target,
+            feedback = EmailSuggestionsTest.FakeConfig(learnFromTyping = true),
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(EmailSuggestionsTest.model(it)) },
+            clock = { 1000L },
+            learned = learned,
+            snippetStore = snippets,
+        )
+        engine.surface = object : KeyboardSurface {
+            override fun showPage(page: KeyboardPage) {}
+            override fun suggestions(slots: List<Suggestion>) { shown = slots }
+        }
+        engine.startInput(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT })
+        engine.configureTyping()
+
+        val grid = EmailSuggestionsTest.grid("es")
+        for (c in "casa") {
+            val pt = grid.centres.getValue(c)
+            engine.letter(c.toString(), pt.x, pt.y, grid)
+        }
+        assertTrue("Expected casa in strip: ${shown.map { it.text }}", shown.any { it.text == "casa" })
+        engine.pickSuggestion("casa")
+        // Normal word branch appends trailing space; personal branch would not.
+        assertEquals("casa ", target.buffer.toString())
+    }
+
+    @Test fun spaceAndTypeIgnoreFailedCommitWithoutUpdatingState() {
+        val learned = LearnedModel(File(temp.root, "learned_fail.bin"))
+        val snippets = SnippetStore(File(temp.root, "snippets_fail.tsv"))
+        val target = EditorFakeTarget("hola")
+        var shown: List<Suggestion> = listOf(Suggestion("prev", Suggestion.Kind.Word))
+        val engine = KeyboardEngine(
+            target = target,
+            feedback = EmailSuggestionsTest.FakeConfig(learnFromTyping = true),
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(EmailSuggestionsTest.model(it)) },
+            clock = { 1000L },
+            learned = learned,
+            snippetStore = snippets,
+        )
+        engine.surface = object : KeyboardSurface {
+            override fun showPage(page: KeyboardPage) {}
+            override fun suggestions(slots: List<Suggestion>) { shown = slots }
+        }
+        engine.startInput(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT })
+        engine.configureTyping()
+
+        target.commitResult = false
+        engine.space()
+        assertEquals("hola", target.buffer.toString())
+        assertTrue("Failed space commit must clear strip instead of calling afterSpace", shown.isEmpty())
+
+        shown = listOf(Suggestion("prev", Suggestion.Kind.Word))
+        engine.type("!")
+        assertEquals("hola", target.buffer.toString())
+        assertTrue("Failed type commit must clear strip instead of showing predictions", shown.isEmpty())
     }
 }

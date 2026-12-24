@@ -89,7 +89,6 @@ internal class LiquidGlassOverlay(
             intensity = 0f
             targetIntensity = 0f
             stopLoop()
-            invalidate()
             return
         }
 
@@ -129,6 +128,11 @@ internal class LiquidGlassOverlay(
             stopLoop()
         }
         invalidate()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        ensureShader()
     }
 
     override fun onDetachedFromWindow() {

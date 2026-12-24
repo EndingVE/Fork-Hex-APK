@@ -138,4 +138,34 @@ class EditorContextSanitizerTest {
         }
         assertEquals(320, EditorContextSanitizer.sanitizeStyleProfile("a".repeat(400)).length)
     }
+
+    @Test fun containsSensitiveDetectsSecretsEvenWhenLiteralRedactedIsPresent() {
+        assertFalse(EditorContextSanitizer.containsSensitive("texto normal con [REDACTED] sin secreto"))
+        assertTrue(EditorContextSanitizer.containsSensitive("[REDACTED] sk-abcd1234efgh5678"))
+        assertTrue(EditorContextSanitizer.containsSensitive("[REDACTED] 4111 1111 1111 1111"))
+        for (sample in listOf(
+            "nip: 4321",
+            "totp 123456",
+            "2fa: 987654",
+            "mfa 112233",
+            "iban ES1234567890",
+            "seed palabra1",
+            "mnemonic alpha",
+            "passphrase secretword",
+            "recovery code123",
+            "ccv: 789",
+            "one-time 555666",
+            "bearer abcdefghijkl",
+            "api-key mykey123",
+            "xoxc-1234567890-abcdef",
+            "xoxe-1234567890-abcdef",
+            "xoxd-1234567890-abcdef",
+            "sk_test_1234567890abcdef",
+            "ssn 123-45-6789",
+            "routing 021000021",
+            "swift BOFAUS3N",
+        )) {
+            assertTrue("Expected sensitive match for: $sample", EditorContextSanitizer.containsSensitive("[REDACTED] $sample"))
+        }
+    }
 }
