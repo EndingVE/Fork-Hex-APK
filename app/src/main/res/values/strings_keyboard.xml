@@ -72,6 +72,7 @@
     <string name="keyboard_ai_rate_limited">AI rate limited · local</string>
     <string name="keyboard_ai_timed_out">AI timed out · local</string>
     <string name="keyboard_ai_unavailable">AI unavailable · local</string>
+
     <!-- Media panel (Emojis & GIFs). -->
     <string name="media_tab_emojis">Emojis</string>
     <string name="media_tab_gifs">GIFs</string>
@@ -86,6 +87,61 @@
     <string name="media_gif_empty">No GIFs found</string>
     <string name="media_emoji_empty">No emojis found</string>
     <string name="media_gif_loading">Loading GIFs…</string>
+
+    <!-- Clipboard panel -->
+    <string name="clipboard_filter_recents">Recents</string>
+    <string name="clipboard_filter_pinned">Pinned</string>
+    <string name="clipboard_filter_quick">Quick data</string>
+    <string name="clipboard_clear">Clear</string>
+    <string name="clipboard_hidden_secure">Clipboard hidden in private or password fields</string>
+    <string name="clipboard_empty_recents">No recent clips</string>
+    <string name="clipboard_empty_pinned">No pinned clips</string>
+    <string name="clipboard_empty_quick">No quick data saved</string>
+    <string name="clipboard_age_now">Now</string>
+    <string name="clipboard_age_minutes">%1$d min ago</string>
+    <string name="clipboard_age_hours">%1$d h ago</string>
+    <string name="clipboard_meta_pinned">Pinned · %1$s</string>
+    <string name="clipboard_otp_badge">Code %1$s</string>
+    <string name="clipboard_pin">Pin</string>
+    <string name="clipboard_unpin">Unpin</string>
+    <string name="clipboard_delete">Delete</string>
+
+    <!-- Edit pad -->
+    <string name="edit_pad_select">Select</string>
+    <string name="edit_pad_all">All</string>
+    <string name="edit_pad_copy">Copy</string>
+    <string name="edit_pad_cut">Cut</string>
+    <string name="edit_pad_paste">Paste</string>
+    <string name="edit_pad_undo">Undo</string>
+    <string name="edit_pad_home">Home</string>
+    <string name="edit_pad_end">End</string>
+    <string name="edit_pad_delete">Delete</string>
+    <string name="edit_pad_trackpad_cd">Touchpad to move cursor</string>
+
+    <!-- AI text bar -->
+    <string name="ai_bar_action_polish">Polish</string>
+    <string name="ai_bar_action_grammar">Spelling</string>
+    <string name="ai_bar_action_formal">Formal</string>
+    <string name="ai_bar_action_concise">Concise</string>
+    <string name="ai_bar_action_casual">Casual</string>
+    <string name="ai_bar_action_to_en" translatable="false">→ EN</string>
+    <string name="ai_bar_action_to_es" translatable="false">→ ES</string>
+    <string name="ai_bar_live_toggle" translatable="false">ES↔EN</string>
+    <string name="ai_bar_undo">Undo</string>
+    <string name="ai_bar_ready">Ready</string>
+    <string name="ai_bar_retry">Retry</string>
+    <string name="ai_bar_close">Close</string>
+    <string name="ai_bar_err_secure">Unavailable in private field</string>
+    <string name="ai_bar_err_disabled">Cloud AI disabled</string>
+    <string name="ai_bar_err_too_long">Selection too long</string>
+    <string name="ai_bar_err_sensitive">Sensitive text not sent</string>
+    <string name="ai_bar_err_invalid">Invalid response</string>
+    <string name="ai_bar_err_missing_key">Missing API key</string>
+    <string name="ai_bar_err_auth">Invalid API key</string>
+    <string name="ai_bar_err_rate">Rate limited</string>
+    <string name="ai_bar_err_timeout">Timed out</string>
+    <string name="ai_bar_err_network">No connection</string>
+
     <!-- Hex's settings › Keyboard. -->
     <string name="settings_auto_capitalisation">Auto-capitalisation</string>
     <string name="settings_auto_capitalisation_detail">Capitalise the start of sentences</string>

@@ -1,0 +1,144 @@
+<resources>
+    <!-- Cadenas del teclado en español -->
+    <string name="keyboard_hint_hold">Mantén Hex para hablar</string>
+    <string name="keyboard_hint_password">Dictado desactivado en contraseñas</string>
+    <string name="keyboard_hint_microphone">Permite el micrófono en Hex</string>
+    <string name="keyboard_cancel_dictation">Cancelar dictado</string>
+    <string name="keyboard_finish_dictation">Terminar dictado</string>
+    <string name="keyboard_transcribing">Transcribiendo</string>
+    <string name="keyboard_structuring">Estructurando</string>
+    <string name="keyboard_recording">Grabando</string>
+    <string name="keyboard_literal">“%1$s”</string>
+    <string name="keyboard_keep">Mantener %1$s</string>
+    <string name="keyboard_suggest">Sugerir %1$s</string>
+    <string name="keyboard_menu">Menú de Hex</string>
+    <string name="keyboard_menu_open">"Menú de Hex  ›"</string>
+    <string name="keyboard_menu_done">Listo</string>
+    <string name="keyboard_numbers_label">\?123</string>
+    <string name="keyboard_numbers">Números y símbolos</string>
+    <string name="keyboard_letters_label">ABC</string>
+    <string name="keyboard_letters">Letras</string>
+    <string name="keyboard_emoji">Emoji</string>
+    <string name="keyboard_next">Siguiente teclado</string>
+    <string name="keyboard_hex">Dictado Hex</string>
+    <string name="keyboard_space">Espacio</string>
+    <string name="keyboard_space_language">Espacio, %1$s. Mantén pulsado para cambiar idioma de dictado</string>
+    <string name="keyboard_space_translate">%1$s → Inglés</string>
+    <string name="keyboard_period">Punto</string>
+    <string name="keyboard_comma">Coma</string>
+    <string name="keyboard_at">Arroba</string>
+    <string name="keyboard_slash">Barra</string>
+    <string name="keyboard_correction">Corrección %1$s</string>
+    <string name="keyboard_return">Intro</string>
+    <string name="keyboard_page_numbers">123</string>
+    <string name="keyboard_page_symbols">=\\&lt;</string>
+    <string name="keyboard_more_symbols">Más símbolos</string>
+    <string name="keyboard_pad">Teclado numérico</string>
+    <string name="keyboard_phone_symbols">Símbolos de teléfono</string>
+    <string name="keyboard_pause">Pausa</string>
+    <string name="keyboard_wait">Espera</string>
+    <string name="keyboard_caps_lock">Bloqueo mayúsculas</string>
+    <string name="keyboard_shift">Mayús</string>
+    <string name="keyboard_delete">Borrar</string>
+    <string name="keyboard_action_done">Listo</string>
+    <string name="keyboard_action_go">Ir</string>
+    <string name="keyboard_action_next">Siguiente</string>
+    <string name="keyboard_action_previous">Anterior</string>
+    <string name="keyboard_action_search">Buscar</string>
+    <string name="keyboard_action_send">Enviar</string>
+    <string name="keyboard_menu_language">Idioma</string>
+    <string name="keyboard_menu_next_dictation">Próximo dictado</string>
+    <string name="keyboard_menu_feedback">Respuesta al escribir</string>
+    <string name="keyboard_menu_accents">Acentos</string>
+    <string name="keyboard_menu_automatic">Automático</string>
+    <string name="keyboard_paste_english">Pegar en inglés</string>
+    <string name="keyboard_paste_spoken">Pegar tal cual</string>
+    <string name="keyboard_menu_ai_structuring">Estructuración IA</string>
+    <string name="keyboard_menu_ai_preset">Preajuste IA</string>
+    <string name="keyboard_menu_translate">Traducir lo que digo</string>
+    <string name="keyboard_menu_popups">Ventanas emergentes</string>
+    <string name="keyboard_menu_haptics">Vibración de teclas</string>
+    <string name="keyboard_on">Activado</string>
+    <string name="keyboard_off">Desactivado</string>
+    <string name="keyboard_menu_more_value">"%1$s  ›"</string>
+    <string name="keyboard_menu_section_dictation">Dictado</string>
+    <string name="keyboard_menu_section_keyboard">Teclado</string>
+    <string name="keyboard_ai_key_rejected">Clave IA rechazada · local</string>
+    <string name="keyboard_ai_rate_limited">Límite IA alcanzado · local</string>
+    <string name="keyboard_ai_timed_out">Tiempo IA agotado · local</string>
+    <string name="keyboard_ai_unavailable">IA no disponible · local</string>
+
+    <!-- Panel multimedia (Emojis y GIFs) -->
+    <string name="media_tab_emojis">Emojis</string>
+    <string name="media_tab_gifs">GIFs</string>
+    <string name="media_search">Buscar</string>
+    <string name="media_search_emojis_hint">Buscar emojis</string>
+    <string name="media_search_gifs_hint">Buscar GIFs</string>
+    <string name="media_clear_search">Limpiar búsqueda</string>
+    <string name="media_gif_link_copied">Enlace de GIF copiado</string>
+    <string name="media_gif_private">Los GIFs están desactivados en campos privados o sensibles</string>
+    <string name="media_gif_no_key">Agrega una API key de KLIPY o GIPHY en Ajustes de Hex</string>
+    <string name="media_gif_unavailable">No se pudieron cargar los GIFs</string>
+    <string name="media_gif_empty">No se encontraron GIFs</string>
+    <string name="media_emoji_empty">No se encontraron emojis</string>
+    <string name="media_gif_loading">Cargando GIFs…</string>
+
+    <!-- Panel de portapapeles -->
+    <string name="clipboard_filter_recents">Recientes</string>
+    <string name="clipboard_filter_pinned">Fijados</string>
+    <string name="clipboard_filter_quick">Datos rápidos</string>
+    <string name="clipboard_clear">Limpiar</string>
+    <string name="clipboard_hidden_secure">Portapapeles oculto en campos privados o de contraseña</string>
+    <string name="clipboard_empty_recents">No hay clips recientes</string>
+    <string name="clipboard_empty_pinned">No hay clips fijados</string>
+    <string name="clipboard_empty_quick">Sin datos rápidos guardados</string>
+    <string name="clipboard_age_now">Ahora</string>
+    <string name="clipboard_age_minutes">Hace %1$d min</string>
+    <string name="clipboard_age_hours">Hace %1$d h</string>
+    <string name="clipboard_meta_pinned">Fijado · %1$s</string>
+    <string name="clipboard_otp_badge">Código %1$s</string>
+    <string name="clipboard_pin">Fijar</string>
+    <string name="clipboard_unpin">Desfijar</string>
+    <string name="clipboard_delete">Eliminar</string>
+
+    <!-- Panel de edición -->
+    <string name="edit_pad_select">Selec</string>
+    <string name="edit_pad_all">Todo</string>
+    <string name="edit_pad_copy">Copiar</string>
+    <string name="edit_pad_cut">Cortar</string>
+    <string name="edit_pad_paste">Pegar</string>
+    <string name="edit_pad_undo">Deshacer</string>
+    <string name="edit_pad_home">Inicio</string>
+    <string name="edit_pad_end">Fin</string>
+    <string name="edit_pad_delete">Borrar</string>
+    <string name="edit_pad_trackpad_cd">Superficie táctil para mover el cursor</string>
+
+    <!-- Barra IA de texto -->
+    <string name="ai_bar_action_polish">Pulir</string>
+    <string name="ai_bar_action_grammar">Ortografía</string>
+    <string name="ai_bar_action_formal">Formal</string>
+    <string name="ai_bar_action_concise">Conciso</string>
+    <string name="ai_bar_action_casual">Cercano</string>
+    <string name="ai_bar_undo">Deshacer</string>
+    <string name="ai_bar_ready">Listo</string>
+    <string name="ai_bar_retry">Reintentar</string>
+    <string name="ai_bar_close">Cerrar</string>
+    <string name="ai_bar_err_secure">No disponible en campo privado</string>
+    <string name="ai_bar_err_disabled">IA en la nube desactivada</string>
+    <string name="ai_bar_err_too_long">Selección demasiado larga</string>
+    <string name="ai_bar_err_sensitive">Texto sensible no enviado</string>
+    <string name="ai_bar_err_invalid">Respuesta inválida</string>
+    <string name="ai_bar_err_missing_key">Falta API key</string>
+    <string name="ai_bar_err_auth">API key inválida</string>
+    <string name="ai_bar_err_rate">Límite temporal</string>
+    <string name="ai_bar_err_timeout">Tiempo agotado</string>
+    <string name="ai_bar_err_network">Sin conexión</string>
+
+    <!-- Ajustes de Hex › Teclado -->
+    <string name="settings_auto_capitalisation">Mayúsculas automáticas</string>
+    <string name="settings_auto_capitalisation_detail">Poner en mayúscula el inicio de las frases</string>
+    <string name="settings_keyboard_height">Altura del teclado</string>
+    <string name="settings_keyboard_height_detail">Teclas más altas o bajas; el ancho se mantiene.</string>
+    <string name="settings_keyboard_height_reset">Restablecer</string>
+    <string name="settings_keyboard_height_value">%1$d %%</string>
+</resources>

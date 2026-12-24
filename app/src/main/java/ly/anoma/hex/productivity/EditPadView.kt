@@ -102,16 +102,16 @@ internal class EditPadView(
             val row2 = LinearLayout(context).apply { orientation = HORIZONTAL }
             val row3 = LinearLayout(context).apply { orientation = HORIZONTAL }
 
-            selectBtn = makeButton("Selec") {
+            selectBtn = makeButton(context.getString(R.string.edit_pad_select)) {
                 selecting = !selecting
                 paintSelectState()
                 trackpad.invalidate()
             }
-            selectAllBtn = makeButton("Todo") { listener.onSelectAll() }
-            copyBtn = makeButton("Copiar") { listener.onCopy() }
-            cutBtn = makeButton("Cortar") { listener.onCut() }
-            pasteBtn = makeButton("Pegar") { listener.onPaste() }
-            undoBtn = makeButton("Deshacer") { listener.onUndo() }
+            selectAllBtn = makeButton(context.getString(R.string.edit_pad_all)) { listener.onSelectAll() }
+            copyBtn = makeButton(context.getString(R.string.edit_pad_copy)) { listener.onCopy() }
+            cutBtn = makeButton(context.getString(R.string.edit_pad_cut)) { listener.onCut() }
+            pasteBtn = makeButton(context.getString(R.string.edit_pad_paste)) { listener.onPaste() }
+            undoBtn = makeButton(context.getString(R.string.edit_pad_undo)) { listener.onUndo() }
 
             row1.addView(selectBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = gap })
             row1.addView(selectAllBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
@@ -130,10 +130,10 @@ internal class EditPadView(
         addView(topSection, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 
         // Bottom bar: Inicio, Fin, ⌫, ABC
-        homeBtn = makeButton("Inicio") { listener.onHome() }
-        endBtn = makeButton("Fin") { listener.onEnd() }
+        homeBtn = makeButton(context.getString(R.string.edit_pad_home)) { listener.onHome() }
+        endBtn = makeButton(context.getString(R.string.edit_pad_end)) { listener.onEnd() }
         backspaceBtn = makeBackspaceButton()
-        abcBtn = makeButton("ABC") { listener.onClose() }
+        abcBtn = makeButton(context.getString(R.string.keyboard_letters_label)) { listener.onClose() }
 
         bottomBar.addView(homeBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = gap })
         bottomBar.addView(endBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = gap })
@@ -169,7 +169,7 @@ internal class EditPadView(
         return ImageView(context).apply {
             setImageResource(R.drawable.ic_delete)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
-            contentDescription = "Borrar"
+            contentDescription = context.getString(R.string.edit_pad_delete)
             isFocusable = true
             setPadding(dp(10), dp(10), dp(10), dp(10))
             setOnTouchListener { v, event ->
@@ -319,7 +319,7 @@ internal class EditPadView(
         init {
             isClickable = true
             isFocusable = true
-            contentDescription = "Superficie táctil para mover el cursor"
+            contentDescription = context.getString(R.string.edit_pad_trackpad_cd)
         }
 
         fun applyLook(nextLook: KeyboardLook) {

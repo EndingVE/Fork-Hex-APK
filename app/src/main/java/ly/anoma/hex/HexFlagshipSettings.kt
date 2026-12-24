@@ -7,6 +7,7 @@ import android.view.Gravity
 import android.widget.TextView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
@@ -57,6 +57,9 @@ import kotlinx.coroutines.withContext
 import ly.anoma.hex.emoji.EmojiFontStore
 import ly.anoma.hex.emoji.EmojiPack
 import ly.anoma.hex.emoji.EmojiPreferences
+import ly.anoma.hex.emoji.displayLabel
+import ly.anoma.hex.emoji.displayLicense
+import ly.anoma.hex.emoji.subtitleRes
 import ly.anoma.hex.productivity.ClipboardStore
 import ly.anoma.hex.productivity.SnippetEntry
 import ly.anoma.hex.productivity.SnippetStore
@@ -86,8 +89,45 @@ internal val SOUND_VOLUME_OPTIONS = listOf(
     1.0f to "100%",
 )
 
-internal fun formatEmojiSummary(pack: EmojiPack, cols: Int, sizeSp: Float): String =
-    "${pack.label} · $cols cols · ${sizeSp.toInt()} sp"
+@StringRes
+internal fun HapticIntensity.labelRes(): Int = when (this) {
+    HapticIntensity.Off -> R.string.sensory_haptic_off
+    HapticIntensity.System -> R.string.sensory_haptic_system
+    HapticIntensity.Light -> R.string.sensory_haptic_light
+    HapticIntensity.Medium -> R.string.sensory_haptic_medium
+    HapticIntensity.Strong -> R.string.sensory_haptic_strong
+}
+
+@StringRes
+internal fun SoundProfile.labelRes(): Int = when (this) {
+    SoundProfile.Off -> R.string.sensory_sound_off
+    SoundProfile.System -> R.string.sensory_sound_system
+    SoundProfile.Thock -> R.string.sensory_sound_thock
+    SoundProfile.SoftClick -> R.string.sensory_sound_soft_click
+    SoundProfile.Typewriter -> R.string.sensory_sound_typewriter
+}
+
+@StringRes
+internal fun KeyFont.labelRes(): Int = when (this) {
+    KeyFont.Inter -> R.string.sensory_font_inter
+    KeyFont.Rounded -> R.string.sensory_font_rounded
+    KeyFont.Mono -> R.string.sensory_font_mono
+    KeyFont.System -> R.string.sensory_font_system
+}
+
+@StringRes
+internal fun OneHandedMode.labelRes(): Int = when (this) {
+    OneHandedMode.Off -> R.string.sensory_onehanded_off
+    OneHandedMode.Left -> R.string.sensory_onehanded_left
+    OneHandedMode.Right -> R.string.sensory_onehanded_right
+}
+
+internal fun formatEmojiSummary(
+    pack: EmojiPack,
+    cols: Int,
+    sizeSp: Float,
+    packLabel: String = pack.label,
+): String = "$packLabel · $cols cols · ${sizeSp.toInt()} sp"
 
 internal fun formatSensorySummary(
     haptic: HapticIntensity,
@@ -96,12 +136,16 @@ internal fun formatSensorySummary(
     numberRow: Boolean,
     oneHanded: OneHandedMode,
     numberRowLabel: String,
+    hapticLabel: String = haptic.label,
+    soundLabel: String = sound.label,
+    keyFontLabel: String = keyFont.label,
+    oneHandedLabel: String = oneHanded.label,
 ): String = buildList {
-    add(haptic.label)
-    if (sound != SoundProfile.Off) add(sound.label)
-    add(keyFont.label)
+    add(hapticLabel)
+    if (sound != SoundProfile.Off) add(soundLabel)
+    add(keyFontLabel)
     if (numberRow) add(numberRowLabel)
-    if (oneHanded != OneHandedMode.Off) add(oneHanded.label)
+    if (oneHanded != OneHandedMode.Off) add(oneHandedLabel)
 }.joinToString(" · ")
 
 internal fun nearestEmojiSize(sizeSp: Float): Float =
@@ -279,9 +323,7 @@ internal fun ClipboardExpandableCard(context: Context) {
                         onCancel = { confirmClearPinned = false },
                         onConfirm = {
                             scope.launch {
-                                withContext(Dispatchers.IO) {
-                                    clipboardStore.pinned().forEach { entry -> clipboardStore.delete(entry.id) }
-                                }
+                                withContext(Dispatchers.IO) { clipboardStore.clearPinned() }
                                 confirmClearPinned = false
                                 statusMessage = clearedLabel
                                 revision++
@@ -361,7 +403,7 @@ internal fun EmojisPage(
                     mod = Modifier.weight(1f),
                 )
                 Label(
-                    "${selectedPack.label} · ${emojiSizeSp.toInt()} sp",
+                    "${selectedPack.displayLabel(context)} · ${emojiSizeSp.toInt()} sp",
                     size = 13,
                     muted = true,
                 )
@@ -412,7 +454,7 @@ internal fun EmojisPage(
                 PillSelectorRow(
                     options = EMOJI_COLUMN_OPTIONS,
                     selected = gridColumns,
-                    labelOf = { "$it cols" },
+                    labelOf = { stringResource(R.string.flagship_cols_pill, it) },
                     onSelect = { emojiPrefs.gridColumns = it },
                 )
             }
@@ -423,7 +465,7 @@ internal fun EmojisPage(
                 PillSelectorRow(
                     options = EMOJI_SIZE_OPTIONS,
                     selected = nearestEmojiSize(emojiSizeSp),
-                    labelOf = { "${it.toInt()} sp" },
+                    labelOf = { stringResource(R.string.flagship_sp_pill, it.toInt()) },
                     onSelect = { emojiPrefs.emojiSizeSp = it },
                 )
             }
@@ -471,7 +513,7 @@ internal fun EmojisPage(
         }
     }
 
-    // 4. Importar fuente .ttf / .otf propia Card
+    // 4. Import custom .ttf / .otf font Card
     CustomEmojiFontCard(
         context = context,
         emojiPrefs = emojiPrefs,
@@ -493,6 +535,7 @@ private fun EmojiPackRow(
     onCancel: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val context = LocalContext.current
     val track = colorResource(R.color.modifier)
     val ink = colorResource(R.color.ink)
     val rowMod = if (isInstalled) {
@@ -510,9 +553,9 @@ private fun EmojiPackRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Label(pack.label, weight = FontWeight.Medium)
-                Label(pack.subtitle, size = 13, muted = true)
-                Label(pack.licenseNote, size = 11, muted = true)
+                Label(pack.displayLabel(context), weight = FontWeight.Medium)
+                Label(stringResource(pack.subtitleRes()), size = 13, muted = true)
+                Label(pack.displayLicense(context), size = 11, muted = true)
             }
             when {
                 isInstalled -> {
@@ -611,7 +654,11 @@ private fun CustomEmojiFontCard(
             when (result) {
                 is EmojiFontStore.ImportResult.Ok -> {
                     emojiPrefs.selectedPack = EmojiPack.Custom
-                    statusBanner = formatImportSuccessBanner(result.tables)
+                    statusBanner = if (result.tables.isEmpty()) {
+                        context.getString(R.string.flagship_emojis_custom_imported)
+                    } else {
+                        context.getString(R.string.flagship_emojis_custom_imported_tables, result.tables.joinToString("/"))
+                    }
                 }
                 is EmojiFontStore.ImportResult.Error -> {
                     statusBanner = result.reason
@@ -734,7 +781,7 @@ internal fun SensoryPage(
         onDispose { soundEngine.release() }
     }
 
-    // 1. Háptica avanzada Card
+    // 1. Advanced haptics Card
     Card {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Column {
@@ -744,7 +791,7 @@ internal fun SensoryPage(
             PillSelectorRow(
                 options = HapticIntensity.entries,
                 selected = hapticIntensity,
-                labelOf = { it.label },
+                labelOf = { stringResource(it.labelRes()) },
                 fontSize = 12,
                 onSelect = { intensity ->
                     sensoryPrefs.hapticIntensity = intensity
@@ -756,7 +803,7 @@ internal fun SensoryPage(
         }
     }
 
-    // 2. Sonido mecánico Card
+    // 2. Key sound Card
     Card {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column {
@@ -766,16 +813,24 @@ internal fun SensoryPage(
             PillSelectorRow(
                 options = SoundProfile.entries,
                 selected = soundProfile,
-                labelOf = { it.label },
+                labelOf = { stringResource(it.labelRes()) },
                 fontSize = 12,
                 onSelect = { profile ->
                     sensoryPrefs.soundProfile = profile
-                    if (profile != SoundProfile.Off) {
+                    if (profile != SoundProfile.Off && profile != SoundProfile.System) {
                         soundEngine.play(KeyRole.Letter, profile, soundVolume)
                     }
                 },
             )
-            if (soundProfile != SoundProfile.Off) {
+            if (soundProfile == SoundProfile.System) {
+                Rule()
+                Label(
+                    stringResource(R.string.flagship_sensory_sound_system_note),
+                    size = 12,
+                    muted = true,
+                    lines = 2,
+                )
+            } else if (soundProfile != SoundProfile.Off) {
                 Rule()
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Label(stringResource(R.string.flagship_sensory_volume_title), size = 14, weight = FontWeight.Medium)
@@ -794,7 +849,7 @@ internal fun SensoryPage(
         }
     }
 
-    // 3. Efectos visuales & Teclas Card
+    // 3. Visual effects & Keys Card
     Card {
         Column(Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 4.dp)) {
             Label(stringResource(R.string.flagship_sensory_effects_title), weight = FontWeight.Medium)
@@ -819,13 +874,13 @@ internal fun SensoryPage(
             PillSelectorRow(
                 options = KeyFont.entries,
                 selected = keyFont,
-                labelOf = { it.label },
+                labelOf = { stringResource(it.labelRes()) },
                 onSelect = { sensoryPrefs.keyFont = it },
             )
         }
     }
 
-    // 4. Ergonomía de pantalla grande Card
+    // 4. Large-screen ergonomics Card
     Card {
         Column(Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 4.dp)) {
             Label(stringResource(R.string.flagship_sensory_layout_title), weight = FontWeight.Medium)
@@ -844,41 +899,9 @@ internal fun SensoryPage(
             PillSelectorRow(
                 options = OneHandedMode.entries,
                 selected = oneHandedMode,
-                labelOf = { it.label },
+                labelOf = { stringResource(it.labelRes()) },
                 onSelect = { sensoryPrefs.oneHandedMode = it },
             )
-        }
-    }
-}
-
-@Composable
-private fun <T> PillSelectorRow(
-    options: List<T>,
-    selected: T,
-    labelOf: (T) -> String,
-    fontSize: Int = 13,
-    onSelect: (T) -> Unit,
-) {
-    val gap = if (options.size >= 5) 6.dp else 8.dp
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-        options.forEach { option ->
-            val on = option == selected
-            Box(
-                Modifier.weight(1f)
-                    .heightIn(min = 44.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(colorResource(if (on) R.color.ink else R.color.modifier))
-                    .selectable(selected = on, role = Role.RadioButton) { onSelect(option) }
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Label(
-                    text = labelOf(option),
-                    size = fontSize,
-                    inverted = on,
-                    weight = if (on) FontWeight.Medium else FontWeight.Normal,
-                )
-            }
         }
     }
 }

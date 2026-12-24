@@ -1,0 +1,269 @@
+<resources>
+    <string name="app_name">Hex</string>
+    <string name="full_keyboard">Teclado completo</string>
+
+    <!-- Comunes -->
+    <string name="common_back">Atrás</string>
+    <string name="common_cancel">Cancelar</string>
+    <string name="common_save">Guardar</string>
+    <string name="common_clear">Limpiar</string>
+    <string name="common_delete">Eliminar</string>
+    <string name="common_reset">Restablecer</string>
+    <string name="common_use">Usar</string>
+    <string name="common_in_use">En uso</string>
+    <string name="common_ready">Listo</string>
+    <string name="common_done">Hecho</string>
+    <string name="common_add">Agregar</string>
+    <string name="common_on">Activado</string>
+    <string name="common_off">Desactivado</string>
+    <string name="common_automatic">Automático</string>
+    <string name="common_selected">Seleccionado</string>
+    <string name="common_custom">Personalizado</string>
+    <string name="common_default">Predeterminado</string>
+    <string name="common_choose">Elegir</string>
+    <string name="common_enable">Activar</string>
+    <string name="common_allow">Permitir</string>
+    <string name="common_settings">Ajustes</string>
+    <string name="common_download">Descargar</string>
+    <string name="common_retry">Reintentar</string>
+    <string name="common_value">Valor</string>
+
+    <!-- Configuración inicial / MainActivity -->
+    <string name="setup_step_of">Paso %1$d de 3</string>
+    <string name="setup_welcome_badge">Sin conexión primero</string>
+    <string name="setup_welcome_title">Habla en vez de escribir,\nen cualquier app.</string>
+    <string name="setup_welcome_body">La escritura básica y el modelo de voz incluido funcionan sin conexión. Las funciones opcionales bajo demanda usan internet: modelos de voz (Whisper, Orukeet, Cohere), paquetes de emojis fijados, Emoji Kitchen, búsqueda de GIF y estructuración IA o consolidación de aprendizaje opcionales.</string>
+    <string name="setup_heading">Configura Hex</string>
+    <string name="setup_detail">Permite el micrófono y elige Hex como tu teclado.</string>
+    <string name="setup_mic_title">Micrófono</string>
+    <string name="setup_mic_note">Para dictado</string>
+    <string name="setup_keyboard_title">Teclado Hex</string>
+    <string name="setup_keyboard_chosen">Teclado actual</string>
+    <string name="setup_keyboard_enabled">Selecciona Hex en el selector</string>
+    <string name="setup_keyboard_disabled">Activa Hex en Ajustes</string>
+    <string name="setup_try_heading">Prueba el teclado</string>
+    <string name="setup_try_detail">Mantén pulsada la tecla Hex, di unas palabras y suelta.</string>
+    <string name="setup_try_hint">Tus palabras aparecerán aquí</string>
+    <string name="setup_choose_keyboard">Elegir teclado Hex</string>
+    <string name="setup_skip">Omitir por ahora</string>
+    <string name="setup_cta_start">Empezar</string>
+    <string name="setup_cta_continue">Continuar</string>
+    <string name="setup_model_title">Modelo de voz</string>
+    <string name="setup_model_ready">Whisper small está listo</string>
+    <string name="setup_model_available">Tiny funciona sin conexión</string>
+    <string name="setup_model_retry">Descarga interrumpida. Tiny funciona sin conexión.</string>
+    <string name="setup_model_downloading">Descargando · %1$d%%</string>
+
+    <!-- Páginas de ajustes -->
+    <string name="page_home">Hex</string>
+    <string name="page_dictation">Dictado</string>
+    <string name="page_keyboard">Teclado</string>
+    <string name="page_privacy">Privacidad</string>
+    <string name="page_experiments">Experimentos</string>
+    <string name="page_language">Idioma de dictado</string>
+    <string name="page_layout">Distribución del teclado</string>
+    <string name="page_models">Modelos de voz</string>
+    <string name="page_theme">Tema</string>
+    <string name="page_emojis">Emojis y paquetes</string>
+    <string name="page_sensory">Sensaciones y diseño</string>
+    <string name="page_learning">Aprendizaje</string>
+    <string name="page_ai_structuring">Estructuración IA</string>
+    <string name="page_ai_presets">Preajuste IA</string>
+    <string name="page_policy">Política de privacidad</string>
+    <string name="page_licences">Licencias de código abierto</string>
+
+    <!-- Ajustes: Inicio -->
+    <string name="home_setup_pending_one">Terminar configuración · %1$d paso</string>
+    <string name="home_setup_pending_other">Terminar configuración · %1$d pasos</string>
+    <string name="home_dictate">Dictar</string>
+    <string name="home_transcribing">Transcribiendo…</string>
+    <string name="home_structuring">Estructurando…</string>
+    <string name="home_finish_dictation">Terminar dictado</string>
+    <string name="home_keyboard_settings">Ajustes del teclado</string>
+    <string name="home_run_setup_again">Ejecutar configuración inicial</string>
+
+    <!-- Ajustes: Dictado -->
+    <string name="dictation_lowercase">Minúsculas</string>
+    <string name="dictation_lowercase_detail">Convierte todo a minúsculas</string>
+    <string name="dictation_format_lists">Formatear listas</string>
+    <string name="dictation_format_lists_detail">Di “primero, segundo” o “viñeta” para crear una lista</string>
+    <string name="dictation_spoken_punctuation">Puntuación dictada</string>
+    <string name="dictation_spoken_punctuation_detail">Di “coma” o “signo de interrogación” para insertar el signo</string>
+    <string name="dictation_vocabulary">Vocabulario personalizado</string>
+    <string name="dictation_vocabulary_detail">Escribe nombres y términos a tu manera</string>
+    <string name="dictation_vocabulary_hint">Un nombre o término por línea</string>
+    <string name="dictation_language_automatic_detail">Sigue la distribución del teclado o el idioma del teléfono</string>
+    <string name="dictation_layout_automatic_detail">Seguir el idioma de dictado</string>
+    <string name="dictation_end_with_period">Terminar con punto</string>
+    <string name="dictation_end_with_period_detail">Desactivado omite el punto final y mantiene ? y !</string>
+    <string name="dictation_translate">Traducir lo que digo</string>
+    <string name="dictation_translate_detail">Dicta en español y escribe en inglés</string>
+    <string name="dictation_ai_detail_empty">Estructura los dictados con OpenCode Go</string>
+    <string name="dictation_ai_detail_off">Desactivado · %1$s</string>
+    <string name="dictation_ai_detail_active">%1$s · %2$s</string>
+    <string name="dictation_model_title">Modelo de voz</string>
+    <string name="dictation_model_downloading">Descargando %1$s · %2$d%%</string>
+
+    <!-- Ajustes: Modelos -->
+    <string name="model_note_orukeet">Máxima precisión y velocidad · 25 idiomas · 671 MB (~1,4 GB RAM). Traducción y noruego usan Whisper.</string>
+    <string name="model_note_cohere">Experimental · 14 idiomas · 386 MB (~520 MB RAM) · dictado limpio. Traducción y noruego usan Whisper.</string>
+    <string name="model_note_whisper_small">Precisión equilibrada · 4 idiomas + traducción español a inglés · 190 MB (~344 MB RAM).</string>
+    <string name="model_note_whisper_tiny">Respaldo sin conexión incluido · 32 MB · menor uso de RAM.</string>
+    <string name="model_status_bundled">Incluido</string>
+    <string name="model_download_interrupted">Descarga interrumpida o poco espacio.</string>
+    <string name="model_download_button">Descargar (%1$s)</string>
+    <string name="model_retry_button">Reintentar descarga</string>
+    <string name="model_cancel_download">Cancelar descarga</string>
+    <string name="model_confirm_delete">¿Eliminar %1$s (%2$s)?</string>
+    <string name="model_in_use_check">✓ En uso</string>
+    <string name="model_footer_note">Todos los modelos de voz se ejecutan localmente en este dispositivo. Cuando se selecciona Orukeet o Cohere Transcribe 2 Nano, la traducción español-inglés y el noruego usan Whisper automáticamente.</string>
+
+    <!-- Ajustes: Estructuración IA y preajustes -->
+    <string name="ai_toggle_detail_ready">Estructura los dictados terminados mediante OpenCode Go</string>
+    <string name="ai_toggle_detail_missing_key">Guarda primero una API key de OpenCode Go abajo</string>
+    <string name="ai_share_context_title">Compartir texto circundante</string>
+    <string name="ai_share_context_detail">Desactivado por defecto. Envía hasta 360 caracteres censurados antes del cursor (sin tarjetas, tokens ni OTP) y etiquetas seguras de campo; nunca nombres de apps, contraseñas ni modo incógnito.</string>
+    <string name="ai_preset_header">Preajuste</string>
+    <string name="ai_preset_header_detail">Elige cómo se estructuran los dictados terminados</string>
+    <string name="ai_preset_auto_label">Contexto (Auto)</string>
+    <string name="ai_preset_auto_summary">Adapta el tono y los párrafos a la app activa</string>
+    <string name="ai_preset_structured_label">Limpio y párrafos</string>
+    <string name="ai_preset_structured_summary">Reestructura el habla con saltos de párrafo claros</string>
+    <string name="ai_preset_checklist_label">Notas y lista</string>
+    <string name="ai_preset_checklist_summary">Tareas - [ ] accionables y viñetas - concisas</string>
+    <string name="ai_preset_message_label">Mensaje rápido</string>
+    <string name="ai_preset_message_summary">Chat ágil y natural sin muletillas</string>
+    <string name="ai_preset_email_label">Correo / Formal</string>
+    <string name="ai_preset_email_summary">Párrafos cordiales y estructurados para correo</string>
+    <string name="ai_preset_prompt_label">Prompt IA</string>
+    <string name="ai_preset_prompt_summary">Objetivos, viñetas y detalles claros para IA</string>
+    <string name="ai_custom_instructions_title">Instrucciones personalizadas (opcional)</string>
+    <string name="ai_custom_instructions_detail">Máximo %1$d caracteres</string>
+    <string name="ai_custom_instructions_hint">ej. español conciso, tono directo</string>
+    <string name="ai_api_key_title">API key de OpenCode Go</string>
+    <string name="ai_api_key_saved">Guardada cifrada (%1$s)</string>
+    <string name="ai_api_key_empty">Almacenada cifrada en este dispositivo</string>
+    <string name="ai_api_key_hint_replace">Introduce una nueva API key para reemplazar</string>
+    <string name="ai_api_key_hint_paste">Pega tu API key…</string>
+    <string name="ai_model_title">Modelo</string>
+    <string name="ai_model_detail">OpenCode Go (/chat/completions)</string>
+    <string name="ai_custom_model_hint">ID de modelo personalizado…</string>
+    <string name="ai_test_connection">Probar conexión</string>
+    <string name="ai_testing">Probando…</string>
+    <string name="ai_test_connected">Conectado · %1$d ms · %2$s</string>
+    <string name="ai_privacy_note_with_context">Envía el texto dictado, hasta 360 caracteres censurados antes del cursor (sin tarjetas, tokens ni OTP) y etiquetas seguras de campo a opencode.ai por HTTPS cuando está activo. Los nombres de apps, el audio, las contraseñas y el modo incógnito nunca salen del dispositivo.</string>
+    <string name="ai_privacy_note_without_context">Solo el texto dictado y una categoría genérica del campo (como chat o correo; nunca nombres de apps, texto circundante, contraseñas ni campos sensibles o incógnito) se envían a opencode.ai por HTTPS cuando está activo. El audio, las contraseñas y el modo incógnito se quedan en este dispositivo.</string>
+
+    <!-- Ajustes: Teclado -->
+    <string name="keyboard_layout_follows_dictation">Sigue el dictado · %1$s</string>
+    <string name="keyboard_autocorrect">Autocorrección</string>
+    <string name="keyboard_autocorrect_detail">Corrige errores al pulsar espacio</string>
+    <string name="keyboard_glide_typing">Escritura deslizando</string>
+    <string name="keyboard_glide_typing_detail">Desliza entre letras para escribir</string>
+    <string name="keyboard_learn_from_typing">Aprender al escribir</string>
+    <string name="keyboard_learn_from_typing_detail">Mejora sugerencias de palabras y correos en este dispositivo</string>
+    <string name="keyboard_swear_words">Sugerir palabrotas</string>
+    <string name="keyboard_swear_words_detail">Los insultos discriminatorios nunca se sugieren</string>
+    <string name="keyboard_popups_title">Ventanas emergentes</string>
+    <string name="keyboard_popups_detail">Muestra la letra sobre tu dedo</string>
+    <string name="keyboard_haptics_title">Vibración</string>
+    <string name="keyboard_haptics_detail">Un toque ligero al pulsar una tecla</string>
+    <string name="keyboard_quick_data_title">Datos rápidos</string>
+    <string name="keyboard_quick_data_detail">Sugerencias fijadas de cédula, correo, cuenta o teléfono</string>
+    <string name="keyboard_quick_data_empty">Aún no hay datos fijados</string>
+    <string name="keyboard_quick_data_preset_id">Cédula</string>
+    <string name="keyboard_quick_data_preset_email">Correo</string>
+    <string name="keyboard_quick_data_preset_account">Cuenta</string>
+    <string name="keyboard_quick_data_preset_phone">Teléfono</string>
+    <string name="keyboard_learning_summary_counts">%1$d reglas · %2$d pendientes</string>
+    <string name="keyboard_learning_summary_default">Reglas y estilo en el dispositivo</string>
+    <string name="keyboard_gif_search_title">Búsqueda de GIF (KLIPY / GIPHY)</string>
+    <string name="keyboard_gif_search_summary">KLIPY: %1$s · GIPHY: %2$s</string>
+    <string name="keyboard_gif_key_custom">Clave propia guardada</string>
+    <string name="keyboard_gif_key_builtin">Integrada</string>
+    <string name="keyboard_gif_key_none">Sin configurar</string>
+    <string name="keyboard_gif_klipy_title">API key de KLIPY</string>
+    <string name="keyboard_gif_klipy_hint_replace">Introduce una nueva clave KLIPY para reemplazar</string>
+    <string name="keyboard_gif_klipy_hint_optional">API key de KLIPY opcional…</string>
+    <string name="keyboard_gif_giphy_title">API key de GIPHY</string>
+    <string name="keyboard_gif_giphy_hint_replace">Introduce una nueva clave GIPHY para reemplazar</string>
+    <string name="keyboard_gif_giphy_hint_optional">API key de GIPHY opcional…</string>
+    <string name="keyboard_gif_privacy_note">Las miniaturas se mantienen solo en RAM y nunca se guardan en disco. La búsqueda de GIF se desactiva en contraseñas y modo incógnito.</string>
+    <string name="keyboard_practice_hint">Probar teclado…</string>
+
+    <!-- Ajustes: Tema -->
+    <string name="theme_classic_note">Teclas en cajas, claro u oscuro automáticamente con el sistema</string>
+    <string name="theme_classic_card_subtitle">Sistema</string>
+    <string name="theme_bg_image_title">Imagen de fondo</string>
+    <string name="theme_bg_image_set">Guardada solo en esta app</string>
+    <string name="theme_bg_image_empty">Ninguna aún: fondo neutro</string>
+    <string name="theme_bg_image_remove">Quitar imagen</string>
+    <string name="theme_bg_image_failed">No se pudo leer esa imagen. Prueba con otra.</string>
+    <string name="theme_layer_opacity_title">Opacidad de la capa</string>
+    <string name="theme_layer_opacity_detail">Cuánto oscurece la capa sobre la imagen</string>
+    <string name="theme_key_style_title">Estilo de teclas</string>
+    <string name="theme_key_style_default">Predeterminado · %1$s</string>
+    <string name="theme_key_style_custom">Personalizado · %1$s</string>
+    <string name="theme_blur_title">Desenfoque de fondo</string>
+    <string name="theme_blur_detail">Intensidad del efecto esmerilado en superficies translúcidas</string>
+    <string name="theme_high_contrast_title">Alto contraste</string>
+    <string name="theme_high_contrast_detail">Letras e iconos en blanco o negro puro</string>
+    <string name="theme_flat_keys_note">Las teclas planas iluminan la letra que tocas en lugar de mostrar una ventana emergente.</string>
+    <string name="theme_color_target_glyph">Letras e iconos</string>
+    <string name="theme_color_target_accent">Acento</string>
+    <string name="theme_custom_colors_title">Colores personalizados</string>
+    <string name="theme_custom_colors_detail">Guardados por tema · %1$s</string>
+    <string name="theme_low_contrast_warning">Bajo contraste (%1$s:1): puede costar leer</string>
+    <string name="theme_reset_colors">Restablecer colores</string>
+
+    <!-- Ajustes: Aprendizaje -->
+    <string name="learning_toggle_detail">Mejora sugerencias de palabras, correos y correcciones en este dispositivo</string>
+    <string name="learning_consolidation_title">Consolidación IA</string>
+    <string name="learning_consolidation_detail_ready">Extrae alias de ASR y estilo de tus correcciones recientes</string>
+    <string name="learning_consolidation_detail_missing_key">Guarda primero una API key de OpenCode Go en Dictado › Estructuración IA</string>
+    <string name="learning_consolidate_now">Consolidar ahora</string>
+    <string name="learning_consolidating">Consolidando…</string>
+    <string name="learning_consolidated_one">1 regla consolidada</string>
+    <string name="learning_consolidated_other">%1$d reglas consolidadas</string>
+    <string name="learning_style_title">Perfil de estilo</string>
+    <string name="learning_style_detail">Aplicado al estructurar dictados con IA (máx. 320 caracteres)</string>
+    <string name="learning_style_hint">ej. Español conciso, saludos en minúsculas, sin exclamaciones…</string>
+    <string name="learning_tab_aliases">Alias ASR (%1$d)</string>
+    <string name="learning_tab_typing">Pares al escribir (%1$d)</string>
+    <string name="learning_tab_history">Historial (%1$d)</string>
+    <string name="learning_empty_aliases">Aún no hay alias de ASR aprendidos</string>
+    <string name="learning_empty_typing">Aún no hay pares de escritura aprendidos</string>
+    <string name="learning_empty_history">Aún no hay historial de correcciones</string>
+    <string name="learning_show_less">Mostrar menos</string>
+    <string name="learning_show_all">Mostrar todo (%1$d)</string>
+    <string name="learning_clear_all_title">Borrar todos los datos aprendidos</string>
+    <string name="learning_clear_all_cleared">Reglas, alias y estilo borrados</string>
+    <string name="learning_clear_all_detail">Elimina palabras, alias, perfil de estilo e historial de correcciones</string>
+    <string name="learning_clear_confirm_title">¿Borrar todos los datos de aprendizaje?</string>
+    <string name="learning_clear_confirm_body">Esto elimina tus palabras, correos, alias de ASR, perfil de estilo e historial de correcciones en este dispositivo.</string>
+    <string name="learning_clearing">Borrando…</string>
+
+    <!-- Ajustes: Privacidad -->
+    <string name="privacy_voice_title_ai">El habla se queda en este dispositivo</string>
+    <string name="privacy_voice_title_local">Voz y escritura se quedan en este dispositivo</string>
+    <string name="privacy_voice_detail_ai_context">El audio se queda en este dispositivo. La estructuración IA envía el texto dictado, hasta 360 caracteres censurados antes del cursor (sin tarjetas, tokens ni OTP) y etiquetas seguras de campo a opencode.ai; nunca nombres de apps, contraseñas ni modo incógnito.</string>
+    <string name="privacy_voice_detail_ai_no_context">El audio nunca sale de tu teléfono. La estructuración IA opcional envía solo el texto dictado y una categoría genérica de campo (como chat o correo; nunca nombres de apps, texto circundante, contraseñas ni modo incógnito) a opencode.ai.</string>
+    <string name="privacy_voice_detail_local">El audio de voz y el texto escrito nunca se suben</string>
+    <string name="privacy_history_title">Historial de escritura</string>
+    <string name="privacy_history_detail">Las palabras aprendidas, correos, alias de ASR y el perfil de estilo se quedan solo en este dispositivo, nunca incluyen contraseñas y pueden desactivarse o borrarse en Teclado › Aprendizaje</string>
+    <string name="privacy_gif_title">Búsqueda de GIF</string>
+    <string name="privacy_gif_detail">Las peticiones se hacen bajo demanda solo al abrir o buscar en la pestaña GIF (KLIPY o respaldo GIPHY). Las miniaturas se quedan en RAM, los archivos temporales se borran tras usarse y se bloquea en contraseñas, campos sensibles y modo incógnito.</string>
+    <string name="privacy_kitchen_title">Emoji Kitchen</string>
+    <string name="privacy_kitchen_detail">Las mezclas opcionales de stickers descargan imágenes PNG bajo demanda desde www.gstatic.com cuando está activo. Se desactiva en contraseñas, campos sensibles y modo incógnito. Los archivos temporales se borran tras compartir.</string>
+    <string name="privacy_emoji_packs_title">Paquetes de emojis fijados</string>
+    <string name="privacy_emoji_packs_detail">Las fuentes de emojis opcionales se descargan bajo demanda desde github.com y raw.githubusercontent.com con verificación exacta de tamaño y SHA-256 antes de instalarse.</string>
+    <string name="privacy_ai_bar_title">Barra IA de texto</string>
+    <string name="privacy_ai_bar_detail">Opcional. Envía solo el texto seleccionado o actual del editor a opencode.ai al pulsar una acción de reescritura. Se bloquea en contraseñas, campos sensibles y modo incógnito, y rechaza localmente patrones sensibles (tarjetas, tokens, OTP).</string>
+    <string name="privacy_learning_consolidation_title">Consolidación de aprendizaje</string>
+    <string name="privacy_learning_consolidation_detail">Opcional y desactivada por defecto. Envía pares recientes de correcciones censurados a opencode.ai solo cuando está activa o se ejecuta manualmente en Teclado › Aprendizaje.</string>
+
+    <!-- Ajustes: Experimentos -->
+    <string name="experiments_spatial_title">Autocorrección espacial</string>
+    <string name="experiments_spatial_detail_on">Usa el punto donde tocas para corregir errores</string>
+    <string name="experiments_spatial_detail_off">Activa Autocorrección en Teclado</string>
+</resources>

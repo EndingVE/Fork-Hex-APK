@@ -1,0 +1,133 @@
+<resources>
+    <!-- Ajustes Flagship Wave 2 (Emojis, Sensaciones, Snippets, Portapapeles). -->
+    <string name="flagship_entry_emojis_title">Emojis y paquetes</string>
+    <string name="flagship_entry_sensory_title">Sensaciones y diseño</string>
+    <string name="flagship_summary_number_row">Fila 1–0</string>
+    <string name="flagship_summary_emoji_cols">%1$s · %2$d cols · %3$d sp</string>
+    <string name="flagship_cols_pill">%1$d cols</string>
+    <string name="flagship_sp_pill">%1$d sp</string>
+
+    <!-- Snippets (;atajos) -->
+    <string name="flagship_snippets_title">Snippets (;atajos)</string>
+    <string name="flagship_snippets_subtitle">Expande atajos ;palabra al instante mientras escribes</string>
+    <string name="flagship_snippets_empty">Aún no tienes atajos personalizados</string>
+    <string name="flagship_snippets_trigger_hint">;atajo (ej. ;dir)</string>
+    <string name="flagship_snippets_expansion_hint">Texto completo a insertar…</string>
+    <string name="flagship_snippets_trigger_invalid">Usa 2–24 caracteres (letras a–z, números o _)</string>
+    <string name="flagship_snippets_trigger_preview">Se activará al escribir ;%1$s</string>
+    <string name="flagship_snippets_add">Agregar</string>
+    <string name="flagship_snippets_delete">Eliminar</string>
+    <string name="flagship_snippets_quick_data_note">Tus Datos rápidos también se expanden al escribir ;cedula, ;correo, ;cuenta o ;telefono.</string>
+
+    <!-- Portapapeles inteligente -->
+    <string name="flagship_clipboard_title">Portapapeles inteligente</string>
+    <string name="flagship_clipboard_summary">Fijados: %1$d · Recientes: %2$d</string>
+    <string name="flagship_clipboard_privacy">Recientes solo en RAM, se borran tras 60 min; contraseñas y clips sensibles se ignoran automáticamente</string>
+    <string name="flagship_clipboard_clear_recents">Borrar recientes</string>
+    <string name="flagship_clipboard_clear_pinned">Borrar fijados</string>
+    <string name="flagship_clipboard_confirm_pinned_title">¿Borrar todos los clips fijados?</string>
+    <string name="flagship_clipboard_confirm_pinned_body">Se eliminarán los %1$d clips guardados de este dispositivo.</string>
+    <string name="flagship_clipboard_cancel">Cancelar</string>
+    <string name="flagship_clipboard_recents_cleared">Recientes borrados</string>
+    <string name="flagship_clipboard_pinned_cleared">Fijados borrados</string>
+
+    <!-- Página: Emojis y paquetes -->
+    <string name="flagship_emojis_preview_title">Vista previa en vivo</string>
+    <string name="flagship_emojis_preview_fallback">Mostrando fuente del sistema hasta instalar el paquete seleccionado</string>
+    <string name="flagship_emojis_ergonomics_title">Cuadrícula y tamaño</string>
+    <string name="flagship_emojis_columns_title">Columnas</string>
+    <string name="flagship_emojis_columns_note">Cantidad de emojis por fila en el panel</string>
+    <string name="flagship_emojis_size_title">Tamaño</string>
+    <string name="flagship_emojis_size_note">Tamaño visual de cada emoji (sp)</string>
+    <string name="flagship_emojis_kitchen_title">Emoji Kitchen</string>
+    <string name="flagship_emojis_kitchen_note">Muestra mezclas de stickers combinando 2 emojis al escribir</string>
+    <string name="flagship_emojis_packs_title">Paquetes de emojis</string>
+    <string name="flagship_emojis_packs_note">Toca un paquete instalado para activarlo en el teclado</string>
+    <string name="flagship_emojis_download">Descargar</string>
+    <string name="flagship_emojis_cancel">Cancelar</string>
+    <string name="flagship_emojis_delete">Eliminar</string>
+    <string name="flagship_emojis_installed">Instalado</string>
+    <string name="flagship_emojis_active">Activo</string>
+    <string name="flagship_emojis_custom_title">Importar fuente .ttf / .otf propia</string>
+    <string name="flagship_emojis_custom_note">Compatible con fuentes a color OpenType (COLR/CPAL, CBDT/CBLC o sbix)</string>
+    <string name="flagship_emojis_custom_import">Elegir archivo .ttf / .otf</string>
+    <string name="flagship_emojis_custom_importing">Validando fuente…</string>
+    <string name="flagship_emojis_custom_use">Usar fuente propia</string>
+    <string name="flagship_emojis_custom_remove">Quitar fuente</string>
+    <string name="flagship_emojis_custom_installed">Fuente personalizada instalada</string>
+    <string name="flagship_emojis_custom_imported">Fuente importada</string>
+    <string name="flagship_emojis_custom_imported_tables">Fuente importada (%1$s)</string>
+
+    <!-- Catálogo de paquetes de emojis -->
+    <string name="emoji_pack_system_label">Sistema</string>
+    <string name="emoji_pack_system_subtitle">Fuente de Android</string>
+    <string name="emoji_pack_system_license">Sistema</string>
+    <string name="emoji_pack_tossface_subtitle">Estilo limpio tipo iOS · 6 MB</string>
+    <string name="emoji_pack_fluent_subtitle">Microsoft Fluent · 88 MB</string>
+    <string name="emoji_pack_noto_subtitle">Google COLRv1 · 25 MB</string>
+    <string name="emoji_pack_twemoji_subtitle">Ligero y nítido · 1.5 MB</string>
+    <string name="emoji_pack_custom_label">Fuente .ttf propia</string>
+    <string name="emoji_pack_custom_subtitle">Importa AppleColorEmoji u otro .ttf</string>
+    <string name="emoji_pack_custom_license">Archivo del usuario</string>
+
+    <!-- Errores de EmojiFontStore -->
+    <string name="emoji_err_download_failed">Error al descargar el paquete</string>
+    <string name="emoji_err_target_unavailable">Directorio de destino no disponible</string>
+    <string name="emoji_err_mkdir_fonts">No se pudo preparar la carpeta de fuentes</string>
+    <string name="emoji_err_open_file">No se pudo abrir el archivo seleccionado</string>
+    <string name="emoji_err_size_limit">La fuente supera el límite de 120 MB</string>
+    <string name="emoji_err_empty_file">El archivo está vacío</string>
+    <string name="emoji_err_svg_unsupported">Fuente OpenType-SVG no compatible con Android (requiere COLR/CPAL, CBDT/CBLC o sbix)</string>
+    <string name="emoji_err_invalid_color_font">El archivo no es una fuente OpenType de emojis a color válida</string>
+    <string name="emoji_err_corrupt_font">Archivo de fuente corrupto o ilegible</string>
+    <string name="emoji_err_import_failed">Error al importar la fuente</string>
+    <string name="emoji_err_mkdir_downloads">No se pudo crear la carpeta de descargas</string>
+    <string name="emoji_err_no_dest">Paquete sin destino</string>
+    <string name="emoji_err_low_space">Espacio insuficiente en el dispositivo</string>
+    <string name="emoji_err_pack_too_large">El paquete supera el tamaño permitido</string>
+    <string name="emoji_err_incompatible_font">Fuente incompatible: no contiene tablas de emoji a color</string>
+    <string name="emoji_err_network">Error de red al descargar</string>
+    <string name="emoji_err_empty_download">Descarga vacía</string>
+    <string name="emoji_err_size_mismatch">Tamaño del paquete no coincide con el esperado</string>
+    <string name="emoji_err_missing_sha256">Paquete sin firma SHA-256 verificable</string>
+    <string name="emoji_err_sha256_mismatch">La verificación SHA-256 del paquete falló</string>
+
+    <!-- Página: Sensaciones y diseño -->
+    <string name="flagship_sensory_haptics_title">Háptica avanzada</string>
+    <string name="flagship_sensory_haptics_note">Toca un nivel para sentir una prueba en vivo</string>
+    <string name="flagship_sensory_sound_title">Sonido mecánico</string>
+    <string name="flagship_sensory_sound_note">Audio sintetizado local · toca un perfil para escucharlo</string>
+    <string name="flagship_sensory_sound_system_note">Usa el sonido y volumen de teclas del sistema</string>
+    <string name="flagship_sensory_volume_title">Volumen de teclas</string>
+    <string name="flagship_sensory_effects_title">Efectos visuales y teclas</string>
+    <string name="flagship_sensory_liquid_glass_title">Liquid Glass reactivo</string>
+    <string name="flagship_sensory_liquid_glass_note">Halo especular sutil que sigue el dedo al escribir o deslizar</string>
+    <string name="flagship_sensory_key_spring_title">Micro-resortes de teclas</string>
+    <string name="flagship_sensory_key_spring_note">Compresión táctil suave al pulsar keycaps</string>
+    <string name="flagship_sensory_key_font_title">Fuente de teclas</string>
+    <string name="flagship_sensory_key_font_note">Tipografía de letras y símbolos en el teclado</string>
+    <string name="flagship_sensory_layout_title">Ergonomía de pantalla grande</string>
+    <string name="flagship_sensory_number_row_title">Fila de números dedicada</string>
+    <string name="flagship_sensory_number_row_note">Muestra 1–0 encima de las letras</string>
+    <string name="flagship_sensory_one_handed_title">Modo una mano</string>
+    <string name="flagship_sensory_one_handed_note">Alinea el teclado para alcanzar todas las teclas con el pulgar</string>
+
+    <!-- Etiquetas de enums sensoriales -->
+    <string name="sensory_haptic_off">No</string>
+    <string name="sensory_haptic_system">Sistema</string>
+    <string name="sensory_haptic_light">Suave</string>
+    <string name="sensory_haptic_medium">Media</string>
+    <string name="sensory_haptic_strong">Fuerte</string>
+    <string name="sensory_sound_off">No</string>
+    <string name="sensory_sound_system">Sistema</string>
+    <string name="sensory_sound_thock">Thock</string>
+    <string name="sensory_sound_soft_click">Clic suave</string>
+    <string name="sensory_sound_typewriter">Máquina</string>
+    <string name="sensory_font_inter">Inter</string>
+    <string name="sensory_font_rounded">Redonda</string>
+    <string name="sensory_font_mono">Mono</string>
+    <string name="sensory_font_system">Sistema</string>
+    <string name="sensory_onehanded_off">Ancho completo</string>
+    <string name="sensory_onehanded_left">Izquierda</string>
+    <string name="sensory_onehanded_right">Derecha</string>
+</resources>
