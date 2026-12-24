@@ -240,10 +240,10 @@ internal class TypingWord(
         if (token.drop(1).any { it.isUpperCase() } && !allCaps) return null
         if (lower in shorthand) return null
         if (model.index(lower) < 0) learned?.correctionTarget(model.language, token)?.takeUnless(::blocked)?.let { return matchCase(token, it) }
-        if (learned?.isLearned(model.language, token) == true) return null
         // A word the same letters spell with an apostrophe or an accent, or one that sounds alike,
         // chosen by the word before when it says so clearly ("yes id" -> "yes I'd", "the id" stays).
-        if (!allCaps && '\'' !in token) ContextWords.choice(model, token, previousText, null, sentenceStart)
+        val ctxPrev = previousText ?: if (model.language == "es" && before.trimEnd().endsWith('¿')) "¿" else null
+        if (!allCaps && '\'' !in token) ContextWords.choice(model, token, ctxPrev, null, sentenceStart)
             ?.takeUnless(::blocked)?.let { return it }
         if (model.language == "en") {
             englishFixes[lower]?.takeUnless(::blocked)?.let { return if (allCaps) {
@@ -251,6 +251,10 @@ internal class TypingWord(
             } else cased(it) }
         }
         if (allCaps || !spatial) return null
+        // Protect learned words outside the bundled dictionary from spatial typo decoding without
+        // suppressing dictionary words, English fixes, context choices, or capitalized names.
+        if (model.index(lower) < 0 && capitalised(token) == null &&
+            learned?.isLearned(model.language, token) == true) return null
         // A name, day or place typed in lowercase takes its capital ("mary" -> "Mary"), and so does a
         // German noun ("haus" -> "Haus"), as the capitals list beside the model says.
         val fix = decision().replace?.takeUnless { learned?.isDemoted(model.language, it) == true }?.let {
@@ -323,6 +327,7 @@ internal class TypingWord(
         if (text == text.uppercase() && text != text.lowercase() && !text.startsWith("I'")) return null
         val rest = before.dropLast(text.length + 1)
         val prev = previousWord(rest).takeIf { it.isNotEmpty() }
+            ?: if (model.language == "es" && rest.trimEnd().endsWith('¿')) "¿" else null
         val choice = ContextWords.choice(model, text, prev, next.substringBefore(' ').lowercase(), startsSentence(rest)) ?: return null
         return choice.takeUnless { model.neverSuggest.blocks(it.lowercase(), suggestSwearWords, model.context(prev.orEmpty())) }
     }

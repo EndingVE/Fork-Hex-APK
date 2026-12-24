@@ -249,6 +249,7 @@ class NeverSuggestTest {
                 }
                 out.append(c); reset(out.toString())
             } else if (c == '\'') { explicit("'"); out.append(c) }
+            else if (c == '¿') { out.append(c); reset(out.toString()) }
             else { tap(g, c); out.append(c) }
         }
         return out.toString()
@@ -503,7 +504,9 @@ class NeverSuggestTest {
         assertEquals("el libro ", word("es").typed(es, "el libro "))
         assertEquals("ella está bien ", word("es").typed(es, "ella esta bien "))
         assertEquals("esta noche ", word("es").typed(es, "esta noche "))
-        assertEquals("cómo está ", word("es").typed(es, "como esta "))
+        assertEquals("¿cómo está ", word("es").typed(es, "¿como esta "))
+        assertEquals("como esta casa ", word("es").typed(es, "como esta casa "))
+        assertEquals("como te dije ", word("es").typed(es, "como te dije "))
         assertEquals("como siempre ", word("es").typed(es, "como siempre "))
     }
 

@@ -25,8 +25,8 @@ internal class FlowDecoder(
         val cost: Double,
         val lastKeyCode: Int,
     )
-    private data class RawCandidate(val text: String, val lmCost: Double, val isUser: Boolean)
-    private data class EndpointWord(val order: Int, val text: String, val count: Int)
+    private data class RawCandidate(val text: String, val beamCost: Double, val lmCost: Double, val isUser: Boolean)
+    private data class EndpointWord(val order: Int, val text: String)
     private data class EndpointIndex(val keyCodes: Set<Int>, val buckets: HashMap<Long, ArrayList<EndpointWord>>)
 
     private val lmWeight = if (model.language == "en") 0.45 else 0.40
@@ -50,26 +50,31 @@ internal class FlowDecoder(
         if (path.size < 2 || grid.pitchX <= 0.0 || grid.pitchY <= 0.0) return emptyList()
 
         // 1. Normalize key centres and resample user path into normalized (pitchX, pitchY) units
-        val keyNorm = HashMap<Int, NormPt>(grid.centres.size)
+        val alphaSize = model.alphabet + 1
+        val keyNorm = arrayOfNulls<NormPt>(alphaSize)
         val baseCodes = ArrayList<Int>(grid.centres.size)
-        val keyVariants = HashMap<Int, IntArray>() // baseCode -> all model codes sharing that physical key
+        val keyCodes = HashSet<Int>(grid.centres.size * 2)
         for ((ch, pt) in grid.centres) {
             val code = model.code(ch)
             if (code != 0) {
+                if (keyNorm[code] == null) {
+                    baseCodes.add(code)
+                    keyCodes.add(code)
+                }
                 keyNorm[code] = NormPt(pt.x / grid.pitchX, pt.y / grid.pitchY)
-                baseCodes.add(code)
             }
         }
         if (baseCodes.isEmpty()) return emptyList()
 
-        val variantLists = HashMap<Int, ArrayList<Int>>()
+        val variantLists = arrayOfNulls<ArrayList<Int>>(alphaSize)
         for (code in baseCodes) variantLists[code] = ArrayList<Int>(3).apply { add(code) }
         for (code in 1..model.alphabet) {
-            if (code in keyNorm) continue
+            if (keyNorm[code] != null) continue
             val base = model.bases[code]
-            if (base in keyNorm) variantLists[base]?.add(code)
+            if (keyNorm[base] != null) variantLists[base]?.add(code)
         }
-        for ((base, list) in variantLists) keyVariants[base] = list.toIntArray()
+        val keyVariants = arrayOfNulls<IntArray>(alphaSize)
+        for (base in baseCodes) keyVariants[base] = variantLists[base]!!.toIntArray()
 
         val normPath = resample(path.map { NormPt(it.x / grid.pitchX, it.y / grid.pitchY) }, RESAMPLE_N)
         if (normPath.size < 2) return emptyList()
@@ -79,26 +84,28 @@ internal class FlowDecoder(
         val corners = countCorners(normPath)
 
         // Start & end key candidates
-        val startKeys = baseCodes.sortedBy { dist(startPt, keyNorm.getValue(it)) }.take(4)
-        val endKeys = baseCodes.filter { dist(endPt, keyNorm.getValue(it)) <= MAX_END_DIST }
-            .sortedBy { dist(endPt, keyNorm.getValue(it)) }.take(5).toSet()
-        if (endKeys.isEmpty()) return emptyList()
+        val startKeys = baseCodes.sortedBy { dist(startPt, keyNorm[it]!!) }.take(4)
+        val endKeyList = baseCodes.filter { dist(endPt, keyNorm[it]!!) <= MAX_END_DIST }
+            .sortedBy { dist(endPt, keyNorm[it]!!) }.take(5)
+        if (endKeyList.isEmpty()) return emptyList()
+        val isEndKey = BooleanArray(alphaSize)
+        for (ek in endKeyList) isEndKey[ek] = true
 
         // Precompute distance from each path index to each physical key
-        val keyDist = HashMap<Int, DoubleArray>(baseCodes.size)
+        val keyDist = arrayOfNulls<DoubleArray>(alphaSize)
         for (k in baseCodes) {
-            val kp = keyNorm.getValue(k)
-            val arr = DoubleArray(m) { i -> dist(normPath[i], kp) }
-            keyDist[k] = arr
+            val kp = keyNorm[k]!!
+            keyDist[k] = DoubleArray(m) { i -> dist(normPath[i], kp) }
         }
 
         // 2. Beam search over TypingModel lexicon
+        val apostrophe = model.apostrophe
         val rawFound = HashMap<String, RawCandidate>()
         var beam = ArrayList<BeamState>(BEAM_WIDTH)
         for (sk in startKeys) {
-            val d0 = keyDist.getValue(sk)[0]
+            val d0 = keyDist[sk]!![0]
             if (d0 > MAX_START_DIST) continue
-            for (c in keyVariants.getValue(sk)) {
+            for (c in keyVariants[sk]!!) {
                 val child = model.child(0, model.size, 0, c)
                 if (child != 0L) {
                     val accentPen = if (c == sk) 0.0 else ACCENT_STEP_PENALTY
@@ -112,14 +119,17 @@ internal class FlowDecoder(
             if (beam.isEmpty()) break
             // Collect complete words at current depth
             for (s in beam) {
-                if (s.pathIdx >= m - 6 && s.lastKeyCode in endKeys && model.length(s.lo) == depth) {
+                if (s.pathIdx >= m - 6 && isEndKey[s.lastKeyCode] && model.length(s.lo) == depth) {
                     if (!model.neverSuggest.blocks(s.lo, swears, previous)) {
                         val text = model.text(s.lo)
                         val lm = model.languageCost(previous, s.lo) - (learned?.unigramBonus(model.language, text) ?: 0.0) -
                             (learned?.bigramBonus(model.language, previousText, text) ?: 0.0) +
                             (learned?.demotionPenalty(model.language, text) ?: 0.0)
                         val prev = rawFound[text]
-                        if (prev == null || lm < prev.lmCost) rawFound[text] = RawCandidate(text, lm, isUser = false)
+                        val score = s.cost + lmWeight * lm
+                        if (prev == null || score < prev.beamCost + lmWeight * prev.lmCost) {
+                            rawFound[text] = RawCandidate(text, s.cost, lm, isUser = false)
+                        }
                     }
                 }
             }
@@ -127,17 +137,24 @@ internal class FlowDecoder(
             val nextBeam = ArrayList<BeamState>(BEAM_WIDTH * 2)
             for (s in beam) {
                 // Option A: double letter (stay on same physical key)
-                for (c in keyVariants.getValue(s.lastKeyCode)) {
+                for (c in keyVariants[s.lastKeyCode]!!) {
                     val child = model.child(s.lo, s.hi, depth, c)
                     if (child != 0L) {
                         nextBeam.add(BeamState((child ushr 32).toInt(), child.toInt(), s.pathIdx, s.cost + DOUBLE_LETTER_COST, s.lastKeyCode))
                     }
                 }
-                // Option B: advance along path to a nearby physical key
+                // Option B: free apostrophe transition at depth > 0 (mirroring SpatialDecoder)
+                if (apostrophe != 0) {
+                    val child = model.child(s.lo, s.hi, depth, apostrophe)
+                    if (child != 0L) {
+                        nextBeam.add(BeamState((child ushr 32).toInt(), child.toInt(), s.pathIdx, s.cost, s.lastKeyCode))
+                    }
+                }
+                // Option C: advance along path to a nearby physical key
                 if (s.pathIdx < m - 1) {
                     for (k in baseCodes) {
                         if (k == s.lastKeyCode) continue
-                        val dists = keyDist.getValue(k)
+                        val dists = keyDist[k]!!
                         var bestT = -1
                         var bestD = MAX_STEP_DIST
                         var entered = false
@@ -150,7 +167,7 @@ internal class FlowDecoder(
                             }
                         }
                         if (bestT < 0) continue
-                        for (c in keyVariants.getValue(k)) {
+                        for (c in keyVariants[k]!!) {
                             val child = model.child(s.lo, s.hi, depth, c)
                             if (child != 0L) {
                                 val accentPen = if (c == k) 0.0 else ACCENT_STEP_PENALTY
@@ -169,13 +186,13 @@ internal class FlowDecoder(
         }
         // Final depth check
         for (s in beam) {
-            if (s.pathIdx >= m - 4 && s.lastKeyCode in endKeys && model.length(s.lo) == maxDepth) {
+            if (s.pathIdx >= m - 4 && isEndKey[s.lastKeyCode] && model.length(s.lo) == maxDepth) {
                 if (!model.neverSuggest.blocks(s.lo, swears, previous)) {
                     val text = model.text(s.lo)
                     val lm = model.languageCost(previous, s.lo) - (learned?.unigramBonus(model.language, text) ?: 0.0) -
                         (learned?.bigramBonus(model.language, previousText, text) ?: 0.0) +
                         (learned?.demotionPenalty(model.language, text) ?: 0.0)
-                    rawFound.putIfAbsent(text, RawCandidate(text, lm, isUser = false))
+                    rawFound.putIfAbsent(text, RawCandidate(text, s.cost, lm, isUser = false))
                 }
             }
         }
@@ -183,34 +200,54 @@ internal class FlowDecoder(
         // Also include matching PersonalWords and LearnedModel words whose start & end keys match.
         // Endpoint indexes keep those scans out of the per-glide hot path without changing which
         // words reach DTW or their original ordering.
-        val startKeySet = startKeys.take(3).toSet()
-        val keyCodes = keyNorm.keys.toSet()
+        val startKeyList = startKeys.take(3)
         personal?.let { pw ->
             val index = personalEndpointIndex(pw, keyNorm, keyCodes)
-            for (word in matchingEndpointWords(index, startKeySet, endKeys)) {
-                rawFound[word.text] = RawCandidate(word.text, USER_LM_COST, isUser = true)
+            for (word in matchingEndpointWords(index, startKeyList, endKeyList)) {
+                rawFound[word.text] = RawCandidate(word.text, 0.0, USER_LM_COST, isUser = true)
             }
         }
         learned?.let { lm ->
             val index = learnedEndpointIndex(lm, keyNorm, keyCodes)
-            for (word in matchingEndpointWords(index, startKeySet, endKeys)) {
-                val bonus = minOf(4.5, 0.7 * kotlin.math.ln(1.0 + word.count))
+            for (word in matchingEndpointWords(index, startKeyList, endKeyList)) {
+                val bonus = lm.unigramBonus(model.language, word.text)
                 val lmCost = (USER_LM_COST - bonus).coerceAtLeast(1.5)
                 val existing = rawFound[word.text]
                 if (existing == null || lmCost < existing.lmCost) {
-                    rawFound[word.text] = RawCandidate(word.text, lmCost, isUser = true)
+                    rawFound[word.text] = RawCandidate(word.text, 0.0, lmCost, isUser = true)
                 }
             }
         }
 
         if (rawFound.isEmpty()) return emptyList()
 
+        // Cap model candidates before DTW so worst-case paths stay bounded while preserving user words.
+        val dtwCandidates = if (rawFound.size > MAX_DTW_CANDIDATES) {
+            val modelCands = ArrayList<RawCandidate>(rawFound.size)
+            val userCands = ArrayList<RawCandidate>()
+            for (c in rawFound.values) {
+                if (c.isUser) userCands.add(c) else modelCands.add(c)
+            }
+            if (modelCands.size > MAX_DTW_CANDIDATES) {
+                modelCands.sortBy { it.beamCost + lmWeight * it.lmCost }
+                ArrayList<RawCandidate>(MAX_DTW_CANDIDATES + userCands.size).apply {
+                    addAll(modelCands.subList(0, MAX_DTW_CANDIDATES))
+                    addAll(userCands)
+                }
+            } else {
+                rawFound.values
+            }
+        } else {
+            rawFound.values
+        }
+
         // 3. Exact DTW / shape rescoring on candidates
-        val scored = ArrayList<Candidate>(rawFound.size)
-        for (cand in rawFound.values) {
+        val scored = ArrayList<Candidate>(dtwCandidates.size)
+        for (cand in dtwCandidates) {
             val idealPts = ArrayList<NormPt>(cand.text.length)
             var ok = true
             for (ch in cand.text) {
+                if (ch == '\'' || ch == '\u2019') continue
                 val b = baseOfChar(ch, keyNorm)
                 val kp = keyNorm[b]
                 if (kp == null) { ok = false; break }
@@ -238,27 +275,26 @@ internal class FlowDecoder(
         return out
     }
 
-    private fun baseOfChar(ch: Char, keyNorm: Map<Int, NormPt>): Int {
+    private fun baseOfChar(ch: Char, keyNorm: Array<NormPt?>): Int {
         val c = model.code(ch.lowercaseChar())
-        return if (c == 0) 0 else if (c in keyNorm) c else model.bases[c]
+        return if (c == 0) 0 else if (keyNorm[c] != null) c else model.bases[c]
     }
 
     private fun endpointKey(first: Int, last: Int) = (first.toLong() shl 32) or (last.toLong() and 0xffffffffL)
 
-    private fun buildEndpointIndex(words: List<Pair<String, Int>>, keyNorm: Map<Int, NormPt>, keyCodes: Set<Int>): EndpointIndex {
+    private fun buildEndpointIndex(words: List<String>, keyNorm: Array<NormPt?>, keyCodes: Set<Int>): EndpointIndex {
         val buckets = HashMap<Long, ArrayList<EndpointWord>>()
-        words.forEachIndexed { order, item ->
-            val text = item.first
+        words.forEachIndexed { order, text ->
             if (text.length < 2) return@forEachIndexed
             val first = baseOfChar(text.first(), keyNorm)
             val last = baseOfChar(text.last(), keyNorm)
             if (first == 0 || last == 0) return@forEachIndexed
-            buckets.getOrPut(endpointKey(first, last)) { ArrayList() }.add(EndpointWord(order, text, item.second))
+            buckets.getOrPut(endpointKey(first, last)) { ArrayList() }.add(EndpointWord(order, text))
         }
         return EndpointIndex(keyCodes, buckets)
     }
 
-    private fun matchingEndpointWords(index: EndpointIndex, startKeys: Set<Int>, endKeys: Set<Int>): List<EndpointWord> {
+    private fun matchingEndpointWords(index: EndpointIndex, startKeys: List<Int>, endKeys: List<Int>): List<EndpointWord> {
         val out = ArrayList<EndpointWord>()
         for (first in startKeys) for (last in endKeys) {
             index.buckets[endpointKey(first, last)]?.let(out::addAll)
@@ -266,12 +302,12 @@ internal class FlowDecoder(
         return out.sortedBy { it.order }
     }
 
-    private fun personalEndpointIndex(pw: PersonalWords, keyNorm: Map<Int, NormPt>, keyCodes: Set<Int>): EndpointIndex =
+    private fun personalEndpointIndex(pw: PersonalWords, keyNorm: Array<NormPt?>, keyCodes: Set<Int>): EndpointIndex =
         synchronized(endpointCacheLock) {
             var index = personalIndex
             if (personalIndexOwner !== pw || index?.keyCodes != keyCodes) {
-                val words = ArrayList<Pair<String, Int>>(pw.size)
-                for (i in 0 until pw.size) words.add(pw.text(i) to 0)
+                val words = ArrayList<String>(pw.size)
+                for (i in 0 until pw.size) words.add(pw.text(i))
                 index = buildEndpointIndex(words, keyNorm, keyCodes)
                 personalIndexOwner = pw
                 personalIndex = index
@@ -279,12 +315,12 @@ internal class FlowDecoder(
             index!!
         }
 
-    private fun learnedEndpointIndex(lm: LearnedModel, keyNorm: Map<Int, NormPt>, keyCodes: Set<Int>): EndpointIndex =
+    private fun learnedEndpointIndex(lm: LearnedModel, keyNorm: Array<NormPt?>, keyCodes: Set<Int>): EndpointIndex =
         synchronized(endpointCacheLock) {
             var index = learnedIndex
             if (learnedIndexOwner !== lm || learnedIndexRevision != lm.lexiconRevision || index?.keyCodes != keyCodes) {
                 val copiedRevision = lm.lexiconRevision
-                val activeWords = lm.allWords(model.language).filter { (w, _) -> !lm.isDemoted(model.language, w) }
+                val activeWords = lm.activeWords(model.language)
                 index = buildEndpointIndex(activeWords, keyNorm, keyCodes)
                 learnedIndexOwner = lm
                 learnedIndexRevision = copiedRevision
@@ -400,6 +436,7 @@ internal class FlowDecoder(
     private companion object {
         const val RESAMPLE_N = 28
         const val BEAM_WIDTH = 64
+        const val MAX_DTW_CANDIDATES = 40
         const val MAX_WORD_LEN = 20
         const val MAX_START_DIST = 1.35
         const val MAX_END_DIST = 1.35

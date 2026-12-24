@@ -241,18 +241,29 @@ internal class SpatialDecoder(val model: TypingModel) {
             readings.add(Reading(text, spatial + lmWeight * (model.languageCost(previous, w) -
                 learnedBonus(text)), model.frequencyCost(w)))
         }
-        // A learned spelling absent from the bundled lexicon can still be what the taps meant. Its
-        // letters must match the taps exactly; frequency on this device supplies its language score.
+        // A learned spelling absent from the bundled lexicon can still be what the taps meant. Score
+        // spatial distance across all matching-length learned words before taking the best 12,
+        // skipping demoted entries and words already proposed by the model.
+        val seenModelWords = readings.mapTo(HashSet(readings.size)) { it.text.lowercase() }
         learned?.wordsOfLength(model.language, typed.length).orEmpty().asSequence()
-            .filter { (w, _) -> !w.equals(typed, ignoreCase = true) && w.all { model.code(it.lowercaseChar()) != 0 } }
-            .take(12).forEach { (w, count) ->
+            .filter { (w, _) ->
+                val lower = w.lowercase()
+                !w.equals(typed, ignoreCase = true) &&
+                    lower !in seenModelWords &&
+                    learned?.isDemoted(model.language, lower) != true &&
+                    w.all { model.code(it.lowercaseChar()) != 0 }
+            }
+            .mapNotNull { (w, count) ->
                 var spatial = 0.0
                 for (i in w.indices) spatial += taps[i].cost[model.code(w[i].lowercaseChar())]
-                if (spatial.isFinite()) {
-                    val bonus = learnedBonus(w)
-                    val language = USER_WORD_COST - bonus
-                    readings.add(Reading(w, spatial + lmWeight * language, (USER_WORD_COST * 8 - count).toInt().coerceAtLeast(1)))
-                }
+                if (spatial.isFinite()) Triple(w, count, spatial) else null
+            }
+            .sortedBy { it.third }
+            .take(12)
+            .forEach { (w, count, spatial) ->
+                val bonus = learnedBonus(w)
+                val language = USER_WORD_COST - bonus
+                readings.add(Reading(w, spatial + lmWeight * language, (USER_WORD_COST * 8 - count).toInt().coerceAtLeast(1)))
             }
         if (personal != null) for ((w, spatial) in search(taps, 0, taps.size, 1, swears, previous, personal).sortedWith(spatialOrder).take(3))
             if (w != yours) readings.add(Reading(personal.text(w), spatial + lmWeight * USER_WORD_COST, (USER_WORD_COST * 8).toInt()))

@@ -90,7 +90,8 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
     }
     // Binary-search the mapped lexicon. Only the first three levels of boundaries are cached;
     // there is no in-memory copy of the word list.
-    private val shallow = HashMap<Int, IntArray>()
+    private val shallow = java.util.concurrent.ConcurrentHashMap<Int, IntArray>()
+    private val cacheLock = Any()
     override fun child(lo: Int, hi: Int, depth: Int, c: Int): Long {
         val a: Int; val b: Int
         if (hi - lo == 1) return if (byte(lo, depth) == c) (lo.toLong() shl 32) or hi.toLong() else 0
@@ -134,7 +135,10 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
     fun completionsAfter(prefix: String, previous: Int, swears: Boolean): IntArray {
         if (prefix.length != 1) return completionsAfterUncached(prefix, previous, swears)
         val key = Prefix(prefix, swears, neverSuggest.restrictedContext(previous))
-        return completionAfterCache.getOrPut(key) { completionsAfterUncached(prefix, previous, swears) }
+        synchronized(cacheLock) { completionAfterCache[key] }?.let { return it }
+        val computed = completionsAfterUncached(prefix, previous, swears)
+        synchronized(cacheLock) { completionAfterCache[key] = computed }
+        return computed
     }
     private fun completionsAfterUncached(prefix: String, previous: Int, swears: Boolean): IntArray {
         if (prefix.length !in 1..3) return IntArray(0)
@@ -177,8 +181,11 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
      * (iOS TypingDecoderModel.continuations): null when no word starts with it, or every one ends
      * there. The word start's, the costliest (every word), and the last prefix's are kept. */
     fun continuations(prefix: String): DoubleArray? {
-        if (prefix.isEmpty()) wordStart?.let { return it }
-        lastContinuation?.let { if (it.first == prefix) return it.second }
+        if (prefix.isEmpty()) {
+            synchronized(cacheLock) { wordStart }?.let { return it }
+        } else {
+            synchronized(cacheLock) { lastContinuation }?.let { if (it.first == prefix) return it.second }
+        }
         val r = range(prefix)
         val mass = if (r == 0L) null else {
             val depth = prefix.length
@@ -192,7 +199,9 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
             }
             out.takeIf { any }
         }
-        if (prefix.isEmpty()) wordStart = mass else lastContinuation = prefix to mass
+        synchronized(cacheLock) {
+            if (prefix.isEmpty()) wordStart = mass else lastContinuation = prefix to mass
+        }
         return mass
     }
     private fun range(prefix: String): Long {
@@ -257,7 +266,10 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
     }
     fun completions(prefix: String, swears: Boolean, previous: Int): IntArray {
         val key = Prefix(prefix, swears, neverSuggest.restrictedContext(previous))
-        return prefixCache.getOrPut(key) { rankCompletions(key) }
+        synchronized(cacheLock) { prefixCache[key] }?.let { return it }
+        val ranked = rankCompletions(key)
+        synchronized(cacheLock) { prefixCache[key] = ranked }
+        return ranked
     }
     private fun rankCompletions(key: Prefix): IntArray {
         val r = range(key.text)
