@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -130,16 +131,16 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
 
         private data class CachedKey(val ciphertext: String, val plaintext: String, val cachedAtMs: Long)
 
-        @Volatile private var cachedKey: CachedKey? = null
+        private val cachedKey = AtomicReference<CachedKey?>(null)
 
         internal fun cachedPlaintext(ciphertext: String, nowMs: Long = System.currentTimeMillis()): String? {
-            val entry = cachedKey ?: return null
+            val entry = cachedKey.get() ?: return null
             if (entry.ciphertext != ciphertext) return null
             if (nowMs < entry.cachedAtMs || nowMs - entry.cachedAtMs >= CACHE_TTL_MS) {
-                cachedKey = null
+                cachedKey.compareAndSet(entry, null)
                 return null
             }
-            cachedKey = entry.copy(cachedAtMs = nowMs)
+            cachedKey.compareAndSet(entry, entry.copy(cachedAtMs = nowMs))
             return entry.plaintext
         }
 
@@ -148,11 +149,11 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
             plaintext: String,
             nowMs: Long = System.currentTimeMillis(),
         ) {
-            cachedKey = CachedKey(ciphertext, plaintext, nowMs)
+            cachedKey.set(CachedKey(ciphertext, plaintext, nowMs))
         }
 
         internal fun invalidateCachedPlaintext() {
-            cachedKey = null
+            cachedKey.set(null)
         }
 
         const val KEY_ALIAS = "ly.anoma.hex.opencode_go.api_key"

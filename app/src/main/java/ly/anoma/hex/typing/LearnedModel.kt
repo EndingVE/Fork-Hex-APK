@@ -134,6 +134,7 @@ internal class LearnedModel(
     internal fun now(): Long = clock()
 
     fun loadAsync() {
+        if (loaded) return
         loadPending = true
         background.execute { loadSync() }
     }
@@ -141,7 +142,10 @@ internal class LearnedModel(
     /** Reads and parses the whole file without holding [lock], then merges it into memory. Entries
      * written while the parse ran (for example an early keystroke) win over their older disk copy. */
     fun loadSync(force: Boolean = false) {
-        if (!force && loaded) return
+        if (!force && loaded) {
+            synchronized(lock) { loadPending = false }
+            return
+        }
         val parsed = Parsed()
         val parts = ArrayList<String>(10)
         val startGen: Int
@@ -271,7 +275,10 @@ internal class LearnedModel(
             }
         }
         synchronized(lock) {
-            if (generation != startGen) return
+            if (generation != startGen) {
+                loadPending = false
+                return
+            }
             loadPending = false
             if (mainReadFailed || logReadFailed) {
                 loadFailed = true
@@ -1331,6 +1338,9 @@ internal class LearnedModel(
                 demotionCount = 0
                 unigramPrunePending = false
                 bigramPrunePending = false
+                loadPending = false
+                loadFailed = false
+                loaded = true
                 logDirty = false
                 logCreated = false
                 hasQuick = quick.isNotEmpty()
@@ -1458,7 +1468,26 @@ internal class LearnedModel(
             "(?i)^(?:[a-z0-9-]+\\.)+(?:com|org|net|io|ai|dev|app|co|es|de|no|uk|gov|edu|me|ly|tv|info|biz)(?:[/?#].*)?$"
         )
         private val WHITESPACE_REGEX = Regex("\\s+")
-        private val API_KEY_PREFIXES = arrayOf("sk-", "ghp_", "gho_", "github_pat_", "AIza", "AKIA", "xox", "eyJ")
+        private val API_KEY_PREFIXES = arrayOf(
+            "sk-",
+            "sk_live_",
+            "sk_test_",
+            "ghp_",
+            "gho_",
+            "github_pat_",
+            "AIza",
+            "AKIA",
+            "xoxb-",
+            "xoxa-",
+            "xoxp-",
+            "xoxr-",
+            "xoxs-",
+            "xoxc-",
+            "xoxe-",
+            "xoxd-",
+            "xox",
+            "eyJ",
+        )
         val DEFAULT_DOMAINS = listOf("gmail.com", "outlook.com", "hotmail.com", "icloud.com", "yahoo.com")
         private val TOKEN_WRAPPERS = charArrayOf('(', ')', '<', '>', '[', ']', '?', '!', ',', ';', ':', '"', '\'')
         private val SENSITIVE = Regex(

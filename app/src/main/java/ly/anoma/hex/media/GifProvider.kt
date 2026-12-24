@@ -114,11 +114,8 @@ internal interface GifSecretStore {
 }
 
 /** Encrypts custom GIF provider API keys via AndroidKeyStore AES-256-GCM and migrates legacy plaintext entries once. */
-private class AndroidGifSecretStore(context: Context) : GifSecretStore {
+internal class AndroidGifSecretStore(context: Context) : GifSecretStore {
     private val prefs = context.applicationContext.getSharedPreferences("gif_prefs", Context.MODE_PRIVATE)
-    private val cachedByKey = ConcurrentHashMap<String, CachedSecret>()
-
-    private data class CachedSecret(val ciphertext: String, val plaintext: String)
 
     @Synchronized
     override fun read(key: String): String? {
@@ -137,7 +134,7 @@ private class AndroidGifSecretStore(context: Context) : GifSecretStore {
             }
         }
         val encoded = prefs.getString(encKey(key), null) ?: return null
-        cachedByKey[key]?.takeIf { it.ciphertext == encoded }?.let { return it.plaintext }
+        cachedPlaintext(key, encoded)?.let { return it }
         return try {
             val payload = Base64.decode(encoded, Base64.NO_WRAP)
             if (payload.size <= GCM_IV_LEN) return null
@@ -147,7 +144,7 @@ private class AndroidGifSecretStore(context: Context) : GifSecretStore {
             val ciphertext = payload.copyOfRange(GCM_IV_LEN, payload.size)
             cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, iv))
             cipher.doFinal(ciphertext).toString(Charsets.UTF_8).trim().takeIf { it.isNotEmpty() }
-                ?.also { cachedByKey[key] = CachedSecret(encoded, it) }
+                ?.also { cachePlaintext(key, encoded, it) }
         } catch (_: Exception) {
             null
         }
@@ -197,7 +194,7 @@ private class AndroidGifSecretStore(context: Context) : GifSecretStore {
             .remove(key)
             .putString(encKey(key), encoded)
             .apply()
-        cachedByKey[key] = CachedSecret(encoded, plain.toString(Charsets.UTF_8))
+        cachePlaintext(key, encoded, plain.toString(Charsets.UTF_8))
     }
 
     private fun loadOrCreateKey(): SecretKey? {
@@ -227,7 +224,41 @@ private class AndroidGifSecretStore(context: Context) : GifSecretStore {
 
     private fun encKey(key: String): String = "${key}_enc"
 
-    private companion object {
+    internal companion object {
+        internal const val CACHE_TTL_MS = 5 * 60 * 1000L
+
+        private data class CachedSecret(val ciphertext: String, val plaintext: String, val cachedAtMs: Long)
+
+        private val cachedByKey = ConcurrentHashMap<String, CachedSecret>()
+
+        internal fun cachedPlaintext(
+            key: String,
+            ciphertext: String,
+            nowMs: Long = System.currentTimeMillis(),
+        ): String? {
+            val entry = cachedByKey[key] ?: return null
+            if (entry.ciphertext != ciphertext) return null
+            if (nowMs < entry.cachedAtMs || nowMs - entry.cachedAtMs >= CACHE_TTL_MS) {
+                cachedByKey.remove(key, entry)
+                return null
+            }
+            cachedByKey.replace(key, entry, entry.copy(cachedAtMs = nowMs))
+            return entry.plaintext
+        }
+
+        internal fun cachePlaintext(
+            key: String,
+            ciphertext: String,
+            plaintext: String,
+            nowMs: Long = System.currentTimeMillis(),
+        ) {
+            cachedByKey[key] = CachedSecret(ciphertext, plaintext, nowMs)
+        }
+
+        internal fun invalidateCachedPlaintext() {
+            cachedByKey.clear()
+        }
+
         const val KEY_ALIAS = "ly.anoma.hex.gif.api_keys"
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
         const val TRANSFORMATION = "AES/GCM/NoPadding"

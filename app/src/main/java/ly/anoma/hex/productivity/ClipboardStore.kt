@@ -335,6 +335,7 @@ internal class ClipboardStore(
         private val SECRET_PREFIXES = arrayOf(
             "sk-",
             "sk_live_",
+            "sk_test_",
             "ghp_",
             "gho_",
             "github_pat_",
@@ -345,6 +346,9 @@ internal class ClipboardStore(
             "xoxp-",
             "xoxr-",
             "xoxs-",
+            "xoxc-",
+            "xoxe-",
+            "xoxd-",
         )
 
         private val sharedLock = Any()

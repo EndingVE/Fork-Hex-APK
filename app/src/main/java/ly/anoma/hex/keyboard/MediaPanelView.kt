@@ -87,7 +87,7 @@ internal class MediaPanelView(
     private val gifRouter: GifProviderRouter by lazy { GifProviderRouter.fromPreferences(gifPreferences) }
     private val gifRequestSeq = AtomicLong(0L)
     private val typefaceRequestSeq = AtomicLong(0L)
-    private var lastGifKeyFingerprint: String = gifKeyFingerprint()
+    private var lastGifKeyFingerprint: String? = null
     private var activeTab = Tab.Emojis
     private var searchOpen = false
     private var currentQuery = ""
@@ -1116,8 +1116,7 @@ internal class MediaPanelView(
             return
         }
         val fingerprint = gifKeyFingerprint()
-        if (fingerprint != lastGifKeyFingerprint) {
-            lastGifKeyFingerprint = fingerprint
+        if (lastGifKeyFingerprint != null && fingerprint != lastGifKeyFingerprint) {
             gifHasLoadedOnce = false
             lastGifLoadedQuery = null
             gifItems.clear()
@@ -1125,6 +1124,7 @@ internal class MediaPanelView(
             attributionLabel.text = ""
             gifAdapter.notifyDataSetChanged()
         }
+        lastGifKeyFingerprint = fingerprint
         val q = currentQuery.trim()
         if (q.isEmpty() && gifHasLoadedOnce && lastGifLoadedQuery == "" && gifItems.isNotEmpty()) {
             gifRecycler.alpha = 1f

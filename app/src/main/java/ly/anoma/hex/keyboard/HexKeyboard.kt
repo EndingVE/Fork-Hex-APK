@@ -22,6 +22,7 @@ import ly.anoma.hex.ai.TextRewriteController
 import ly.anoma.hex.emoji.EmojiKitchenCatalog
 import ly.anoma.hex.emoji.EmojiKitchenClient
 import ly.anoma.hex.emoji.EmojiPreferences
+import ly.anoma.hex.media.AndroidGifSecretStore
 import ly.anoma.hex.media.GifCache
 import ly.anoma.hex.productivity.ClipboardStore
 import ly.anoma.hex.productivity.SnippetStore
@@ -397,6 +398,7 @@ class HexKeyboard : InputMethodService() {
         gifCache.clearMemory()
         kitchenClient.clearMemory()
         AndroidApiKeyStore.invalidateCachedPlaintext()
+        AndroidGifSecretStore.invalidateCachedPlaintext()
         purgeShareFilesAsync()
         super.onWindowHidden()
     }
@@ -409,6 +411,7 @@ class HexKeyboard : InputMethodService() {
             kitchenClient.clearMemory()
             KeyboardLook.clearBitmapCache()
             AndroidApiKeyStore.invalidateCachedPlaintext()
+            AndroidGifSecretStore.invalidateCachedPlaintext()
         }
     }
 

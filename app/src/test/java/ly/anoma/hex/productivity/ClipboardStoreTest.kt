@@ -189,4 +189,17 @@ class ClipboardStoreTest {
 
         store.removeListener(listener)
     }
+
+    @Test
+    fun blocksAdditionalSlackAndStripeTestPrefixes() {
+        val samples = listOf(
+            "xoxc-1234567890-abcdef",
+            "xoxe-1234567890-abcdef",
+            "xoxd-1234567890-abcdef",
+            "sk_test_1234567890abcdef",
+        )
+        for (sample in samples) {
+            assertTrue("Expected sensitive clip: $sample", ClipboardStore.isSensitiveClip(null, sample))
+        }
+    }
 }

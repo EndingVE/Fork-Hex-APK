@@ -250,7 +250,7 @@
     <string name="privacy_voice_detail_ai_no_context">El audio nunca sale de tu teléfono. La estructuración IA opcional envía solo el texto dictado y una categoría genérica de campo (como chat o correo; nunca nombres de apps, texto circundante, contraseñas ni modo incógnito) a opencode.ai.</string>
     <string name="privacy_voice_detail_local">El audio de voz y el texto escrito nunca se suben</string>
     <string name="privacy_history_title">Historial de escritura</string>
-    <string name="privacy_history_detail">Las palabras aprendidas, correos, alias de ASR y el perfil de estilo se quedan solo en este dispositivo, nunca incluyen contraseñas y pueden desactivarse o borrarse en Teclado › Aprendizaje</string>
+    <string name="privacy_history_detail">Las palabras aprendidas, correos, alias de ASR y el perfil de estilo se guardan en este dispositivo (el perfil de estilo se envía a opencode.ai solo si Compartir texto circundante o Consolidación de aprendizaje opcional están activos), nunca incluyen contraseñas y pueden desactivarse o borrarse en Teclado › Aprendizaje</string>
     <string name="privacy_gif_title">Búsqueda de GIF</string>
     <string name="privacy_gif_detail">Las peticiones se hacen bajo demanda solo al abrir o buscar en la pestaña GIF (KLIPY o respaldo GIPHY). Las miniaturas se quedan en RAM, los archivos temporales se borran tras usarse y se bloquea en contraseñas, campos sensibles y modo incógnito.</string>
     <string name="privacy_kitchen_title">Emoji Kitchen</string>

@@ -363,4 +363,66 @@ class TypingFixesRegressionTest {
         pool.shutdown()
         assertTrue("Unexpected concurrency errors: $errors", errors.isEmpty())
     }
+
+    @Test fun clearAllowsSubsequentFlushToPersistAfterLoadAsync() {
+        val file = File(temp.root, "learned_clear_flush.dat")
+        val seed = LearnedModel(file, Executors.newSingleThreadExecutor())
+        seed.recordWord("en", "initialword", weight = 3)
+        seed.flush()
+        assertTrue(file.isFile)
+
+        val exec = Executors.newSingleThreadExecutor()
+        val lm = LearnedModel(file, exec)
+        lm.loadAsync()
+        lm.clear()
+        // Wait for queued loadAsync task to finish without stalling loadPending.
+        val done = CountDownLatch(1)
+        exec.execute { done.countDown() }
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+
+        lm.recordWord("en", "afterclear", weight = 3)
+        lm.flush()
+        exec.shutdown()
+
+        val reloaded = LearnedModel(file, Executors.newSingleThreadExecutor())
+        reloaded.loadSync(force = true)
+        assertTrue("Expected afterclear to persist after clear()+loadAsync()", reloaded.isLearned("en", "afterclear"))
+        assertFalse("Expected initialword to stay cleared", reloaded.isLearned("en", "initialword"))
+    }
+
+    @Test fun dictationResolverDropsSensitiveSecretsAndDoesNotLeakFromOrTo() {
+        val file = File(temp.root, "dictation_secret_guard.dat")
+        val lm = LearnedModel(file, Executors.newSingleThreadExecutor())
+        var now = 1_700_000_000_000L
+        val obs = EditObserver(lm, clock = { now })
+
+        obs.onDictationInserted(
+            anchorBefore = "",
+            hexOutput = "mi clave es supersecretpass",
+            rawAsr = "mi clave es supersecretpass",
+            asrModelId = "whisper-small",
+            language = "es",
+            sessionId = "s1",
+        )
+        now += 100L
+        obs.resolveDictation("mi clave es myrealpassword") { false }
+
+        assertTrue("Sensitive dictation must not persist CorrectionEvent", lm.recentCorrections().isEmpty())
+        assertTrue("Sensitive dictation must not persist ASR aliases", lm.asrAliases().isEmpty())
+    }
+
+    @Test fun acceptablePersonalTokenBlocksStripeAndSlackPrefixes() {
+        val file = File(temp.root, "token_prefixes.dat")
+        val lm = LearnedModel(file, Executors.newSingleThreadExecutor())
+        for (tok in listOf(
+            "sk_live_1234567890abcdef",
+            "sk_test_1234567890abcdef",
+            "xoxc-1234567890-abcdef",
+            "xoxd-1234567890-abcdef",
+        )) {
+            lm.recordPersonalToken(tok, "s1")
+            lm.recordPersonalToken(tok, "s2")
+            assertTrue("Expected blocked personal token: $tok", lm.personalTokenSuggestions(tok.take(3), null).isEmpty())
+        }
+    }
 }

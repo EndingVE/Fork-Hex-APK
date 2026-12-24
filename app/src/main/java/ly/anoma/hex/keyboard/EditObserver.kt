@@ -210,6 +210,12 @@ internal class EditObserver(
             userFinal
         }
 
+        val redactedRawAsr = sanitizeEventText(span.rawAsr)
+        val redactedHexOut = sanitizeEventText(hexOut)
+        val redactedUserFinal = sanitizeEventText(boundedUserFinal)
+        val safeHexTokens = tokenize(redactedHexOut).toSet()
+        val safeUserTokens = tokenize(redactedUserFinal).toSet()
+
         val pairs = ArrayList<Pair<String, String>>()
         var prevI = -1
         var prevJ = -1
@@ -226,26 +232,34 @@ internal class EditObserver(
                 else -> null
             }
             if (pair != null && pair.first != pair.second) {
-                pairs.add(pair)
                 val fromWords = pair.first.split(' ')
-                val isCommon = fromWords.isNotEmpty() && fromWords.all { isCommonWord(it.lowercase()) }
-                learned.recordAsrAlias(pair.first, pair.second, isCommonFrom = isCommon, sessionId = span.sessionId)
-                if (' ' !in pair.first && ' ' !in pair.second) {
-                    val prevTok = if (j0 > 0) userTokens[j0 - 1] else null
-                    learned.recordCorrection(
-                        language = span.language,
-                        from = pair.first,
-                        to = pair.second,
-                        previousWord = prevTok,
-                        source = "dictation",
-                        sessionId = span.sessionId,
-                        demoteFrom = true,
-                        isCommonFrom = isCommon,
-                        recordEvent = false,
-                    )
-                } else {
-                    for (w in pair.second.split(' ')) {
-                        if (!LearnedModel.isBlockedToken(w)) learned.recordWord(span.language, w, weight = 2)
+                val toWords = pair.second.split(' ')
+                val survivedRedaction = fromWords.all { it in safeHexTokens } && toWords.all { it in safeUserTokens }
+                val fromBlocked = fromWords.any { LearnedModel.isBlockedToken(it) }
+                val toBlocked = toWords.any { LearnedModel.isBlockedToken(it) }
+                val sensitivePair = EditorContextSanitizer.containsSensitive(pair.first) ||
+                    EditorContextSanitizer.containsSensitive(pair.second)
+                if (survivedRedaction && !sensitivePair && !fromBlocked && !toBlocked) {
+                    pairs.add(pair)
+                    val isCommon = fromWords.isNotEmpty() && fromWords.all { isCommonWord(it.lowercase()) }
+                    learned.recordAsrAlias(pair.first, pair.second, isCommonFrom = isCommon, sessionId = span.sessionId)
+                    if (' ' !in pair.first && ' ' !in pair.second) {
+                        val prevTok = if (j0 > 0) userTokens[j0 - 1] else null
+                        learned.recordCorrection(
+                            language = span.language,
+                            from = pair.first,
+                            to = pair.second,
+                            previousWord = prevTok,
+                            source = "dictation",
+                            sessionId = span.sessionId,
+                            demoteFrom = true,
+                            isCommonFrom = isCommon,
+                            recordEvent = false,
+                        )
+                    } else {
+                        for (w in toWords) {
+                            if (!LearnedModel.isBlockedToken(w)) learned.recordWord(span.language, w, weight = 2)
+                        }
                     }
                 }
             }
@@ -260,9 +274,9 @@ internal class EditObserver(
                     language = span.language,
                     from = pairs.first().first,
                     to = pairs.first().second,
-                    rawAsr = sanitizeEventText(span.rawAsr),
-                    hexOutput = sanitizeEventText(hexOut),
-                    userFinal = sanitizeEventText(boundedUserFinal),
+                    rawAsr = redactedRawAsr,
+                    hexOutput = redactedHexOut,
+                    userFinal = redactedUserFinal,
                     asrModel = span.asrModelId,
                 )
             )
@@ -280,7 +294,7 @@ internal class EditObserver(
     }
 
     private fun sanitizeEventText(text: String): String =
-        if (text.isEmpty()) "" else EditorContextSanitizer.sanitizeBeforeCursor(text, maxChars = text.length + 16).orEmpty()
+        if (text.isEmpty()) "" else EditorContextSanitizer.sanitizeBeforeCursor(text, maxChars = maxOf(text.length * 2, text.length + 32)).orEmpty()
 
     fun onExternalClearOrLeave() = onExternalClearOrLeave { word ->
         val lang = pendingEdit?.language ?: dictationSpan?.language.orEmpty()

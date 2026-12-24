@@ -195,6 +195,17 @@ internal object ModelStore {
         if (!model.downloadable) return
         val app = context.applicationContext
         val job = DownloadJob()
+        val worker = Thread({
+            var result: State = State.Retry
+            try {
+                synchronized(modelLocks.getValue(model)) {
+                    result = runDownload(app.noBackupFilesDir, model, job)
+                    completeJobIfActive(model, job, result)
+                }
+            } finally {
+                completeJobIfActive(model, job, result)
+            }
+        }, "Hex model download (${model.id})")
         synchronized(stateLock) {
             if (isInstalled(app, model)) {
                 progress.value = progress.value.toMutableMap().apply { put(model, State.Ready) }
@@ -202,19 +213,9 @@ internal object ModelStore {
             }
             if (deletingModels.contains(model)) return
             if (activeJobs.putIfAbsent(model, job) != null) return
+            job.thread = worker
             progress.value = progress.value.toMutableMap().apply { put(model, State.Loading(0)) }
         }
-        val worker = Thread({
-            var result: State = State.Retry
-            try {
-                synchronized(modelLocks.getValue(model)) {
-                    result = runDownload(app.noBackupFilesDir, model, job)
-                }
-            } finally {
-                completeJobIfActive(model, job, result)
-            }
-        }, "Hex model download (${model.id})")
-        job.thread = worker
         worker.start()
     }
 
@@ -277,7 +278,8 @@ internal object ModelStore {
         onReleaseModel: (SpeechModel) -> Unit = ::releaseEngine,
     ) {
         if (!model.downloadable) return
-        activeJobs[model]?.let { job ->
+        val cancelledJob = activeJobs[model]
+        cancelledJob?.let { job ->
             job.cancelled.set(true)
             runCatching { job.connection?.disconnect() }
             runCatching { job.thread?.join(5_000) }
@@ -300,7 +302,12 @@ internal object ModelStore {
                     cohereNanoInstalled = cohereNanoInstalled,
                 )
             }
-            updateState(model, State.Available)
+            synchronized(stateLock) {
+                if (cancelledJob != null && activeJobs[model] === cancelledJob) {
+                    activeJobs.remove(model, cancelledJob)
+                }
+                progress.value = progress.value.toMutableMap().apply { put(model, State.Available) }
+            }
         }
     }
 
@@ -313,6 +320,7 @@ internal object ModelStore {
     }
 
     private fun runDownload(baseDir: File, model: SpeechModel, job: DownloadJob): State {
+        if (job.cancelled.get()) return if (isInstalled(baseDir, model)) State.Ready else State.Available
         val specs = specsFor(model)
         val targetDir = modelDir(baseDir, model)
         if (!targetDir.exists() && !targetDir.mkdirs()) return State.Retry

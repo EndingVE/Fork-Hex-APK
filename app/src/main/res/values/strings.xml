@@ -250,7 +250,7 @@
     <string name="privacy_voice_detail_ai_no_context">Audio never leaves your phone. Optional AI structuring sends only dictated text and a generic field category (like chat or email — never app names, surrounding text, passwords, or incognito fields) to opencode.ai.</string>
     <string name="privacy_voice_detail_local">Voice audio and typed text are never uploaded</string>
     <string name="privacy_history_title">Typing history</string>
-    <string name="privacy_history_detail">Learned words, emails, ASR aliases, and style profile stay on this device only, never include passwords, and can be turned off or cleared in Keyboard › Learning</string>
+    <string name="privacy_history_detail">Learned words, emails, ASR aliases, and style profile stay on this device (style profile is sent to opencode.ai only if Share surrounding text or opt-in Learning consolidation is enabled), never include passwords, and can be turned off or cleared in Keyboard › Learning</string>
     <string name="privacy_gif_title">GIF search</string>
     <string name="privacy_gif_detail">Requests run on demand only when opening or searching the GIF tab (KLIPY or GIPHY fallback). Thumbnails stay in RAM, temporary share files are purged after use, and GIF search is blocked in passwords, sensitive fields, and incognito mode.</string>
     <string name="privacy_kitchen_title">Emoji Kitchen</string>
