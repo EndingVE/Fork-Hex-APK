@@ -10,15 +10,32 @@ internal class EmojiLexicon private constructor(
 ) {
     val size get() = keywords.size
 
-    /** Emojis for an exact keyword, or for its unique completion when the folded token is at least
-     * four letters. [token] must already be lowercase ASCII as produced by [foldAscii]. */
+    /** Emojis for an exact keyword, or for its completion when the folded token is at least four
+     * letters and either matches one keyword or all matching keywords share the same primary emoji
+     * (returning the shortest match's emojis). [token] must already be lowercase ASCII as produced
+     * by [foldAscii]. */
     fun lookupFolded(token: String): List<String>? {
         exact[token]?.let { return it }
         if (token.length < 4 || keywords.isEmpty()) return null
         val at = lowerBound(token)
         if (at >= keywords.size || !keywords[at].startsWith(token)) return null
-        if (at + 1 < keywords.size && keywords[at + 1].startsWith(token)) return null
-        return exact[keywords[at]]
+        val firstList = exact[keywords[at]] ?: return null
+        if (at + 1 >= keywords.size || !keywords[at + 1].startsWith(token)) return firstList
+        val primary = firstList.firstOrNull() ?: return null
+        var shortestKey = keywords[at]
+        var shortestList = firstList
+        var i = at + 1
+        while (i < keywords.size && keywords[i].startsWith(token)) {
+            val k = keywords[i]
+            val list = exact[k] ?: return null
+            if (list.firstOrNull() != primary) return null
+            if (k.length < shortestKey.length) {
+                shortestKey = k
+                shortestList = list
+            }
+            i++
+        }
+        return shortestList
     }
 
     /** Folding is the caller's one normalization step; after it, [lookupFolded] itself allocates no result. */
