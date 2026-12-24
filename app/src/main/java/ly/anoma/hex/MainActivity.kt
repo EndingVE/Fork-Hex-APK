@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -194,14 +195,14 @@ private fun SetupScreen(page: Int, setup: Setup, go: (Int) -> Unit, ask: () -> U
             Column(Modifier.widthIn(max = 520.dp).fillMaxWidth().fillMaxHeight().padding(horizontal = 24.dp)) {
                 Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (page in 1..2) IconButton(onClick = { go(page - 1) }) {
-                        Icon(painterResource(R.drawable.ic_back), "Back", Modifier.size(22.dp))
+                        Icon(painterResource(R.drawable.ic_back), stringResource(R.string.common_back), Modifier.size(22.dp))
                     } else {
                         Icon(painterResource(R.drawable.hex_mark), null, Modifier.size(24.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Hex", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                        Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                     }
                     Spacer(Modifier.weight(1f))
-                    Text("Step " + (page + 1) + " of 3", color = colors.onSurfaceVariant,
+                    Text(stringResource(R.string.setup_step_of, page + 1), color = colors.onSurfaceVariant,
                         style = MaterialTheme.typography.labelLarge)
                 }
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -212,46 +213,58 @@ private fun SetupScreen(page: Int, setup: Setup, go: (Int) -> Unit, ask: () -> U
                         }
                         1 -> {
                             Spacer(Modifier.height(26.dp))
-                            Heading("Set up Hex")
-                            Detail("Allow the microphone, then choose Hex as your keyboard.")
+                            Heading(stringResource(R.string.setup_heading))
+                            Detail(stringResource(R.string.setup_detail))
                             Spacer(Modifier.height(24.dp))
                             Column(Modifier.fillMaxWidth().background(colors.surfaceVariant, RoundedCornerShape(16.dp))
                                 .padding(horizontal = 16.dp)) {
-                                SetupRow("Microphone", "For dictation", setup.mic,
-                                    if (setup.micNeedsSettings) "Settings" else "Allow", ask)
+                                SetupRow(
+                                    stringResource(R.string.setup_mic_title),
+                                    stringResource(R.string.setup_mic_note),
+                                    setup.mic,
+                                    stringResource(if (setup.micNeedsSettings) R.string.common_settings else R.string.common_allow),
+                                    ask,
+                                )
                                 HorizontalDivider(color = colors.outline)
-                                SetupRow("Hex keyboard", when {
-                                    setup.chosen -> "Current keyboard"
-                                    setup.enabled -> "Select Hex in the picker"
-                                    else -> "Turn on Hex in Settings"
-                                }, setup.chosen, if (setup.enabled) "Choose" else "Enable",
-                                    if (setup.enabled) choose else enable)
+                                SetupRow(
+                                    stringResource(R.string.setup_keyboard_title),
+                                    stringResource(
+                                        when {
+                                            setup.chosen -> R.string.setup_keyboard_chosen
+                                            setup.enabled -> R.string.setup_keyboard_enabled
+                                            else -> R.string.setup_keyboard_disabled
+                                        },
+                                    ),
+                                    setup.chosen,
+                                    stringResource(if (setup.enabled) R.string.common_choose else R.string.common_enable),
+                                    if (setup.enabled) choose else enable,
+                                )
                                 HorizontalDivider(color = colors.outline)
                                 ModelRow(model, download)
                             }
                         }
                         2 -> {
                             Spacer(Modifier.height(16.dp))
-                            Heading("Try the keyboard")
-                            Detail("Hold the Hex key, say a few words, then release.")
+                            Heading(stringResource(R.string.setup_try_heading))
+                            Detail(stringResource(R.string.setup_try_detail))
                             Spacer(Modifier.height(20.dp))
                             val focus = remember { FocusRequester() }
                             OutlinedTextField(value = text, onValueChange = { text = it },
                                 modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                                placeholder = { Text("Your words appear here") }, minLines = 2, maxLines = 4,
+                                placeholder = { Text(stringResource(R.string.setup_try_hint)) }, minLines = 2, maxLines = 4,
                                 shape = RoundedCornerShape(12.dp), keyboardOptions = KeyboardOptions(
                                     capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.None))
                             val windowFocused = LocalWindowInfo.current.isWindowFocused
                             LaunchedEffect(windowFocused) {
                                 if (windowFocused) { focus.requestFocus(); keyboard?.show() }
                             }
-                            if (!setup.chosen) TextButton(onClick = choose) { Text("Choose Hex keyboard") }
+                            if (!setup.chosen) TextButton(onClick = choose) { Text(stringResource(R.string.setup_choose_keyboard)) }
                         }
                     }
                 }
                 if (page == 2 && text.isBlank()) {
                     TextButton(onClick = { keyboard?.hide(); go(3) }, modifier = Modifier.align(Alignment.End)) {
-                        Text("Skip for now")
+                        Text(stringResource(R.string.setup_skip))
                     }
                 } else {
                     Button(onClick = {
@@ -262,8 +275,16 @@ private fun SetupScreen(page: Int, setup: Setup, go: (Int) -> Unit, ask: () -> U
                         }
                     }, enabled = page != 1 || setup.ready, shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                        Text(listOf("Get started", "Continue", "Done")[page],
-                            style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            stringResource(
+                                when (page) {
+                                    0 -> R.string.setup_cta_start
+                                    1 -> R.string.setup_cta_continue
+                                    else -> R.string.common_done
+                                },
+                            ),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
                     }
                 }
                 Spacer(Modifier.height(16.dp))
@@ -288,7 +309,7 @@ private fun SetupRow(title: String, note: String, ready: Boolean, action: String
             Text(title, fontWeight = FontWeight.Medium)
             Text(note, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
-        if (ready) Text("Ready", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
+        if (ready) Text(stringResource(R.string.common_ready), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
         else TextButton(onClick) { Text(action) }
     }
 }
@@ -296,20 +317,20 @@ private fun SetupRow(title: String, note: String, ready: Boolean, action: String
 @Composable private fun Welcome() {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(painterResource(R.drawable.hex_mark), "Hex", Modifier.size(64.dp))
+        Icon(painterResource(R.drawable.hex_mark), stringResource(R.string.app_name), Modifier.size(64.dp))
         Spacer(Modifier.height(20.dp))
         Row(Modifier.height(28.dp).background(colors.surfaceVariant, RoundedCornerShape(50))
             .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(R.drawable.ic_lock), null, Modifier.size(13.dp))
             Spacer(Modifier.width(6.dp))
-            Text("100% on device", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(stringResource(R.string.setup_welcome_badge), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.height(16.dp))
-        Text("Talk instead of type,\nin any app.", fontSize = 28.sp, lineHeight = 32.sp,
+        Text(stringResource(R.string.setup_welcome_title), fontSize = 28.sp, lineHeight = 32.sp,
             letterSpacing = (-0.4).sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
         Spacer(Modifier.height(12.dp))
-        Text("Hex uses the internet only to download its speech model (190 MB). Your voice and words stay on this device.",
-            modifier = Modifier.widthIn(max = 320.dp), color = colors.onSurfaceVariant,
+        Text(stringResource(R.string.setup_welcome_body),
+            modifier = Modifier.widthIn(max = 340.dp), color = colors.onSurfaceVariant,
             textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
     }
 }
@@ -318,16 +339,22 @@ private fun SetupRow(title: String, note: String, ready: Boolean, action: String
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.heightIn(min = 54.dp)) {
             Column(Modifier.weight(1f)) {
-                Text("Speech model", fontWeight = FontWeight.Medium)
-                Text(when (state) {
-                    ModelStore.State.Ready -> "Whisper small is ready"
-                    ModelStore.State.Available -> "Tiny works offline"
-                    ModelStore.State.Retry -> "Download interrupted. Tiny works offline."
-                    is ModelStore.State.Loading -> "Downloading · " + state.percent + "%"
-                }, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                Text(stringResource(R.string.setup_model_title), fontWeight = FontWeight.Medium)
+                Text(
+                    when (state) {
+                        ModelStore.State.Ready -> stringResource(R.string.setup_model_ready)
+                        ModelStore.State.Available -> stringResource(R.string.setup_model_available)
+                        ModelStore.State.Retry -> stringResource(R.string.setup_model_retry)
+                        is ModelStore.State.Loading -> stringResource(R.string.setup_model_downloading, state.percent)
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
             if (state == ModelStore.State.Retry || state == ModelStore.State.Available) {
-                TextButton(onClick = download) { Text(if (state == ModelStore.State.Retry) "Retry" else "Download") }
+                TextButton(onClick = download) {
+                    Text(stringResource(if (state == ModelStore.State.Retry) R.string.common_retry else R.string.common_download))
+                }
             }
         }
         if (state is ModelStore.State.Loading) LinearProgressIndicator(progress = { state.percent / 100f },

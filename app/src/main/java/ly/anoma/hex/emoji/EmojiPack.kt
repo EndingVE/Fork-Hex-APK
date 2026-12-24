@@ -1,6 +1,9 @@
 package ly.anoma.hex.emoji
 
+import android.content.Context
+import androidx.annotation.StringRes
 import java.nio.charset.StandardCharsets
+import ly.anoma.hex.R
 
 internal enum class EmojiPack(
     val id: String,
@@ -73,6 +76,28 @@ internal enum class EmojiPack(
     companion object {
         fun fromId(id: String?): EmojiPack? = entries.firstOrNull { it.id == id }
     }
+}
+
+internal fun EmojiPack.displayLabel(context: Context): String = when (this) {
+    EmojiPack.System -> context.getString(R.string.emoji_pack_system_label)
+    EmojiPack.Custom -> context.getString(R.string.emoji_pack_custom_label)
+    else -> label
+}
+
+@StringRes
+internal fun EmojiPack.subtitleRes(): Int = when (this) {
+    EmojiPack.System -> R.string.emoji_pack_system_subtitle
+    EmojiPack.Tossface -> R.string.emoji_pack_tossface_subtitle
+    EmojiPack.FluentColor -> R.string.emoji_pack_fluent_subtitle
+    EmojiPack.NotoColor -> R.string.emoji_pack_noto_subtitle
+    EmojiPack.Twemoji -> R.string.emoji_pack_twemoji_subtitle
+    EmojiPack.Custom -> R.string.emoji_pack_custom_subtitle
+}
+
+internal fun EmojiPack.displayLicense(context: Context): String = when (this) {
+    EmojiPack.System -> context.getString(R.string.emoji_pack_system_license)
+    EmojiPack.Custom -> context.getString(R.string.emoji_pack_custom_license)
+    else -> licenseNote
 }
 
 internal object OpenTypeColorInspector {

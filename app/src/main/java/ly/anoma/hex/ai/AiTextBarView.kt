@@ -128,7 +128,7 @@ internal class AiTextBarView(
         when (val state = currentState) {
             is TextRewriteController.UiState.Idle -> {
                 IDLE_ACTIONS.forEach { action ->
-                    addChip(label = action.chipLabel, accented = false) {
+                    addChip(label = localizedActionLabel(action), accented = false) {
                         onActionClick?.invoke(action)
                     }
                 }
@@ -149,17 +149,17 @@ internal class AiTextBarView(
                         marginEnd = dp(8)
                     },
                 )
-                addStatusText("${state.action.chipLabel}\u2026", look.active)
+                addStatusText("${localizedActionLabel(state.action)}\u2026", look.active)
                 configureTrailing(isCancel = true)
             }
 
             is TextRewriteController.UiState.ReadyUndo -> {
-                addChip(label = "Deshacer", accented = true, bold = true) {
+                addChip(label = context.getString(R.string.ai_bar_undo), accented = true, bold = true) {
                     onUndoClick?.invoke()
                 }
-                addStatusText("Listo", look.quiet)
+                addStatusText(context.getString(R.string.ai_bar_ready), look.quiet)
                 IDLE_ACTIONS.filter { it != state.action }.forEach { action ->
-                    addChip(label = action.chipLabel, accented = false) {
+                    addChip(label = localizedActionLabel(action), accented = false) {
                         onActionClick?.invoke(action)
                     }
                 }
@@ -168,8 +168,8 @@ internal class AiTextBarView(
             }
 
             is TextRewriteController.UiState.Error -> {
-                addStatusText(state.message, look.quiet)
-                addChip(label = "Reintentar", accented = false) {
+                addStatusText(localizedError(state.message), look.quiet)
+                addChip(label = context.getString(R.string.ai_bar_retry), accented = false) {
                     onRetryClick?.invoke()
                 }
                 configureTrailing(isCancel = false)
@@ -177,13 +177,37 @@ internal class AiTextBarView(
         }
     }
 
+    private fun localizedActionLabel(action: TextAiAction): String = context.getString(
+        when (action) {
+            TextAiAction.Polish -> R.string.ai_bar_action_polish
+            TextAiAction.Grammar -> R.string.ai_bar_action_grammar
+            TextAiAction.Formal -> R.string.ai_bar_action_formal
+            TextAiAction.Concise -> R.string.ai_bar_action_concise
+            TextAiAction.Casual -> R.string.ai_bar_action_casual
+            TextAiAction.TranslateToEnglish -> R.string.ai_bar_action_to_en
+            TextAiAction.TranslateToSpanish -> R.string.ai_bar_action_to_es
+        },
+    )
+
+    private fun localizedError(raw: String): String = when (raw) {
+        "No disponible en campo privado" -> context.getString(R.string.ai_bar_err_secure)
+        "IA en la nube desactivada" -> context.getString(R.string.ai_bar_err_disabled)
+        "Selección demasiado larga" -> context.getString(R.string.ai_bar_err_too_long)
+        "Texto sensible no enviado" -> context.getString(R.string.ai_bar_err_sensitive)
+        "Respuesta inválida" -> context.getString(R.string.ai_bar_err_invalid)
+        "Falta API key" -> context.getString(R.string.ai_bar_err_missing_key)
+        "API key inválida" -> context.getString(R.string.ai_bar_err_auth)
+        "Límite temporal" -> context.getString(R.string.ai_bar_err_rate)
+        "Tiempo agotado" -> context.getString(R.string.ai_bar_err_timeout)
+        "Sin conexión" -> context.getString(R.string.ai_bar_err_network)
+        else -> raw
+    }
+
     private fun configureTrailing(isCancel: Boolean) {
         trailingIcon.imageTintList = ColorStateList.valueOf(if (isCancel) look.active else look.quiet)
-        trailingButton.contentDescription = if (isCancel) {
-            context.getString(R.string.keyboard_cancel_dictation)
-        } else {
-            "Cerrar"
-        }
+        trailingButton.contentDescription = context.getString(
+            if (isCancel) R.string.keyboard_cancel_dictation else R.string.ai_bar_close,
+        )
         trailingButton.setOnClickListener {
             if (isCancel) onCancelClick?.invoke() else onCloseClick?.invoke()
         }
@@ -211,7 +235,7 @@ internal class AiTextBarView(
 
     private fun addLiveTranslateChip() {
         val liveActive = currentLiveMode != LiveTranslateMode.Off
-        val liveLabel = if (liveActive) currentLiveMode.label else "ES↔EN"
+        val liveLabel = if (liveActive) currentLiveMode.label else context.getString(R.string.ai_bar_live_toggle)
         addChip(label = liveLabel, accented = liveActive) {
             onLiveTranslateToggle?.invoke()
         }
