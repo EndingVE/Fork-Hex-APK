@@ -6,6 +6,8 @@ import android.graphics.fonts.Font
 import android.graphics.fonts.FontFamily
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,8 +16,10 @@ import java.net.URL
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 
@@ -66,6 +70,9 @@ internal object EmojiFontStore {
     private val cacheLocks = EmojiPack.entries.associateWith { Any() }
     private val activeJobs = ConcurrentHashMap<EmojiPack, DownloadJob>()
     private val typefaceCache = ConcurrentHashMap<EmojiPack, CachedTypeface>()
+    private val typefaceExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "Hex emoji typeface").apply { isDaemon = true }
+    }
 
     private val mutableStates = MutableStateFlow(
         EmojiPack.entries.associateWith<EmojiPack, State> { State.NotInstalled },
@@ -248,6 +255,26 @@ internal object EmojiFontStore {
         }
     }
 
+    /** Memory-cache lookup only; never touches disk or invokes Font.Builder / Typeface.createFromFile. */
+    fun cachedTypefaceFor(context: Context, pack: EmojiPack): Typeface? {
+        if (pack == EmojiPack.System) return null
+        return typefaceCache[pack]?.typeface
+    }
+
+    /** Loads the emoji pack typeface on a background executor and invokes [onReady] on the main thread. */
+    fun loadTypefaceAsync(context: Context, pack: EmojiPack, onReady: (Typeface?) -> Unit) {
+        val mainHandler = Handler(Looper.getMainLooper())
+        if (pack == EmojiPack.System) {
+            mainHandler.post { onReady(null) }
+            return
+        }
+        val app = context.applicationContext
+        typefaceExecutor.execute {
+            val loaded = typefaceFor(app, pack)
+            mainHandler.post { onReady(loaded) }
+        }
+    }
+
     fun typefaceFor(context: Context, pack: EmojiPack): Typeface? {
         if (pack == EmojiPack.System) return null
         val app = context.applicationContext
@@ -299,7 +326,9 @@ internal object EmojiFontStore {
             return State.Installed(dest, dest.length())
         }
 
-        val expectedMin = pack.approxSizeBytes.coerceAtLeast(1L)
+        val expectedSize = pack.exactSizeBytes
+        val maxAllowedBytes = if (expectedSize > 0L) minOf(expectedSize, MAX_FONT_BYTES) else MAX_FONT_BYTES
+        val expectedMin = maxOf(expectedSize, 1L)
         if (dir.usableSpace <= expectedMin + FREE_SPACE_MARGIN_BYTES) {
             return State.Failed("Espacio insuficiente en el dispositivo")
         }
@@ -311,8 +340,8 @@ internal object EmojiFontStore {
             job.connection = conn
             try {
                 val contentLength = conn.contentLengthLong
-                if (contentLength > MAX_FONT_BYTES) {
-                    return State.Failed("El paquete supera el límite de 120 MB")
+                if (contentLength > maxAllowedBytes) {
+                    return State.Failed("El paquete supera el tamaño permitido")
                 }
                 val requiredSpace = maxOf(contentLength, expectedMin)
                 if (dir.usableSpace <= requiredSpace + FREE_SPACE_MARGIN_BYTES) {
@@ -320,6 +349,7 @@ internal object EmojiFontStore {
                 }
 
                 val denom = if (contentLength > 0L) contentLength else expectedMin
+                val digest = MessageDigest.getInstance("SHA-256")
                 var total = 0L
                 var lastStep = -1
 
@@ -333,9 +363,10 @@ internal object EmojiFontStore {
                             val count = input.read(buffer)
                             if (count == -1) break
                             total += count
-                            if (total > MAX_FONT_BYTES) {
-                                return State.Failed("El paquete supera el límite de 120 MB")
+                            if (total > maxAllowedBytes) {
+                                return State.Failed("El paquete supera el tamaño permitido")
                             }
+                            digest.update(buffer, 0, count)
                             output.write(buffer, 0, count)
                             val fraction = (total.toFloat() / denom.toFloat()).coerceIn(0f, 0.99f)
                             val step = (fraction * 100f).toInt()
@@ -351,8 +382,10 @@ internal object EmojiFontStore {
                 if (job.cancelled.get()) {
                     return cancelledState(dest)
                 }
-                if (total <= 0L) {
-                    return State.Failed("Descarga vacía")
+
+                val actualSha256 = toHexLower(digest.digest())
+                verifyDownloadedPack(expectedSize, pack.sha256, total, actualSha256)?.let { error ->
+                    return State.Failed(error)
                 }
 
                 val header = readHeader(part)
@@ -379,6 +412,29 @@ internal object EmojiFontStore {
             part.delete()
         }
     }
+
+    internal fun verifyDownloadedPack(
+        expectedSizeBytes: Long,
+        expectedSha256: String?,
+        actualSizeBytes: Long,
+        actualSha256Hex: String,
+    ): String? {
+        if (actualSizeBytes <= 0L) {
+            return "Descarga vacía"
+        }
+        if (expectedSizeBytes <= 0L || actualSizeBytes != expectedSizeBytes) {
+            return "Tamaño del paquete no coincide con el esperado"
+        }
+        val pinned = expectedSha256?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+            ?: return "Paquete sin firma SHA-256 verificable"
+        if (actualSha256Hex != pinned) {
+            return "La verificación SHA-256 del paquete falló"
+        }
+        return null
+    }
+
+    internal fun toHexLower(bytes: ByteArray): String =
+        bytes.joinToString("") { "%02x".format(Locale.ROOT, it) }
 
     private fun cancelledState(dest: File): State =
         if (dest.isFile && dest.length() > 0L) State.Installed(dest, dest.length()) else State.NotInstalled

@@ -7,17 +7,19 @@ internal enum class EmojiPack(
     val label: String,
     val subtitle: String,
     val url: String?,
-    val approxSizeBytes: Long,
+    val exactSizeBytes: Long,
+    val sha256: String?,
     val extension: String,
     val licenseNote: String,
 ) {
-    System("system", "Sistema", "Fuente de Android", null, 0L, "", "Sistema"),
+    System("system", "Sistema", "Fuente de Android", null, 0L, null, "", "Sistema"),
     Tossface(
         "tossface",
         "Tossface",
         "Estilo limpio tipo iOS · 6 MB",
         "https://github.com/toss/tossface/releases/download/v1.6.1/TossFaceFontWeb.otf",
         6_042_748L,
+        "e99b8642c24631f550aaa90644a17dc164367a79fc7c1584b1ea254b41db770b",
         "otf",
         "Tossface Free License",
     ),
@@ -27,6 +29,7 @@ internal enum class EmojiPack(
         "Microsoft Fluent · 88 MB",
         "https://raw.githubusercontent.com/tetunori/fluent-emoji-webfont/b7fc5ad4ceb3c7d665087040073d4b64490af96f/dist/FluentEmojiColor.ttf",
         87_758_820L,
+        "6292f3ff969d800d55486e01b293248ccd9ee71a17e4f9770b4abea13d9cad25",
         "ttf",
         "MIT (Microsoft Fluent Emoji)",
     ),
@@ -34,8 +37,9 @@ internal enum class EmojiPack(
         "noto_color",
         "Noto Color Vector",
         "Google COLRv1 · 25 MB",
-        "https://raw.githubusercontent.com/google/fonts/main/ofl/notocoloremoji/NotoColorEmoji-Regular.ttf",
+        "https://raw.githubusercontent.com/google/fonts/142c8963e7606b510c93a644c82a4c4cdeae6ef9/ofl/notocoloremoji/NotoColorEmoji-Regular.ttf",
         25_332_736L,
+        "4d82a18d8d95f60ba883ce242bbadbf84a576e987745dd7ba38d71c67cff2d73",
         "ttf",
         "SIL OFL 1.1",
     ),
@@ -45,6 +49,7 @@ internal enum class EmojiPack(
         "Ligero y nítido · 1.5 MB",
         "https://github.com/mozilla/twemoji-colr/releases/download/v0.7.0/Twemoji.Mozilla.ttf",
         1_474_284L,
+        "6d90152ee0d29e82fe2a87793af5aa4b7ad13e6538360889e141e81ed299ee8e",
         "ttf",
         "CC-BY 4.0",
     ),
@@ -54,9 +59,12 @@ internal enum class EmojiPack(
         "Importa AppleColorEmoji u otro .ttf",
         null,
         0L,
+        null,
         "ttf",
         "Archivo del usuario",
     );
+
+    val approxSizeBytes: Long get() = exactSizeBytes
 
     val downloadable: Boolean get() = url != null
 

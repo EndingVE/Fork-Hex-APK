@@ -97,6 +97,15 @@ class SnippetStoreTest {
         assertEquals("+58 412 5551234", store.match(";telefono", quickData)?.expansion)
         assertEquals("+58 412 5551234", store.match(";tel", quickData)?.expansion)
 
+        // Opening punctuation boundaries trigger expansion
+        assertEquals("custom@anoma.ly", store.match("(;correo", quickData)?.expansion)
+        assertEquals("custom@anoma.ly", store.match("[;correo", quickData)?.expansion)
+        assertEquals("custom@anoma.ly", store.match("{;correo", quickData)?.expansion)
+        assertEquals("custom@anoma.ly", store.match("\";correo", quickData)?.expansion)
+        assertEquals("custom@anoma.ly", store.match("';correo", quickData)?.expansion)
+        assertEquals("custom@anoma.ly", store.match(",;correo", quickData)?.expansion)
+        assertEquals("custom@anoma.ly", store.match(":;correo", quickData)?.expansion)
+
         // Mid-word semicolons, URLs, emails, and single-char tokens never trigger
         assertNull(store.match("foo;correo", quickData))
         assertNull(store.match("user@domain.com;cedula", quickData))

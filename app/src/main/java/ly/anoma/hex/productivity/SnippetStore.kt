@@ -62,14 +62,14 @@ internal class SnippetStore(
         quickData: List<LearnedModel.QuickData> = emptyList(),
     ): SnippetMatch? {
         if (beforeCursor.isEmpty()) return null
-        var wsIdx = -1
+        var boundaryIdx = -1
         for (i in beforeCursor.indices.reversed()) {
-            if (beforeCursor[i].isWhitespace()) {
-                wsIdx = i
+            if (isTriggerBoundary(beforeCursor[i])) {
+                boundaryIdx = i
                 break
             }
         }
-        val token = beforeCursor.substring(wsIdx + 1)
+        val token = beforeCursor.substring(boundaryIdx + 1)
         if (!token.startsWith(';')) return null
         val afterSemi = token.substring(1)
         if (afterSemi.length < MIN_TRIGGER_LEN) return null
@@ -215,7 +215,11 @@ internal class SnippetStore(
         private const val SNIPPETS_FILENAME = "snippets.tsv"
         private const val FILE_HEADER = "HXSNP"
         private const val FILE_VERSION = 1
+        private const val TRIGGER_BOUNDARY_CHARS = "([{\"',:"
         private val NON_ALNUM_REGEX = Regex("""[^a-z0-9_]+""")
+
+        private fun isTriggerBoundary(c: Char): Boolean =
+            c.isWhitespace() || c in TRIGGER_BOUNDARY_CHARS
 
         private val sharedLock = Any()
         @Volatile private var sharedStore: SnippetStore? = null

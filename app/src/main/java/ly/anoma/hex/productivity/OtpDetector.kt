@@ -17,13 +17,14 @@ internal object OtpDetector {
     private val URL_REGEX = Regex("""https?://\S+|www\.\S+""", RegexOption.IGNORE_CASE)
 
     private val CUE_REGEX = Regex(
-        """\b(?:codigo|verificacion|otp|clave|pin|token|security\s+code|verification|confirmacion|autenticacion|2fa|mfa|login|acceso|whatsapp|google|banco)\b""",
+        """\b(?:codigo|verificacion|otp|clave|pin|token|code|security\s+code|verification|confirmacion|autenticacion|2fa|mfa|login|acceso|whatsapp|google|banco)\b""",
     )
 
     private val CANDIDATE_REGEX = Regex("""(?:[Gg]-)?\d+(?:[ -]\d+)*""")
 
     private val CURRENCY_PREFIX_REGEX = Regex("""(?:\$|€|£|usd|eur|ves|bs\.?)\s*$""", RegexOption.IGNORE_CASE)
     private val CURRENCY_SUFFIX_REGEX = Regex("""^\s*(?:\$|€|£|usd|eur|ves|bs\b)""", RegexOption.IGNORE_CASE)
+    private val COUNTRY_CODE_PREFIX_REGEX = Regex("""\+\d{1,3}\s*$""")
     private val PHONE_PREFIX_REGEX = Regex("""^(?:\+|0(?:412|414|416|424|426|212)[ -])""")
     private val PHONE_WORD_PREFIX_REGEX = Regex("""\b(?:tel|telefono|tlf|phone|cel|celular|ext)\s*[:.]?\s*$""", RegexOption.IGNORE_CASE)
 
@@ -78,10 +79,11 @@ internal object OtpDetector {
 
         // Boundary checks immediately around the token.
         val prev = if (start > 0) text[start - 1] else ' '
+        val prevBefore = if (start > 1) text[start - 2] else ' '
         val next = if (end < text.length) text[end] else ' '
 
         if (prev.isLetterOrDigit() || next.isLetterOrDigit()) return null
-        if (prev == '+' || prev == '/' || prev == ':' || prev == '%' || prev == '#' && raw.length == 4) return null
+        if (prev == '+' || prev == '/' || (prev == ':' && prevBefore.isDigit()) || prev == '%' || prev == '#' && raw.length == 4) return null
         if (prev == '.' || prev == ',' || prev == '(' && next == ')') return null
         if (next == '/' || next == ':' || next == '%') return null
 
@@ -95,11 +97,11 @@ internal object OtpDetector {
             if (PHONE_PREFIX_REGEX.containsMatchIn(raw)) return null
             val before = text.substring(maxOf(0, start - 20), start)
             if (before.trimEnd().endsWith("+")) return null
+            if (COUNTRY_CODE_PREFIX_REGEX.containsMatchIn(before)) return null
             if (PHONE_WORD_PREFIX_REGEX.containsMatchIn(before)) return null
             if (CURRENCY_PREFIX_REGEX.containsMatchIn(before)) return null
             val after = text.substring(end, minOf(text.length, end + 10))
             if (CURRENCY_SUFFIX_REGEX.containsMatchIn(after)) return null
-            if (isObviousYear(digits)) return null
         }
 
         val normalized = if (isGoogleCode) "G-$digits" else digits
