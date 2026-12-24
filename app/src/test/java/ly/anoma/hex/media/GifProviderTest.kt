@@ -276,27 +276,54 @@ class GifProviderTest {
         }
     }
 
-    @Test fun gifCacheKeepsOnlyOneTransitoryShareFileAndPurgesIt() {
+    @Test fun gifCacheWritesUniqueShareFilesAndPurgesThem() {
         val cacheDir = temp.newFolder("cache")
         val shareDir = File(cacheDir, "gifs/share")
         assertTrue(shareDir.mkdirs())
         File(shareDir, "old.gif").writeBytes(byteArrayOf(9))
+        File(shareDir, "old.gif").setLastModified(1_000L)
         File(shareDir, "nested").mkdirs()
         File(File(shareDir, "nested"), "leftover.bin").writeBytes(byteArrayOf(8))
+        File(shareDir, "nested").setLastModified(1_000L)
 
-        val first = GifCache.writeSingleShareFile(cacheDir, byteArrayOf(1, 2, 3), "webp")
+        val first = GifCache.writeSingleShareFile(cacheDir, byteArrayOf(1, 2, 3), "webp", nowMs = 100_000L)
         assertNotNull(first)
-        assertEquals("shared.webp", first!!.name)
+        assertTrue(first!!.name.startsWith("share_") && first.name.endsWith(".webp"))
         assertArrayEquals(byteArrayOf(1, 2, 3), first.readBytes())
-        assertEquals(listOf("shared.webp"), shareDir.listFiles()!!.map { it.name })
+        assertEquals(listOf(first.name), shareDir.listFiles()!!.map { it.name })
 
-        val second = GifCache.writeSingleShareFile(cacheDir, byteArrayOf(4, 5), "gif")
+        val second = GifCache.writeSingleShareFile(cacheDir, byteArrayOf(4, 5), "gif", nowMs = 100_000L)
         assertNotNull(second)
-        assertEquals(listOf("shared.gif"), shareDir.listFiles()!!.map { it.name })
-        assertArrayEquals(byteArrayOf(4, 5), second!!.readBytes())
+        assertTrue(second!!.name.startsWith("share_") && second.name.endsWith(".gif"))
+        assertEquals(setOf(first.name, second.name), shareDir.listFiles()!!.map { it.name }.toSet())
+        assertArrayEquals(byteArrayOf(4, 5), second.readBytes())
 
         GifCache.purgeShareFiles(cacheDir)
         assertEquals(0, shareDir.listFiles()?.size ?: 0)
+    }
+
+    @Test fun gifPreferencesDelegatesToSecretStoreAndTrimsValues() {
+        val backing = mutableMapOf<String, String>()
+        val fakeStore = object : GifSecretStore {
+            override fun read(key: String): String? = backing[key]
+            override fun write(key: String, value: String?) {
+                if (value == null) backing.remove(key) else backing[key] = value
+            }
+        }
+        val prefs = GifPreferences(fakeStore)
+        assertNull(prefs.customKlipyKey)
+        assertNull(prefs.customGiphyKey)
+
+        prefs.customKlipyKey = "  klipy-secret  "
+        prefs.customGiphyKey = "  giphy-secret  "
+        assertEquals("klipy-secret", prefs.customKlipyKey)
+        assertEquals("giphy-secret", prefs.customGiphyKey)
+        assertEquals("klipy-secret", backing[GifPreferences.KEY_KLIPY])
+        assertEquals("giphy-secret", backing[GifPreferences.KEY_GIPHY])
+
+        prefs.customKlipyKey = "   "
+        assertNull(prefs.customKlipyKey)
+        assertTrue(GifPreferences.KEY_KLIPY !in backing)
     }
 
     @Test fun gifDownloadAllowsLoopbackOnlyInTestsAndEnforcesSizeLimit() {

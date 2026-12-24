@@ -70,6 +70,20 @@ class OtpDetectorTest {
             "314159",
             OtpDetector.extractOtp("MFA login token 314159"),
         )
+        assertEquals(
+            "482910",
+            OtpDetector.extractOtp("Your code is 482910"),
+        )
+        assertEquals(
+            "482910",
+            OtpDetector.extractOtp("código:482910"),
+        )
+        assertEquals(
+            "2026",
+            OtpDetector.extractOtp("Your verification code is 2026"),
+        )
+        assertNull(OtpDetector.extractOtp("Your code at 12:3456"))
+        assertNull(OtpDetector.extractOtp("Your code +58 412 1234"))
     }
 
     @Test
