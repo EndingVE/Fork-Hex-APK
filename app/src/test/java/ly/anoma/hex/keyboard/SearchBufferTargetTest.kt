@@ -74,6 +74,40 @@ class SearchBufferTargetTest {
         assertEquals(listOf("help!"), changes)
     }
 
+    @Test fun navigationKeysMoveCaretAcrossCodePointsAndBounds() {
+        val buf = SearchBufferTarget(onQueryChanged = {})
+        buf.commit("a🔥b")
+        // Caret at end (4 UTF-16 units)
+        buf.sendKey(KeyEvent.KEYCODE_DPAD_LEFT)
+        assertEquals("b", buf.after(5))
+        buf.sendKey(KeyEvent.KEYCODE_DPAD_LEFT)
+        assertEquals("a", buf.before(5))
+        assertEquals("🔥b", buf.after(5))
+
+        buf.sendKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertEquals("a🔥", buf.before(5))
+        assertEquals("b", buf.after(5))
+
+        buf.sendKey(KeyEvent.KEYCODE_MOVE_HOME)
+        assertEquals("", buf.before(5))
+        assertEquals("a🔥b", buf.after(5))
+
+        buf.sendKey(KeyEvent.KEYCODE_MOVE_END)
+        assertEquals("a🔥b", buf.before(5))
+        assertEquals("", buf.after(5))
+
+        // Collapsing a selection with DPAD_LEFT/RIGHT
+        buf.setSelection(1, 3) // selects 🔥
+        buf.sendKey(KeyEvent.KEYCODE_DPAD_LEFT)
+        assertEquals("", buf.selected())
+        assertEquals("a", buf.before(5))
+
+        buf.setSelection(1, 3)
+        buf.sendKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertEquals("", buf.selected())
+        assertEquals("b", buf.after(5))
+    }
+
     @Test fun engineRoutesTypingToSearchBufferWithoutLearningOrTouchingExternalEditor() {
         val external = EmailSuggestionsTest.FakeTarget(text = "hola ")
         val learned = LearnedModel(File(temp.root, "learned.bin"))

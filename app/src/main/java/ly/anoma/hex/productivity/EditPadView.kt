@@ -18,6 +18,7 @@ import android.widget.TextView
 import ly.anoma.hex.R
 import ly.anoma.hex.keyboard.KeyboardLook
 import ly.anoma.hex.useInter
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
@@ -38,8 +39,12 @@ internal class EditPadView(
         fun onCopy()
         fun onPaste()
         fun onHome()
+        fun onHome(selecting: Boolean) = onHome()
         fun onEnd()
+        fun onEnd(selecting: Boolean) = onEnd()
         fun onUndo()
+        fun onRedo() {}
+        fun onPadFeedback() {}
         fun onBackspace()
         fun onClose()
     }
@@ -67,6 +72,7 @@ internal class EditPadView(
     private lateinit var cutBtn: TextView
     private lateinit var pasteBtn: TextView
     private lateinit var undoBtn: TextView
+    private lateinit var redoBtn: TextView
     private lateinit var homeBtn: TextView
     private lateinit var endBtn: TextView
     private lateinit var backspaceBtn: ImageView
@@ -79,6 +85,7 @@ internal class EditPadView(
         override fun run() {
             if (!backspaceRepeating) return
             performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            listener.onPadFeedback()
             listener.onBackspace()
             mainHandler.postDelayed(this, BACKSPACE_REPEAT_MS)
         }
@@ -111,7 +118,14 @@ internal class EditPadView(
             copyBtn = makeButton(context.getString(R.string.edit_pad_copy)) { listener.onCopy() }
             cutBtn = makeButton(context.getString(R.string.edit_pad_cut)) { listener.onCut() }
             pasteBtn = makeButton(context.getString(R.string.edit_pad_paste)) { listener.onPaste() }
-            undoBtn = makeButton(context.getString(R.string.edit_pad_undo)) { listener.onUndo() }
+            undoBtn = makeButton("↶") { listener.onUndo() }.apply {
+                textSize = 17f * fit.glyph
+                contentDescription = context.getString(R.string.edit_pad_undo)
+            }
+            redoBtn = makeButton("↷") { listener.onRedo() }.apply {
+                textSize = 17f * fit.glyph
+                contentDescription = "Redo"
+            }
 
             row1.addView(selectBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = gap })
             row1.addView(selectAllBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
@@ -120,7 +134,8 @@ internal class EditPadView(
             row2.addView(cutBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
 
             row3.addView(pasteBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = gap })
-            row3.addView(undoBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+            row3.addView(undoBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 0.5f).apply { marginEnd = maxOf(2, gap / 2) })
+            row3.addView(redoBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 0.5f))
 
             addView(row1, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply { bottomMargin = gap })
             addView(row2, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply { bottomMargin = gap })
@@ -130,8 +145,8 @@ internal class EditPadView(
         addView(topSection, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 
         // Bottom bar: Inicio, Fin, ⌫, ABC
-        homeBtn = makeButton(context.getString(R.string.edit_pad_home)) { listener.onHome() }
-        endBtn = makeButton(context.getString(R.string.edit_pad_end)) { listener.onEnd() }
+        homeBtn = makeButton(context.getString(R.string.edit_pad_home)) { listener.onHome(selecting) }
+        endBtn = makeButton(context.getString(R.string.edit_pad_end)) { listener.onEnd(selecting) }
         backspaceBtn = makeBackspaceButton()
         abcBtn = makeButton(context.getString(R.string.keyboard_letters_label)) { listener.onClose() }
 
@@ -156,6 +171,7 @@ internal class EditPadView(
             setPadding(dp(4), dp(2), dp(4), dp(2))
             setOnClickListener {
                 performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                listener.onPadFeedback()
                 onClick()
             }
             attachPressState(this)
@@ -177,6 +193,7 @@ internal class EditPadView(
                     MotionEvent.ACTION_DOWN -> {
                         paintButtonBackground(v, pressed = true, isModifier = true)
                         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        listener.onPadFeedback()
                         listener.onBackspace()
                         backspaceRepeating = true
                         mainHandler.removeCallbacks(backspaceRepeatRunnable)
@@ -273,11 +290,11 @@ internal class EditPadView(
             isModifier -> if (look.modifier != 0) look.modifier else look.panelEdge
             else -> if (look.keyFill != 0) look.keyFill else look.panel
         }
-        val stroke = if (look.keyStroke != 0) look.keyStroke else look.panelEdge
+        val strokeWidth = if (look.keyStroke > 0) dp(look.keyStroke) else maxOf(1, dp(1))
         view.background = GradientDrawable().apply {
             cornerRadius = dp(8).toFloat()
             setColor(fill)
-            setStroke(maxOf(1, dp(1)), stroke)
+            setStroke(strokeWidth, look.panelEdge)
         }
     }
 
@@ -309,6 +326,7 @@ internal class EditPadView(
 
         private var lastX = 0f
         private var lastY = 0f
+        private var lastMoveTimeMs = 0L
         private var accumX = 0f
         private var accumY = 0f
         private var touchActive = false
@@ -339,6 +357,7 @@ internal class EditPadView(
                     parent?.requestDisallowInterceptTouchEvent(true)
                     lastX = event.x
                     lastY = event.y
+                    lastMoveTimeMs = event.eventTime
                     accumX = 0f
                     accumY = 0f
                     touchActive = true
@@ -351,10 +370,13 @@ internal class EditPadView(
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.x - lastX
                     val dy = event.y - lastY
+                    val dtMs = (event.eventTime - lastMoveTimeMs).coerceAtLeast(1L)
                     lastX = event.x
                     lastY = event.y
-                    accumX += dx
-                    accumY += dy
+                    lastMoveTimeMs = event.eventTime
+                    val mult = trackpadMultiplier(hypot(dx, dy) / dtMs.toFloat())
+                    accumX += dx * mult
+                    accumY += dy * mult
 
                     thumbX = event.x.coerceIn(0f, width.toFloat())
                     thumbY = event.y.coerceIn(0f, height.toFloat())
@@ -366,6 +388,7 @@ internal class EditPadView(
                         accumY -= stepsY * stepY
                         rippleAlpha = 180
                         performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
+                        listener.onPadFeedback()
                         listener.onMoveCursor(stepsX, stepsY, selecting)
                     } else if (rippleAlpha > 60) {
                         rippleAlpha = (rippleAlpha - 12).coerceAtLeast(60)
@@ -443,5 +466,15 @@ internal class EditPadView(
         private const val STEP_Y_DP = 24f
         private const val BACKSPACE_INITIAL_DELAY_MS = 400L
         private const val BACKSPACE_REPEAT_MS = 50L
+        private const val MEDIUM_SPEED_PX_PER_MS = 0.45f
+        private const val FAST_SPEED_PX_PER_MS = 1.2f
+
+        /** Velocity acceleration multiplier for trackpad cursor movement: 1x slow, 2x medium, 3x fast. */
+        internal fun trackpadMultiplier(speedPxPerMs: Float): Int = when {
+            !speedPxPerMs.isFinite() || speedPxPerMs < 0f -> 1
+            speedPxPerMs >= FAST_SPEED_PX_PER_MS -> 3
+            speedPxPerMs >= MEDIUM_SPEED_PX_PER_MS -> 2
+            else -> 1
+        }
     }
 }

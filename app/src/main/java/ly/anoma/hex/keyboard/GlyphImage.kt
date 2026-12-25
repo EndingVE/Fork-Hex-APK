@@ -23,6 +23,10 @@ internal class GlyphImage(context: Context, halo: Int) : ImageView(context) {
     private var cachedHalo: Bitmap? = null
     private var haloDirty = true
     private var buildingCache = false
+    private var lastDrawable: Drawable? = null
+    private var lastEffectiveTint = 0
+    private var lastHasTint = false
+    private var lastTintValid = false
 
     var halo: Int = halo
         set(value) {
@@ -80,9 +84,30 @@ internal class GlyphImage(context: Context, halo: Int) : ImageView(context) {
         invalidateHaloCache()
     }
 
+    private fun effectiveTintColor(): Int {
+        val tint = imageTintList ?: return 0
+        return tint.getColorForState(drawableState, tint.defaultColor)
+    }
+
+    private fun syncVisualSnapshot() {
+        lastDrawable = drawable
+        lastHasTint = imageTintList != null
+        lastEffectiveTint = if (lastHasTint) effectiveTintColor() else 0
+        lastTintValid = true
+    }
+
     override fun drawableStateChanged() {
         super.drawableStateChanged()
-        invalidateHaloCache()
+        val dr = drawable
+        val hasTint = imageTintList != null
+        val tint = if (hasTint) effectiveTintColor() else 0
+        if (dr !== lastDrawable || !lastTintValid || hasTint != lastHasTint || tint != lastEffectiveTint) {
+            lastDrawable = dr
+            lastHasTint = hasTint
+            lastEffectiveTint = tint
+            lastTintValid = true
+            invalidateHaloCache()
+        }
     }
 
     override fun invalidateDrawable(dr: Drawable) {
@@ -126,6 +151,7 @@ internal class GlyphImage(context: Context, halo: Int) : ImageView(context) {
         }
         cachedHalo = bmp
         haloDirty = false
+        syncVisualSnapshot()
         return bmp
     }
 
