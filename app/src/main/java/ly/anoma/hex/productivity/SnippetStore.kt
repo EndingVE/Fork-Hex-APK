@@ -2,6 +2,9 @@ package ly.anoma.hex.productivity
 
 import android.content.Context
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import ly.anoma.hex.typing.EmojiLexicon
 import ly.anoma.hex.typing.LearnedModel
 
@@ -15,6 +18,11 @@ internal data class SnippetMatch(
     val rawTrigger: String,
     val expansion: String,
     val label: String,
+)
+
+internal data class ResolvedSnippet(
+    val text: String,
+    val cursorOffset: Int,
 )
 
 /**
@@ -42,6 +50,20 @@ internal class SnippetStore(
             entries.values.toList()
         }
         persist(snap)
+    }
+
+    /** Convenience helper that normalizes a `;`-prefixed trigger and validates non-blank fields. */
+    fun upsertQuickSnippet(trigger: String, expansion: String, label: String = ""): Boolean {
+        val norm = normalizeTrigger(trigger) ?: return false
+        val cleanExpansion = expansion.trimEnd()
+        if (cleanExpansion.isBlank()) return false
+        val cleanLabel = label.trim()
+        val snap = synchronized(lock) {
+            entries[norm] = SnippetEntry(trigger = norm, expansion = cleanExpansion, label = cleanLabel)
+            entries.values.toList()
+        }
+        persist(snap)
+        return true
     }
 
     fun remove(trigger: String) {
@@ -215,8 +237,42 @@ internal class SnippetStore(
         private const val SNIPPETS_FILENAME = "snippets.tsv"
         private const val FILE_HEADER = "HXSNP"
         private const val FILE_VERSION = 1
-        private const val TRIGGER_BOUNDARY_CHARS = "([{\"',:"
+        private const val TRIGGER_BOUNDARY_CHARS = "([{\"',:¿¡—"
         private val NON_ALNUM_REGEX = Regex("""[^a-z0-9_]+""")
+        private val PLACEHOLDER_REGEX = Regex("""\{(date|time|clipboard|cursor)\}""")
+
+        /**
+         * Resolves dynamic placeholders in a snippet expansion in a single pass:
+         * `{date}` (`yyyy-MM-dd`), `{time}` (`HH:mm`), `{clipboard}` (empty when [secure] or null),
+         * and `{cursor}` (stripped from output; returns its UTF-16 offset, defaulting to `text.length`).
+         */
+        fun resolveExpansion(
+            expansion: String,
+            nowMs: Long = System.currentTimeMillis(),
+            clipboardText: String? = null,
+            secure: Boolean = false,
+        ): ResolvedSnippet {
+            if ('{' !in expansion) return ResolvedSnippet(text = expansion, cursorOffset = expansion.length)
+            var cursorOffset = -1
+            val out = StringBuilder(expansion.length + 16)
+            var lastEnd = 0
+            for (match in PLACEHOLDER_REGEX.findAll(expansion)) {
+                out.append(expansion, lastEnd, match.range.first)
+                when (match.groupValues[1]) {
+                    "date" -> out.append(SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs)))
+                    "time" -> out.append(SimpleDateFormat("HH:mm", Locale.US).format(Date(nowMs)))
+                    "clipboard" -> if (!secure && clipboardText != null) out.append(clipboardText)
+                    "cursor" -> if (cursorOffset < 0) cursorOffset = out.length
+                }
+                lastEnd = match.range.last + 1
+            }
+            out.append(expansion, lastEnd, expansion.length)
+            val text = out.toString()
+            return ResolvedSnippet(
+                text = text,
+                cursorOffset = if (cursorOffset >= 0) cursorOffset else text.length,
+            )
+        }
 
         private fun isTriggerBoundary(c: Char): Boolean =
             c.isWhitespace() || c in TRIGGER_BOUNDARY_CHARS

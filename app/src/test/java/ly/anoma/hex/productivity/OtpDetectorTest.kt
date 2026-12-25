@@ -129,4 +129,44 @@ class OtpDetectorTest {
             OtpDetector.extractOtp("Tu clave de acceso es 482910. Entra a https://app.com/login/999999"),
         )
     }
+
+    @Test
+    fun appliesProximityBonusAndExpandedCuesAndHashCodes() {
+        assertEquals("4829", OtpDetector.extractOtp("Ref 99123456 - tu codigo es 4829"))
+        assertEquals("739104", OtpDetector.extractOtp("Your one-time passcode is 739104"))
+        assertEquals("882211", OtpDetector.extractOtp("Contraseña temporal: 882211"))
+        assertEquals("551290", OtpDetector.extractOtp("Código de seguridad: 551290"))
+        assertEquals("482910", OtpDetector.extractOtp("SMS: 482910"))
+        assertEquals("482910", OtpDetector.extractOtp("Tu código es #482910"))
+        assertEquals("1234", OtpDetector.extractOtp("Verification code #1234"))
+        assertNull(OtpDetector.extractOtp("Tu código usa color #123456"))
+        assertNull(OtpDetector.extractOtp("Tu código es #12a345"))
+    }
+
+    @Test
+    fun rejectsInternationalPhonesAndPostalCodesWithoutStrongCue() {
+        assertNull(OtpDetector.extractOtp("+34 612 345 678"))
+        assertNull(OtpDetector.extractOtp("+52 55 1234 5678"))
+        assertNull(OtpDetector.extractOtp("+57 300 123 4567"))
+        assertNull(OtpDetector.extractOtp("+1 (415) 555-1234"))
+        assertNull(OtpDetector.extractOtp("0170-1234567"))
+        assertEquals("482910", OtpDetector.extractOtp("Your code is 482910. Call (415) 555-1234"))
+        assertEquals("482910", OtpDetector.extractOtp("Tu código es 482910. Dudas al +34 612 345 678"))
+
+        // 5-digit postal codes rejected without strong OTP cue
+        assertNull(OtpDetector.extractOtp("28001"))
+        assertNull(OtpDetector.extractOtp("90210"))
+        assertNull(OtpDetector.extractOtp("SMS sucursal 28001"))
+        assertNull(OtpDetector.extractOtp("Tu código postal es 28001"))
+        assertEquals("12345", OtpDetector.extractOtp("Tu código es 12345"))
+    }
+
+    @Test
+    fun detectsAlphanumericOtpNextToStrongCueOnly() {
+        assertEquals("A7K9M2", OtpDetector.detectAlphanumericOtp("Tu código OTP es A7K9M2"))
+        assertEquals("9X2B4Q7", OtpDetector.detectAlphanumericOtp("Verification code: 9X2B4Q7"))
+        assertNull(OtpDetector.detectAlphanumericOtp("Tu código es solamente letras"))
+        assertNull(OtpDetector.detectAlphanumericOtp("Pedido A7K9M2 enviado hoy"))
+        assertNull(OtpDetector.detectAlphanumericOtp("Tu código color #12AB34"))
+    }
 }

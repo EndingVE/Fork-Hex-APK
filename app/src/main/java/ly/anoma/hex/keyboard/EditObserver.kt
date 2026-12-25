@@ -90,7 +90,7 @@ internal class EditObserver(
         val tl = to.lowercase()
         val dl = damerauLevenshtein(fl, tl)
         val maxDist = maxOf(2, minOf(fl.length, tl.length) / 2)
-        if (dl > maxDist && commonPrefixLen(fl, tl) < 2 && commonSuffixLen(fl, tl) < 2) return
+        if (dl > maxDist) return
         learned.recordCorrection(
             language = pending.language,
             from = from,
@@ -177,17 +177,54 @@ internal class EditObserver(
         val span = dictationSpan ?: return
         dictationSpan = null
         if (clock() > span.expiresAt) return
-        var editedSpan = if (span.anchorBefore.isEmpty()) {
-            currentFullBefore
+        var editedSpan: String
+        if (span.anchorBefore.isEmpty()) {
+            editedSpan = currentFullBefore
+            if (span.anchorAfter.isNotEmpty()) {
+                val endIdx = editedSpan.lastIndexOf(span.anchorAfter)
+                if (endIdx > 0 || (endIdx == 0 && editedSpan == span.anchorAfter)) {
+                    editedSpan = editedSpan.substring(0, endIdx)
+                }
+            }
         } else {
-            val idx = currentFullBefore.lastIndexOf(span.anchorBefore)
-            if (idx < 0) return
-            currentFullBefore.substring(idx + span.anchorBefore.length)
-        }
-        if (span.anchorAfter.isNotEmpty()) {
-            val endIdx = editedSpan.lastIndexOf(span.anchorAfter)
-            if (endIdx > 0 || (endIdx == 0 && editedSpan == span.anchorAfter)) {
-                editedSpan = editedSpan.substring(0, endIdx)
+            val occurrences = ArrayList<Int>()
+            var searchFrom = 0
+            while (true) {
+                val found = currentFullBefore.indexOf(span.anchorBefore, searchFrom)
+                if (found < 0) break
+                occurrences.add(found)
+                searchFrom = found + 1
+            }
+            if (occurrences.isEmpty()) return
+            if (occurrences.size > 1 && span.anchorAfter.isNotEmpty()) {
+                val expectedLen = span.hexOutput.trim().length
+                var bestSlice: String? = null
+                var bestDiff = Int.MAX_VALUE
+                for (occ in occurrences) {
+                    val start = occ + span.anchorBefore.length
+                    val endIdx = currentFullBefore.indexOf(span.anchorAfter, start)
+                    if (endIdx > start || (endIdx == start && expectedLen == 0)) {
+                        val slice = currentFullBefore.substring(start, endIdx)
+                        val diff = kotlin.math.abs(slice.trim().length - expectedLen)
+                        if (diff <= bestDiff) {
+                            bestDiff = diff
+                            bestSlice = slice
+                        }
+                    }
+                }
+                editedSpan = bestSlice ?: run {
+                    val tail = currentFullBefore.substring(occurrences.last() + span.anchorBefore.length)
+                    val endIdx = tail.lastIndexOf(span.anchorAfter)
+                    if (endIdx > 0 || (endIdx == 0 && tail == span.anchorAfter)) tail.substring(0, endIdx) else tail
+                }
+            } else {
+                val tail = currentFullBefore.substring(occurrences.last() + span.anchorBefore.length)
+                editedSpan = if (span.anchorAfter.isNotEmpty()) {
+                    val endIdx = tail.lastIndexOf(span.anchorAfter)
+                    if (endIdx > 0 || (endIdx == 0 && tail == span.anchorAfter)) tail.substring(0, endIdx) else tail
+                } else {
+                    tail
+                }
             }
         }
         val hexOut = span.hexOutput.trim()
@@ -333,14 +370,14 @@ internal class EditObserver(
         val dp = Array(n + 1) { IntArray(m + 1) }
         for (i in n - 1 downTo 0) {
             for (j in m - 1 downTo 0) {
-                dp[i][j] = if (a[i] == b[j]) dp[i + 1][j + 1] + 1 else maxOf(dp[i + 1][j], dp[i][j + 1])
+                dp[i][j] = if (a[i].equals(b[j], ignoreCase = true)) dp[i + 1][j + 1] + 1 else maxOf(dp[i + 1][j], dp[i][j + 1])
             }
         }
         val out = ArrayList<Pair<Int, Int>>(dp[0][0])
         var i = 0; var j = 0
         while (i < n && j < m) {
             when {
-                a[i] == b[j] -> { out.add(i to j); i++; j++ }
+                a[i].equals(b[j], ignoreCase = true) -> { out.add(i to j); i++; j++ }
                 dp[i + 1][j] >= dp[i][j + 1] -> i++
                 else -> j++
             }
@@ -365,18 +402,6 @@ internal class EditObserver(
         return dp[a.length][b.length]
     }
 
-    private fun commonPrefixLen(a: String, b: String): Int {
-        var i = 0
-        while (i < a.length && i < b.length && a[i] == b[i]) i++
-        return i
-    }
-
-    private fun commonSuffixLen(a: String, b: String): Int {
-        var i = 0
-        while (i < a.length && i < b.length && a[a.length - 1 - i] == b[b.length - 1 - i]) i++
-        return i
-    }
-
     private companion object {
         const val MAX_BEFORE_CHARS = 240
         const val MAX_AFTER_CHARS = 64
@@ -386,6 +411,6 @@ internal class EditObserver(
         const val EDIT_TIMEOUT_MS = 60_000L
         const val DICTATION_TTL_MS = 60_000L
         val WHITESPACE_REGEX = Regex("\\s+")
-        val PUNCT_TRIM = charArrayOf('.', ',', '!', '?', ';', ':', '"', '\'', '(', ')', '[', ']', '¿', '¡', '“', '”')
+        val PUNCT_TRIM = charArrayOf('.', ',', '!', '?', ';', ':', '"', '\'', '(', ')', '[', ']', '{', '}', '¿', '¡', '“', '”', '’', '…', '-')
     }
 }

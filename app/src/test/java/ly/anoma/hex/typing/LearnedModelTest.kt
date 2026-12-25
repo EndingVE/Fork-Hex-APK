@@ -205,4 +205,52 @@ class LearnedModelTest {
         assertEquals("cuando", lm.display("es", "cuando"))
     }
 
+    @Test fun topPersonalTermsCombinesAliasesAndUnigramsDedupedAndBounded() {
+        var now = 1_000L
+        val lm = LearnedModel(File(temp.root, "top_terms.dat"), clock = { now })
+        assertTrue(lm.recordAsrAlias("open code", "OpenCode"))
+        assertTrue(lm.recordAsrAlias("open code", "OpenCode")) // count = 2, sorted ahead of Vocalia
+        now = 2_000L
+        assertTrue(lm.recordAsrAlias("bocalia", "Vocalia"))
+        repeat(5) { lm.recordWord("es", "opencode") } // case-insensitive duplicate of alias
+        repeat(4) { lm.recordWord("es", "GanaderiAPP") }
+        repeat(3) { lm.recordWord("es", "Corralito") }
+        lm.recordWord("es", "unavez") // count == 1 excluded
+        repeat(3) { lm.recordWord("en", "EnglishOnly") } // other language excluded
+        lm.demoteWord("es", "Corralito", penalty = 2) // demoted excluded
+
+        val terms = lm.topPersonalTerms("es", limit = 4)
+        assertEquals(listOf("OpenCode", "Vocalia", "GanaderiAPP"), terms)
+        assertEquals(2, lm.topPersonalTerms("es", limit = 2).size)
+        assertTrue(lm.topPersonalTerms("es", limit = 0).isEmpty())
+    }
+
+    @Test fun flushBlockingCompletesSynchronouslyAndReturnsFalseOnTimeout() {
+        val file = File(temp.root, "flush_blocking.dat")
+        val syncLm = LearnedModel(file)
+        repeat(2) { syncLm.recordWord("es", "Zorbex") }
+        assertTrue(syncLm.flushBlocking(250L))
+        assertTrue(file.isFile)
+
+        val blockedExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "test-blocked").apply { isDaemon = true }
+        }
+        try {
+            val started = java.util.concurrent.CountDownLatch(1)
+            val release = java.util.concurrent.CountDownLatch(1)
+            blockedExecutor.execute {
+                started.countDown()
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            assertTrue(started.await(1, java.util.concurrent.TimeUnit.SECONDS))
+            val asyncLm = LearnedModel(File(temp.root, "flush_timeout.dat"), background = blockedExecutor)
+            asyncLm.recordWord("es", "Timed")
+            assertFalse(asyncLm.flushBlocking(timeoutMs = 30L))
+            release.countDown()
+            assertTrue(asyncLm.flushBlocking(timeoutMs = 1_000L))
+        } finally {
+            blockedExecutor.shutdownNow()
+        }
+    }
+
 }
