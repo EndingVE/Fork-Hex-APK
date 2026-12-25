@@ -70,10 +70,13 @@ class HexKeyboard : InputMethodService() {
     internal val gifCache by lazy { GifCache() }
     internal val emojiPrefs by lazy { EmojiPreferences(this) }
     internal val sensoryPrefs by lazy { SensoryPreferences(this) }
-    internal val hapticEngine by lazy { HapticEngine(this) }
-    internal val keySoundEngine by lazy { KeySoundEngine(this) }
+    private val hapticEngineLazy = lazy { HapticEngine(this) }
+    internal val hapticEngine: HapticEngine get() = hapticEngineLazy.value
+    private val keySoundEngineLazy = lazy { KeySoundEngine(this) }
+    internal val keySoundEngine: KeySoundEngine get() = keySoundEngineLazy.value
     internal val kitchenClient by lazy { EmojiKitchenClient() }
-    internal val clipboardStore by lazy { ClipboardStore.shared(this) }
+    private val clipboardStoreLazy = lazy { ClipboardStore.shared(this) }
+    internal val clipboardStore: ClipboardStore get() = clipboardStoreLazy.value
     internal val snippetStore by lazy { SnippetStore.shared(this) }
     internal val textRewriteController by lazy { TextRewriteController(this) }
     @Volatile internal var loadedEmojiLexicon: EmojiLexicon? = null
@@ -242,10 +245,16 @@ class HexKeyboard : InputMethodService() {
 
     override fun onEvaluateFullscreenMode() = false
 
-    override fun onCreateInputView(): View = KeyboardView(this, this).also {
-        view = it
-        engine.surface = it
-        chrome(it.look)
+    override fun onCreateInputView(): View {
+        view?.let {
+            it.cancelGestures()
+            it.destroy()
+        }
+        return KeyboardView(this, this).also {
+            view = it
+            engine.surface = it
+            chrome(it.look)
+        }
     }
 
     internal fun updateChrome(look: KeyboardLook) = chrome(look)
@@ -336,18 +345,36 @@ class HexKeyboard : InputMethodService() {
         super.onStartInputView(info, restarting)
         editorActive = true
         val nextPackage = info.packageName.orEmpty()
-        if (nextPackage != currentEditorPackage) {
-            pendingDictation = null
+        val nextFieldId = info.fieldId
+        val nextHintText = info.hintText?.toString().orEmpty()
+        val nextLabel = info.label?.toString().orEmpty()
+        val nextFieldName = info.fieldName.orEmpty()
+        val nextInputType = info.inputType
+        val nextImeOptions = info.imeOptions
+        val nextActionId = info.actionId
+        val packageChanged = nextPackage != currentEditorPackage
+        if (packageChanged ||
+            nextFieldId != currentEditorFieldId ||
+            nextHintText != currentEditorHintText ||
+            nextLabel != currentEditorLabel ||
+            nextFieldName != currentEditorFieldName ||
+            nextInputType != currentEditorInputType ||
+            nextImeOptions != currentEditorImeOptions ||
+            nextActionId != currentEditorActionId
+        ) {
             editorInputSessionSeq++
         }
+        if (packageChanged) {
+            pendingDictation = null
+        }
         currentEditorPackage = nextPackage
-        currentEditorFieldId = info.fieldId
-        currentEditorHintText = info.hintText?.toString().orEmpty()
-        currentEditorLabel = info.label?.toString().orEmpty()
-        currentEditorFieldName = info.fieldName.orEmpty()
-        currentEditorInputType = info.inputType
-        currentEditorImeOptions = info.imeOptions
-        currentEditorActionId = info.actionId
+        currentEditorFieldId = nextFieldId
+        currentEditorHintText = nextHintText
+        currentEditorLabel = nextLabel
+        currentEditorFieldName = nextFieldName
+        currentEditorInputType = nextInputType
+        currentEditorImeOptions = nextImeOptions
+        currentEditorActionId = nextActionId
         editorIncognito = (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
         refreshTheme()
         refreshSensory()
@@ -420,7 +447,7 @@ class HexKeyboard : InputMethodService() {
         val matchesTarget = if (p.fieldId == 0) {
             p.packageName == currentEditorPackage && p.sessionSeq == editorInputSessionSeq
         } else {
-            p.packageName == currentEditorPackage && p.fieldId == currentEditorFieldId
+            p.packageName == currentEditorPackage && p.fieldId == currentEditorFieldId && p.sessionSeq == editorInputSessionSeq
         }
         if (!matchesTarget) {
             pendingDictation = null
@@ -607,22 +634,27 @@ class HexKeyboard : InputMethodService() {
         super.onFinishInput()
     }
 
+    internal fun executeBackground(work: () -> Unit) {
+        if (!words.isShutdown) {
+            runCatching { words.execute(work) }
+        }
+    }
+
     internal fun purgeShareFilesAsync(expiredOnly: Boolean = true) {
         val dir = cacheDir
-        if (!words.isShutdown) {
-            runCatching {
-                words.execute {
-                    if (expiredOnly) GifCache.purgeExpiredShareFiles(dir) else GifCache.purgeShareFiles(dir)
-                }
-            }
+        executeBackground {
+            if (expiredOnly) GifCache.purgeExpiredShareFiles(dir) else GifCache.purgeShareFiles(dir)
         }
     }
 
     override fun onWindowHidden() {
         pendingDictation = null
         leaveEditor()
-        learned.flushBlocking(250L)
-        clipboardStore.flushBlocking(250L)
+        learned.scheduleFlush()
+        if (clipboardStoreLazy.isInitialized()) {
+            val store = clipboardStoreLazy.value
+            executeBackground { store.flushBlocking(250L) }
+        }
         gifCache.clearMemory()
         kitchenClient.clearMemory()
         AndroidApiKeyStore.invalidateCachedPlaintext()
@@ -646,8 +678,8 @@ class HexKeyboard : InputMethodService() {
 
     override fun onDestroy() {
         cancelPrewarmIdle()
-        learned.flushBlocking(250L)
-        clipboardStore.flushBlocking(250L)
+        learned.scheduleFlush()
+        val clipboardToFlush = if (clipboardStoreLazy.isInitialized()) clipboardStoreLazy.value else null
         getSharedPreferences("typing", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(typingChanged)
         getSharedPreferences(EmojiPreferences.PREFS_NAME, MODE_PRIVATE)
             .unregisterOnSharedPreferenceChangeListener(emojiPrefsChanged)
@@ -662,12 +694,16 @@ class HexKeyboard : InputMethodService() {
         view = null
         engine.surface = null
         capture.close()
-        keySoundEngine.release()
+        if (keySoundEngineLazy.isInitialized()) keySoundEngineLazy.value.release()
         textRewriteController.onEditorChanged()
         textRewriteController.setOnStateChanged {}
         gifCache.clearMemory()
         kitchenClient.clearMemory()
-        GifCache.purgeShareFiles(cacheDir)
+        val dir = cacheDir
+        Thread({
+            clipboardToFlush?.flushBlocking(250L)
+            GifCache.purgeShareFiles(dir)
+        }, "Hex destroy cleanup").apply { isDaemon = true }.start()
         AndroidApiKeyStore.invalidateCachedPlaintext()
         AndroidGifSecretStore.invalidateCachedPlaintext()
         super.onDestroy()

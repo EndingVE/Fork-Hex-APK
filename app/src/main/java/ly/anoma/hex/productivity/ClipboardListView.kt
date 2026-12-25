@@ -10,9 +10,9 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.text.TextUtils
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -65,8 +65,6 @@ internal class ClipboardListView(
     private var quickDataItems: List<LearnedModel.QuickData> = emptyList()
     private val visibleRows = ArrayList<RowItem>()
     private val expandedIds = HashSet<String>()
-    private val pinnedDrawable = PinDrawable(look.accent, filled = true)
-    private val unpinnedDrawable = PinDrawable(look.quiet, filled = false)
 
     private val topBar = LinearLayout(context).apply {
         orientation = HORIZONTAL
@@ -119,7 +117,6 @@ internal class ClipboardListView(
         searchRow.apply {
             setPadding(dp(10), 0, 0, 0)
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 onSearchFocus?.invoke()
             }
         }
@@ -142,7 +139,6 @@ internal class ClipboardListView(
             visibility = GONE
             isFocusable = true
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 setSearchQuery("")
             }
         }
@@ -171,7 +167,8 @@ internal class ClipboardListView(
                 includeFontPadding = false
                 gravity = Gravity.CENTER
                 maxLines = 1
-                setPadding(dp(11), dp(6), dp(11), dp(6))
+                setPadding(dp(11), 0, dp(11), 0)
+                minHeight = dp(40)
                 isFocusable = true
                 setOnClickListener {
                     if (activeFilter != filter) {
@@ -183,7 +180,7 @@ internal class ClipboardListView(
             }
             chipRow.addView(
                 chip,
-                LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                LayoutParams(LayoutParams.WRAP_CONTENT, dp(40)).apply {
                     marginEnd = dp(6)
                 },
             )
@@ -203,14 +200,14 @@ internal class ClipboardListView(
             includeFontPadding = false
             gravity = Gravity.CENTER
             maxLines = 1
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setPadding(dp(10), 0, dp(10), 0)
+            minHeight = dp(40)
             isFocusable = true
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 onClearRecents()
             }
         }
-        topBar.addView(clearButton, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        topBar.addView(clearButton, LayoutParams(LayoutParams.WRAP_CONTENT, dp(40)))
         addView(topBar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
@@ -269,15 +266,15 @@ internal class ClipboardListView(
 
     fun applyLook(nextLook: KeyboardLook) {
         look = nextLook
-        pinnedDrawable.setColor(look.accent)
-        unpinnedDrawable.setColor(look.quiet)
         paintChips()
         paintSearchBar()
         clearButton.setTextColor(look.accent)
         look.shadowed(clearButton)
         noticeIcon.imageTintList = ColorStateList.valueOf(look.quiet)
         noticeText.setTextColor(look.quiet)
-        adapter.notifyDataSetChanged()
+        if (adapter.itemCount > 0) {
+            adapter.notifyItemRangeChanged(0, adapter.itemCount, PAYLOAD_LOOK)
+        }
     }
 
     private fun paintSearchBar() {
@@ -302,16 +299,25 @@ internal class ClipboardListView(
     private fun paintChips() {
         fun paintChip(view: TextView, selected: Boolean) {
             view.setTextColor(if (selected) look.active else look.quiet)
-            view.background = GradientDrawable().apply {
-                cornerRadius = dp(14).toFloat()
-                if (selected) {
-                    setColor(look.highlight)
-                    setStroke(maxOf(1, dp(1)), look.accent)
-                } else {
-                    setColor(look.panel)
-                    setStroke(maxOf(1, dp(1)), look.panelEdge)
-                }
-            }
+            val visualH = dp(28)
+            val touchH = dp(40)
+            val insetY = (touchH - visualH) / 2
+            view.background = InsetDrawable(
+                GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    if (selected) {
+                        setColor(look.highlight)
+                        setStroke(maxOf(1, dp(1)), look.accent)
+                    } else {
+                        setColor(look.panel)
+                        setStroke(maxOf(1, dp(1)), look.panelEdge)
+                    }
+                },
+                0,
+                insetY,
+                0,
+                insetY,
+            )
         }
         paintChip(recentsChip, activeFilter == Filter.Recents)
         paintChip(pinnedChip, activeFilter == Filter.Pinned)
@@ -427,6 +433,8 @@ internal class ClipboardListView(
             val snippetBtn: TextView,
             val pinBtn: ImageView,
             val deleteBtn: ImageView,
+            val pinnedDrawable: PinDrawable,
+            val unpinnedDrawable: PinDrawable,
         ) : RecyclerView.ViewHolder(card)
 
         override fun getItemCount(): Int = visibleRows.size
@@ -525,7 +533,52 @@ internal class ClipboardListView(
             card.addView(pinBtn, LayoutParams(dp(40), dp(40)))
             card.addView(deleteBtn, LayoutParams(dp(40), dp(40)))
 
-            return Holder(card, cardBg, metaRow, metaLabel, otpBadge, otpBg, preview, expandBtn, snippetBtn, pinBtn, deleteBtn)
+            return Holder(
+                card,
+                cardBg,
+                metaRow,
+                metaLabel,
+                otpBadge,
+                otpBg,
+                preview,
+                expandBtn,
+                snippetBtn,
+                pinBtn,
+                deleteBtn,
+                PinDrawable(look.accent, filled = true),
+                PinDrawable(look.quiet, filled = false),
+            )
+        }
+
+        override fun onBindViewHolder(holder: Holder, position: Int, payloads: MutableList<Any>) {
+            if (payloads.isNotEmpty() && payloads.all { it === PAYLOAD_LOOK }) {
+                applyHolderLook(holder, visibleRows.getOrNull(position))
+                return
+            }
+            super.onBindViewHolder(holder, position, payloads)
+        }
+
+        private fun applyHolderLook(holder: Holder, item: RowItem?) {
+            holder.cardBg.setColor(look.panel)
+            holder.cardBg.setStroke(maxOf(1, dp(1)), look.panelEdge)
+            holder.preview.setTextColor(look.panelInk)
+            holder.pinnedDrawable.setColor(look.accent)
+            holder.unpinnedDrawable.setColor(look.quiet)
+            holder.expandBtn.setTextColor(look.quiet)
+            holder.snippetBtn.setTextColor(look.accent)
+            holder.deleteBtn.imageTintList = ColorStateList.valueOf(look.quiet)
+            when (item) {
+                is RowItem.Clip -> {
+                    holder.metaLabel.setTextColor(if (item.entry.pinned) look.accent else look.quiet)
+                    if (item.entry.otpCode != null) {
+                        holder.otpBadge.setTextColor(look.active)
+                        holder.otpBg.setColor(look.highlight)
+                    }
+                    holder.pinBtn.invalidate()
+                }
+                is RowItem.Quick -> holder.metaLabel.setTextColor(look.accent)
+                null -> Unit
+            }
         }
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
@@ -533,6 +586,8 @@ internal class ClipboardListView(
             holder.cardBg.setColor(look.panel)
             holder.cardBg.setStroke(maxOf(1, dp(1)), look.panelEdge)
             holder.preview.setTextColor(look.panelInk)
+            holder.pinnedDrawable.setColor(look.accent)
+            holder.unpinnedDrawable.setColor(look.quiet)
 
             when (item) {
                 is RowItem.Clip -> {
@@ -566,20 +621,21 @@ internal class ClipboardListView(
                     if (expandable) {
                         holder.expandBtn.visibility = VISIBLE
                         holder.expandBtn.text = if (expanded) "▴" else "▾"
+                        holder.expandBtn.contentDescription = context.getString(
+                            if (expanded) R.string.clipboard_collapse else R.string.clipboard_expand,
+                        )
                         holder.expandBtn.setTextColor(look.quiet)
                         holder.expandBtn.setOnClickListener {
-                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                             toggleExpand()
                         }
                         holder.preview.setOnClickListener {
-                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                             toggleExpand()
                         }
                     } else {
                         holder.expandBtn.visibility = GONE
+                        holder.expandBtn.contentDescription = null
                         holder.expandBtn.setOnClickListener(null)
                         holder.preview.setOnClickListener {
-                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                             onPick(entry.text)
                         }
                     }
@@ -589,7 +645,6 @@ internal class ClipboardListView(
                         holder.snippetBtn.visibility = VISIBLE
                         holder.snippetBtn.setTextColor(look.accent)
                         holder.snippetBtn.setOnClickListener {
-                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                             saveSnippet(entry.text)
                         }
                     } else {
@@ -602,12 +657,11 @@ internal class ClipboardListView(
                         holder.pinBtn.setOnClickListener(null)
                     } else {
                         holder.pinBtn.visibility = VISIBLE
-                        holder.pinBtn.setImageDrawable(if (entry.pinned) pinnedDrawable else unpinnedDrawable)
+                        holder.pinBtn.setImageDrawable(if (entry.pinned) holder.pinnedDrawable else holder.unpinnedDrawable)
                         holder.pinBtn.contentDescription = context.getString(
                             if (entry.pinned) R.string.clipboard_unpin else R.string.clipboard_pin,
                         )
                         holder.pinBtn.setOnClickListener {
-                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                             onPinToggle(entry)
                         }
                     }
@@ -615,12 +669,10 @@ internal class ClipboardListView(
                     holder.deleteBtn.visibility = VISIBLE
                     holder.deleteBtn.imageTintList = ColorStateList.valueOf(look.quiet)
                     holder.deleteBtn.setOnClickListener {
-                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         onDelete(entry)
                     }
 
                     holder.card.setOnClickListener {
-                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         onPick(entry.text)
                     }
                 }
@@ -633,13 +685,13 @@ internal class ClipboardListView(
                     holder.preview.maxLines = COLLAPSED_MAX_LINES
                     holder.preview.setOnClickListener(null)
                     holder.expandBtn.visibility = GONE
+                    holder.expandBtn.contentDescription = null
                     holder.expandBtn.setOnClickListener(null)
                     holder.snippetBtn.visibility = GONE
                     holder.snippetBtn.setOnClickListener(null)
                     holder.pinBtn.visibility = GONE
                     holder.deleteBtn.visibility = GONE
                     holder.card.setOnClickListener {
-                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         onPick(quick.value)
                     }
                 }
@@ -648,6 +700,7 @@ internal class ClipboardListView(
     }
 
     private companion object {
+        val PAYLOAD_LOOK = Any()
         const val COLLAPSED_MAX_LINES = 2
         const val EXPANDED_MAX_LINES = 12
         const val EXPAND_CHAR_THRESHOLD = 60

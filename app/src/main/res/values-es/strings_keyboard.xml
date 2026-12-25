@@ -6,7 +6,9 @@
     <string name="keyboard_cancel_dictation">Cancelar dictado</string>
     <string name="keyboard_finish_dictation">Terminar dictado</string>
     <string name="keyboard_transcribing">Transcribiendo</string>
+    <string name="keyboard_transcribing_progress">Transcribiendo…</string>
     <string name="keyboard_structuring">Estructurando</string>
+    <string name="keyboard_structuring_progress">Estructurando…</string>
     <string name="keyboard_recording">Grabando</string>
     <string name="keyboard_literal">“%1$s”</string>
     <string name="keyboard_keep">Mantener %1$s</string>
@@ -100,6 +102,8 @@
     <string name="clipboard_pin">Fijar</string>
     <string name="clipboard_unpin">Desfijar</string>
     <string name="clipboard_delete">Eliminar</string>
+    <string name="clipboard_expand">Expandir clip</string>
+    <string name="clipboard_collapse">Contraer clip</string>
 
     <!-- Panel de edición -->
     <string name="edit_pad_select">Selec</string>

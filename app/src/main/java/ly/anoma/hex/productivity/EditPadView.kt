@@ -10,7 +10,6 @@ import android.graphics.drawable.StateListDrawable
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.widget.ImageView
@@ -87,7 +86,6 @@ internal class EditPadView(
     private val backspaceRepeatRunnable = object : Runnable {
         override fun run() {
             if (!backspaceRepeating) return
-            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             listener.onPadFeedback()
             listener.onBackspace()
             mainHandler.postDelayed(this, BACKSPACE_REPEAT_MS)
@@ -158,7 +156,7 @@ internal class EditPadView(
         bottomBar.addView(backspaceBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = gap })
         bottomBar.addView(abcBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
 
-        val bottomH = (44f * fit.key * density).roundToInt().coerceAtLeast(dp(38))
+        val bottomH = (44f * fit.key * density).roundToInt().coerceAtLeast(dp(40))
         addView(bottomBar, LayoutParams(LayoutParams.MATCH_PARENT, bottomH).apply { topMargin = gap })
     }
 
@@ -173,7 +171,6 @@ internal class EditPadView(
             isFocusable = true
             setPadding(dp(4), dp(2), dp(4), dp(2))
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 listener.onPadFeedback()
                 onClick()
             }
@@ -184,17 +181,25 @@ internal class EditPadView(
 
     @SuppressLint("ClickableViewAccessibility")
     private fun makeBackspaceButton(): ImageView {
+        var handledByTouch = false
         return ImageView(context).apply {
             setImageResource(R.drawable.ic_delete)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             contentDescription = context.getString(R.string.edit_pad_delete)
             isFocusable = true
             setPadding(dp(10), dp(10), dp(10), dp(10))
+            setOnClickListener {
+                if (handledByTouch) {
+                    handledByTouch = false
+                    return@setOnClickListener
+                }
+                listener.onPadFeedback()
+                listener.onBackspace()
+            }
             setOnTouchListener { v, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         v.isPressed = true
-                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         listener.onPadFeedback()
                         listener.onBackspace()
                         backspaceRepeating = true
@@ -202,7 +207,17 @@ internal class EditPadView(
                         mainHandler.postDelayed(backspaceRepeatRunnable, BACKSPACE_INITIAL_DELAY_MS)
                         true
                     }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    MotionEvent.ACTION_UP -> {
+                        stopBackspaceRepeat()
+                        val wasPressed = v.isPressed
+                        v.isPressed = false
+                        if (wasPressed) {
+                            handledByTouch = true
+                            v.performClick()
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
                         stopBackspaceRepeat()
                         v.isPressed = false
                         true
@@ -381,7 +396,6 @@ internal class EditPadView(
                         accumX -= stepsX * stepX
                         accumY -= stepsY * stepY
                         rippleAlpha = 180
-                        performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
                         listener.onPadFeedback()
                         listener.onMoveCursor(stepsX, stepsY, selecting)
                     } else if (rippleAlpha > 60) {

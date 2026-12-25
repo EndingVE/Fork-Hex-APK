@@ -72,8 +72,8 @@ internal object KeyboardMetrics {
     /** Under row 4's cell, above the system's bar: with half a row gap it is Gboard's 12.2 dp. */
     const val BOTTOM = 6.25f
     // Turned, Gboard's rows are 43 dp apart with 39 dp keycaps (it goes full screen; Hex doesn't).
-    const val STRIP_LANDSCAPE = 38f
-    const val STRIP_CENTER_LANDSCAPE = 19f
+    const val STRIP_LANDSCAPE = 40f
+    const val STRIP_CENTER_LANDSCAPE = 20f
     const val ROW_LANDSCAPE = 43f
     const val KEY_HEIGHT_LANDSCAPE = 39f
     const val BOTTOM_LANDSCAPE = 2f

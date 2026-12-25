@@ -15,6 +15,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import ly.anoma.hex.R
+import ly.anoma.hex.labelRes
 import ly.anoma.hex.speech.AiPreset
 import ly.anoma.hex.speech.DictationLanguage
 import ly.anoma.hex.speech.OpenCodeGoRewriter
@@ -103,7 +104,7 @@ internal class SpeechMenu(
                         show(Page.Home, resetScroll = false)
                     }
                     if (prefs.aiRewrite) {
-                        row(s(R.string.keyboard_menu_ai_preset), more(prefs.aiPreset.label), MenuIcon.Preset) {
+                        row(s(R.string.keyboard_menu_ai_preset), more(s(prefs.aiPreset.labelRes())), MenuIcon.Preset) {
                             show(Page.AiPreset)
                         }
                     }
@@ -168,7 +169,7 @@ internal class SpeechMenu(
                 }
             }
             Page.AiPreset -> AiPreset.entries.forEach { value ->
-                row(value.label, if (prefs.aiPreset == value) chosen else "") {
+                row(s(value.labelRes()), if (prefs.aiPreset == value) chosen else "") {
                     prefs.aiPreset = value
                     close()
                 }

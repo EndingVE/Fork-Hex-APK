@@ -12,8 +12,18 @@ import kotlin.math.max
  * keyboard never needs the gallery's permission, a link to it or the original to stay where it was. */
 internal object ThemeImage {
     /** The copy's longest side: a keyboard is a strip of the screen, and a bigger bitmap only costs memory. */
-    private const val LONGEST = 1600
+    internal const val LONGEST = 1600
     private const val SAMPLE = 24
+
+    /** Computes scaled dimensions capped at [longestLimit] keeping aspect ratio, or null if no resize is needed. */
+    internal fun computeTargetSize(width: Int, height: Int, longestLimit: Int = LONGEST): Pair<Int, Int>? {
+        if (width <= 0 || height <= 0 || longestLimit <= 0) return null
+        val longest = max(width, height)
+        if (longest <= longestLimit) return null
+        val targetW = ((width.toLong() * longestLimit) / longest).toInt().coerceAtLeast(1)
+        val targetH = ((height.toLong() * longestLimit) / longest).toInt().coerceAtLeast(1)
+        return targetW to targetH
+    }
 
     /** Copies the picture at [uri] into private storage, smaller, and records it in [settings]. Does disk and
      * decoding work: call it off the main thread. Returns false, changing nothing, when it cannot be read. */
@@ -21,10 +31,11 @@ internal object ThemeImage {
         val bitmap = try {
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                val longest = max(info.size.width, info.size.height)
-                if (longest > LONGEST) decoder.setTargetSize(info.size.width * LONGEST / longest, info.size.height * LONGEST / longest)
+                computeTargetSize(info.size.width, info.size.height)?.let { (targetW, targetH) ->
+                    decoder.setTargetSize(targetW, targetH)
+                }
             }
-        } catch (_: IOException) { return false } catch (_: SecurityException) { return false } catch (_: RuntimeException) { return false }
+        } catch (_: IOException) { return false } catch (_: SecurityException) { return false } catch (_: RuntimeException) { return false } catch (_: OutOfMemoryError) { return false }
         val dir = File(context.filesDir, "theme").apply { mkdirs() }
         // A new name each time, so the keyboard sees a different picture even when its path would match.
         val file = File(dir, "background-${System.currentTimeMillis()}.jpg")
@@ -47,6 +58,7 @@ internal object ThemeImage {
     /** Forgets the picture and deletes its copy. */
     fun remove(context: Context, settings: ThemeSettings) {
         settings.clearImage()
+        KeyboardLook.clearBitmapCache()
         File(context.filesDir, "theme").listFiles()?.forEach { it.delete() }
     }
 

@@ -45,6 +45,25 @@ internal class LetterFeedback(private val host: ViewGroup, private val look: Key
     private val rowHeight get() = (dp(36) * glyph).roundToInt()
     val choosing get() = holding
     fun selected() = rows.getOrNull(row)?.getOrNull(index)
+    fun applyLook() {
+        scrim.setBackgroundColor(look.scrim)
+        singlePanel?.let { bar ->
+            bar.background = face(look.panel, 10, true)
+            singleLabel?.apply {
+                setTextColor(look.panelInk)
+                useInter(if (look.flat) 400 else 500)
+            }
+            bar.invalidate()
+        }
+        panel?.let { bar ->
+            if (bar !== singlePanel) {
+                bar.background = face(look.panel, 10, true)
+                highlight()
+                bar.invalidate()
+            }
+        }
+        scrim.invalidate()
+    }
     fun clear() {
         panel?.let { host.overlay.remove(it) }; panel = null; rows = emptyList(); holding = false
         if (dimmed) { host.overlay.remove(scrim); dimmed = false }

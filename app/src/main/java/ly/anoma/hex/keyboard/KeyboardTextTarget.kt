@@ -50,10 +50,10 @@ internal class InputConnectionTarget(private val ime: InputMethodService) : Keyb
     override fun selected() = ic?.getSelectedText(0)?.toString()
     override fun capsMode(mask: Int) = ic?.getCursorCapsMode(mask) ?: 0
     override fun commit(text: String) = ic?.commitText(text, 1) ?: false
-    override fun commitContent(uri: Uri, mimeType: String, description: String, linkUri: Uri?): Boolean {
+    override fun commitContent(uri: Uri, mimeType: String, description: String, linkUri: Uri?): Boolean = runCatching {
         val info = InputContentInfo(uri, ClipDescription(description, arrayOf(mimeType)), linkUri)
-        return ic?.commitContent(info, InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null) ?: false
-    }
+        ic?.commitContent(info, InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null) ?: false
+    }.getOrDefault(false)
     override fun deleteBefore(length: Int) = ic?.deleteSurroundingText(length, 0) ?: false
     override fun deleteAfter(length: Int) = ic?.deleteSurroundingText(0, length) ?: false
     override fun deleteCodePointsBefore(count: Int) = ic?.deleteSurroundingTextInCodePoints(count, 0) ?: false

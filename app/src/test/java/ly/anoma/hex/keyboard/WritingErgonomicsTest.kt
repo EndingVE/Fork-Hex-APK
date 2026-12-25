@@ -969,4 +969,179 @@ class WritingErgonomicsTest {
             TextAiOutputCleaner.clean(rewritten, original, TextAiAction.Polish, language = monolingualLang),
         )
     }
+
+    @Test fun flowSkipsLeadingSpaceAfterSpanishOpenersAndRespectsManualShift() {
+        val target = BufferTarget("¿")
+        val engine = KeyboardEngine(
+            target = target,
+            feedback = TrackConfig(),
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(model(it)) },
+            clock = { 1000L },
+        )
+        engine.surface = object : KeyboardSurface {
+            override fun showPage(page: KeyboardPage) {}
+            override fun suggestions(slots: List<Suggestion>) {}
+        }
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            initialSelStart = target.buf.length
+            initialSelEnd = target.buf.length
+        })
+        engine.configureTyping()
+
+        engine.shiftDown()
+        engine.shiftUp()
+        val grid = EmailSuggestionsTest.grid("es")
+        val points = "hola".map { grid.centres.getValue(it) }
+        engine.flow(points, grid)
+        val out = target.buf.toString()
+        assertFalse("Did not expect leading space after '¿' in '$out'", out.startsWith("¿ "))
+        assertTrue("Expected manual Shift to capitalize flow output in '$out'", out.length > 1 && out[1].isUpperCase())
+        assertEquals(out.length, intField(engine, "selStart"))
+        assertEquals(out.length, intField(engine, "selEnd"))
+        assertEquals(out.length, intField(engine, "expectedCaret"))
+    }
+
+    @Test fun undoChipClearsOnTypingAndDeleteSlideValidatesAnchorBeforeRestore() {
+        val target = BufferTarget("uno dos tres")
+        var lastChip: UndoChip? = null
+        val engine = KeyboardEngine(
+            target = target,
+            feedback = TrackConfig(),
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(model(it)) },
+            clock = { 1000L },
+        )
+        engine.surface = object : KeyboardSurface {
+            override fun showPage(page: KeyboardPage) {}
+            override fun suggestions(slots: List<Suggestion>) {}
+            override fun undoChip(chip: UndoChip?) { lastChip = chip }
+        }
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            initialSelStart = target.buf.length
+            initialSelEnd = target.buf.length
+        })
+        engine.configureTyping()
+
+        engine.deleteSlide()!!.select(2)
+        target.selStart = target.buf.length - "dos tres".length
+        target.selEnd = target.buf.length
+        engine.deleteSelection()
+        assertEquals("uno ", target.buf.toString())
+        assertNotNull(lastChip)
+
+        // Typing any character clears the stale undo chip.
+        engine.type("x")
+        assertNull(lastChip)
+
+        // Anchor mismatch prevents DeleteSlide undo from pasting deleted text in the wrong place.
+        assertFalse(engine.undoLast())
+        assertEquals("uno x", target.buf.toString())
+    }
+
+    @Test fun doubleSpaceAndAutoCapsRulesHandleOpenersAndAbbreviations() {
+        var now = 1000L
+        var capsModeReturn = 0
+        val target = object : KeyboardTextTarget {
+            val buf = StringBuilder("hola")
+            var selStart = buf.length
+            var selEnd = buf.length
+            override val connected = true
+            override fun before(length: Int) = buf.substring((selStart - length).coerceAtLeast(0), selStart)
+            override fun after(length: Int) = buf.substring(selEnd, (selEnd + length).coerceAtMost(buf.length))
+            override fun selected() = ""
+            override fun capsMode(mask: Int) = capsModeReturn
+            override fun commit(text: String): Boolean {
+                buf.replace(selStart, selEnd, text)
+                val c = selStart + text.length
+                selStart = c
+                selEnd = c
+                return true
+            }
+            override fun deleteBefore(length: Int): Boolean {
+                val from = (selStart - length).coerceAtLeast(0)
+                buf.delete(from, selStart)
+                selStart = from
+                selEnd = from
+                return true
+            }
+            override fun deleteCodePointsBefore(count: Int) = deleteBefore(count)
+            override fun beginBatch() {}
+            override fun endBatch() {}
+            override fun setSelection(start: Int, end: Int): Boolean {
+                selStart = start.coerceIn(0, buf.length)
+                selEnd = end.coerceIn(0, buf.length)
+                return true
+            }
+            override fun performEditorAction(id: Int) = true
+            override fun defaultEditorAction() = true
+            override fun sendKey(code: Int) {}
+        }
+        val config = object : TypingConfig {
+            override val autoCapitalize = true
+            override val autocorrect = false
+            override val suggestSwearWords = false
+            override val spatial = true
+            override val glideTyping = true
+            override val learnFromTyping = false
+            override fun blocked(language: String, original: String, replacement: String) = false
+            override fun undo(language: String, original: String, replacement: String) {}
+        }
+        val engine = KeyboardEngine(
+            target = target,
+            feedback = config,
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(model(it)) },
+            clock = { now },
+        )
+        engine.surface = object : KeyboardSurface {
+            override fun showPage(page: KeyboardPage) {}
+            override fun suggestions(slots: List<Suggestion>) {}
+        }
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            initialSelStart = target.buf.length
+            initialSelEnd = target.buf.length
+        })
+        engine.configureTyping()
+
+        // DoubleSpace -> 1 Backspace restores single space.
+        engine.space()
+        now += 150L
+        engine.space()
+        assertEquals("hola. ", target.buf.toString())
+        engine.delete()
+        assertEquals("hola ", target.buf.toString())
+
+        // Opener after sentence end keeps auto-caps active even if editor capsMode returns 0.
+        target.buf.setLength(0)
+        target.buf.append("Hola. ")
+        target.selStart = target.buf.length
+        target.selEnd = target.buf.length
+        capsModeReturn = 0
+        engine.type("¿")
+        assertTrue("Expected auto-caps after sentence-ending '. ¿'", engine.uppercase)
+
+        // Known abbreviation suppresses auto-caps even when editor capsMode returns non-zero.
+        target.buf.setLength(0)
+        target.buf.append("Hable con el Dr.")
+        target.selStart = target.buf.length
+        target.selEnd = target.buf.length
+        capsModeReturn = InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        engine.space()
+        assertFalse("Expected auto-caps suppressed after 'Dr. '", engine.uppercase)
+    }
+
+    @Test fun isCommonWordFallsBackToSpokenTextWhenModelNotLoaded() {
+        val engine = KeyboardEngine(
+            target = BufferTarget(),
+            feedback = TrackConfig(),
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(model(it)) },
+        )
+        assertTrue(engine.isCommonWord("en", "The"))
+        assertFalse(engine.isCommonWord("en", "Xyzzyqwert"))
+    }
 }

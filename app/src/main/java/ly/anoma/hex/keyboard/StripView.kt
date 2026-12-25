@@ -39,6 +39,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     /** A view that fades while pressed: the flat themes' pressed state, with no box to darken. */
     private inner class FadeFrame(private val fades: Boolean = true) : FrameLayout(context) {
         var onPress: ((Boolean) -> Unit)? = null
+        override fun performClick(): Boolean = super.performClick()
         override fun setPressed(pressed: Boolean) {
             val changed = pressed != isPressed
             super.setPressed(pressed)
@@ -311,7 +312,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             well.addView(waveView, LayoutParams(-1, -1).apply { marginStart = dp(14); marginEnd = dp(14) })
             busy.apply {
                 useInter(500); setTextColor(quiet); textSize = 14f * glyphScale; maxLines = 1; gravity = Gravity.CENTER; alpha = 0f
-                text = context.getString(R.string.keyboard_transcribing) + "\u2026"; look.shadowed(this)
+                text = context.getString(R.string.keyboard_transcribing_progress); look.shadowed(this)
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             }
             well.addView(busy, LayoutParams(-1, -1))
@@ -359,7 +360,11 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
                 addView(spinner, LayoutParams(px(18f * glyphScale), px(18f * glyphScale), Gravity.CENTER))
             }
             setOnClickListener { ime.toggleSpeech() }
-            setOnTouchListener { v, e -> hexTouch(v, e) }
+            setOnTouchListener { v, e ->
+                val handled = hexTouch(v, e)
+                if (!handled && e.actionMasked == MotionEvent.ACTION_UP) v.performClick()
+                handled
+            }
         }
         addView(hexKey, LayoutParams(hexWidth, -1, Gravity.END).apply { marginEnd = side })
         showIdle(true)
@@ -649,7 +654,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         if (!menuVisible) { statusText.isClickable = false; menuKey.text = context.getString(R.string.keyboard_menu_open); statusText.text = hint }
         if (idle != wasIdle) showIdle(idle)
         if (look.flat) {
-            busy.text = context.getString(if (phase == SpeechPhase.Structuring) R.string.keyboard_structuring else R.string.keyboard_transcribing) + "\u2026"
+            busy.text = context.getString(if (phase == SpeechPhase.Structuring) R.string.keyboard_structuring_progress else R.string.keyboard_transcribing_progress)
             dictation(phase)
         } else {
             spinner.visibility = if (processing) VISIBLE else GONE
