@@ -21,8 +21,11 @@ internal object ContextWords {
             listOf("si", "sí"), listOf("tu", "tú"), listOf("el", "él"), listOf("mi", "mí"),
             listOf("se", "sé"), listOf("te", "té"), listOf("mas", "más"), listOf("esta", "está"),
             listOf("como", "cómo"), listOf("que", "qué"), listOf("quien", "quién"),
-            listOf("cual", "cuál"), listOf("donde", "dónde"), listOf("cuando", "cuándo"),
-            listOf("cuanto", "cuánto"), listOf("aun", "aún"), listOf("de", "dé"),
+            listOf("quienes", "quiénes"), listOf("cual", "cuál"), listOf("cuales", "cuáles"),
+            listOf("donde", "dónde"), listOf("cuando", "cuándo"),
+            listOf("cuanto", "cuánto"), listOf("cuanta", "cuánta"),
+            listOf("cuantos", "cuántos"), listOf("cuantas", "cuántas"),
+            listOf("aun", "aún"), listOf("de", "dé"),
             listOf("este", "esté"), listOf("ano", "año"),
         ),
     )
@@ -105,12 +108,28 @@ internal object ContextWords {
         "también", "tampoco", "ya", "aún", "solo", "sólo", "mismo", "misma",
     )
     private val spanishAunConcessiveFollowers = setOf("cuando", "así", "asi", "con", "sin", "los", "las")
+    private val spanishTeaModifiers = setOf("verde", "negro", "rojo", "blanco", "helado", "caliente", "frío", "frio", "con")
+    private val spanishTeaDeterminers = setOf("un", "el", "este", "ese", "mi", "tu", "su")
     private val spanishInterrogativeContext = setOf("preguntó", "pregunta", "preguntas", "sé", "¿", "¡")
+    private val spanishInvertedClausePrev = setOf(
+        "¿", "¡", "por", "a", "con", "de", "y", "para", "desde", "hacia", "o", "en", "sin", "entre", "sobre", "hasta", "pero", "ni",
+    )
     private fun isClosingPunct(c: Char?) = c != null && c != ' ' && c in ".,;:!?)\"\u201D\u2019]}\u2026"
-    private fun spanishChoice(lower: String, previous: String?, next: String?, ending: Char? = null): String? {
+    private fun spanishChoice(
+        lower: String,
+        previous: String?,
+        next: String?,
+        ending: Char? = null,
+        inInvertedClause: Boolean = false,
+    ): String? {
         val punctEnd = isClosingPunct(ending)
         val inInterrogative = previous in spanishInterrogativeContext ||
             previous?.startsWith("¿") == true || previous?.startsWith("¡") == true
+        val invertedInterrogative = inInvertedClause && (
+            previous == null || previous in spanishInvertedClausePrev ||
+                previous.startsWith("¿") || previous.startsWith("¡")
+            )
+        val whAccent = invertedInterrogative || (inInterrogative && (previous == "¿" || previous == "¡" || previous in setOf("preguntó", "pregunta", "preguntas", "sé")))
         return when (lower) {
             "si" -> when {
                 previous in spanishAffirmationVerbs -> "sí"
@@ -131,7 +150,12 @@ internal object ContextWords {
                 (next != null && (next.firstOrNull()?.let { it in ".,;:!?)\"" } == true || next in spanishMiNonNominalFollowers)))
             ) "mí" else null
             "se" -> if (previous == "yo") "sé" else null
-            "te" -> if (previous in setOf("un", "el", "este", "ese", "mi", "tu", "su") || next in setOf("caliente", "verde", "negro", "rojo")) "té" else null
+            "te" -> if (
+                previous == "un" ||
+                previous == "de" ||
+                next in spanishTeaModifiers ||
+                (punctEnd && previous in spanishTeaDeterminers)
+            ) "té" else null
             "mas" -> if (next != null || ending != null) "más" else null
             "esta" -> when {
                 previous in spanishEstaStrongPrev -> "está"
@@ -145,16 +169,21 @@ internal object ContextWords {
             ) "esté" else null
             "aun" -> if (
                 previous == "no" ||
-                (previous == "y" && next !in spanishAunConcessiveFollowers) ||
+                (previous == "y" && (punctEnd || (next != null && next !in spanishAunConcessiveFollowers))) ||
                 next in setOf("no", "está", "esta", "es", "son", "hay", "tiene", "más", "mas", "mejor")
             ) "aún" else null
-            "como" -> if (inInterrogative) "cómo" else null
-            "que" -> if (previous == "¿" || previous == "¡" || previous?.startsWith("¿") == true || previous?.startsWith("¡") == true) "qué" else null
-            "quien" -> if (inInterrogative && (previous == "¿" || previous == "¡" || previous in setOf("preguntó", "pregunta", "preguntas", "sé"))) "quién" else null
-            "cual" -> if (inInterrogative && (previous == "¿" || previous == "¡" || previous in setOf("preguntó", "pregunta", "preguntas", "sé"))) "cuál" else null
-            "donde" -> if (inInterrogative && (previous == "¿" || previous == "¡" || previous in setOf("preguntó", "pregunta", "preguntas", "sé"))) "dónde" else null
-            "cuando" -> if (inInterrogative && (previous == "¿" || previous == "¡" || previous in setOf("preguntó", "pregunta", "preguntas", "sé"))) "cuándo" else null
-            "cuanto" -> if (inInterrogative && (previous == "¿" || previous == "¡" || previous in setOf("preguntó", "pregunta", "preguntas", "sé"))) "cuánto" else null
+            "como" -> if (inInterrogative || invertedInterrogative) "cómo" else null
+            "que" -> if (invertedInterrogative || previous == "¿" || previous == "¡" || previous?.startsWith("¿") == true || previous?.startsWith("¡") == true) "qué" else null
+            "quien" -> if (whAccent) "quién" else null
+            "quienes" -> if (whAccent) "quiénes" else null
+            "cual" -> if (whAccent) "cuál" else null
+            "cuales" -> if (whAccent) "cuáles" else null
+            "donde" -> if (whAccent) "dónde" else null
+            "cuando" -> if (whAccent) "cuándo" else null
+            "cuanto" -> if (whAccent) "cuánto" else null
+            "cuanta" -> if (whAccent) "cuánta" else null
+            "cuantos" -> if (whAccent) "cuántos" else null
+            "cuantas" -> if (whAccent) "cuántas" else null
             else -> null
         }
     }
@@ -168,11 +197,12 @@ internal object ContextWords {
         next: String?,
         startsSentence: Boolean,
         ending: Char? = null,
+        inInvertedClause: Boolean = false,
     ): String? {
         val lower = word.lowercase()
         val group = groupOf[model.language]?.get(lower) ?: return null
         if (model.language == "es") {
-            spanishChoice(lower, previous?.lowercase(), next?.lowercase(), ending)?.let { chosen ->
+            spanishChoice(lower, previous?.lowercase(), next?.lowercase(), ending, inInvertedClause)?.let { chosen ->
                 return if (word.first().isUpperCase()) chosen.replaceFirstChar { it.uppercase() } else chosen
             }
         }

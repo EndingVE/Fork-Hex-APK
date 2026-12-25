@@ -224,5 +224,15 @@ class FlowDecoderTest {
             flow.langPrior,
             1e-9,
         )
+        assertTrue("Expected winner languageMargin < 1.0 on near-tie, was ${nearTie.first().languageMargin}",
+            nearTie.first().languageMargin < 1.0)
+
+        // updateLangPrior = false preserves langPrior even on a clear bilingual win.
+        flow.langPrior = 0.0
+        val noPrior = flow.decode(g, swipePath(g, "meeting"), updateLangPrior = false)
+        assertEquals("en", noPrior.first().language)
+        assertTrue("Expected languageMargin >= 1.0 on clear win, was ${noPrior.first().languageMargin}",
+            noPrior.first().languageMargin >= 1.0)
+        assertEquals(0.0, flow.langPrior, 1e-9)
     }
 }

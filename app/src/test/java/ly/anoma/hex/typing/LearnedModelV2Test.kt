@@ -486,9 +486,11 @@ class LearnedModelV2Test {
             "my seed words alpha beta gamma",
             "frase semilla uno dos tres",
             "mnemonic: one two three",
+            "mnemonic = one two three",
             "mnemonic phrase one two three",
             "nota mnemonic: one two three",
             "passphrase= correct horse battery",
+            "passphrase: secret",
             "passphrase correct horse battery",
             "nota passphrase= correct horse battery",
             "recovery code backup words",
@@ -508,7 +510,9 @@ class LearnedModelV2Test {
                 )
             )
         }
-        for (ev in lm.recentCorrections(20)) {
+        val events = lm.recentCorrections(sensitiveFields.size + 10)
+        assertEquals(sensitiveFields.size, events.size)
+        for (ev in events) {
             assertEquals("[REDACTED]", ev.from)
             assertEquals("[REDACTED]", ev.rawAsr)
             assertEquals("[REDACTED]", ev.hexOutput)
@@ -609,6 +613,8 @@ class LearnedModelV2Test {
             "security_code",
             "passWord",
             "pass\u200Bword",
+            "\u0440assword",
+            "\u0455ecret",
         )
         for (label in sensitive) {
             assertTrue("Expected sensitive editor: $label", LearnedModel.isSensitiveEditor(EditorInfo().apply { hintText = label }))

@@ -485,4 +485,66 @@ class TypingFixesRegressionTest {
         assertEquals("en", w.lastWinningLanguage)
         assertTrue("Expected langPrior > -1.0 after English merge, was ${w.langPrior}", w.langPrior > -1.0)
     }
+
+    @Test fun boundaryAndStartsSentenceSupportSpanishOpeningsAndAbbreviations() {
+        for (c in listOf('¿', '¡', '«', '—', '–')) {
+            assertTrue("Expected boundary('$c')", TypingWord.boundary(c))
+        }
+        val es = TypingWord(SpatialDecoder(model("es")), spatial = true)
+        for (before in listOf("¿", "¡", "«", "—", "–")) {
+            assertTrue("Expected startsWord('$before')", es.startsWord(before))
+        }
+
+        // Opening marks at start or after sentence-ending punctuation start a sentence.
+        for (before in listOf("", "¿", "¡", "«", "— ", "Hola. ¿", "Hola. ¡", "Hola. «", "Hola. — ", "Hola. \"¿", "Hola. (“")) {
+            assertTrue("Expected startsSentence(\"$before\") == true", TypingWord.startsSentence(before))
+        }
+        // Opening marks mid-sentence stay false.
+        for (before in listOf("Hola ¿", "Hola «", "Hola — ", "Hola. ¿como")) {
+            assertFalse("Expected startsSentence(\"$before\") == false", TypingWord.startsSentence(before))
+        }
+        // Spanish and English abbreviations + initial chains stay false.
+        for (before in listOf(
+            "Sr. ", "Sra. ", "Srta. ", "Dr. ", "Dra. ", "Ud. ", "Uds. ", "pág. ", "pag. ",
+            "ej. ", "núm. ", "num. ", "tel. ", "Av. ", "etc. ", "vs. ", "Mr. ", "Mrs. ", "Ms. ",
+            "Prof. ", "St. ", "No. ", "fig. ", "p. ej. ", "e.g. ", "i.e. ", "U.S. ",
+        )) {
+            assertFalse("Expected startsSentence(\"$before\") == false", TypingWord.startsSentence(before))
+        }
+    }
+
+    @Test fun explicitAndRestoredAllowFixesWhileUndoneLiteralBlocksUntilCleared() {
+        val es = model("es")
+        val en = model("en")
+        val gEs = grid("es")
+        val wEs = TypingWord(SpatialDecoder(es), spatial = true)
+
+        // explicit() does not block staticFix, Capitals, or ContextWords.
+        wEs.reset("hola ")
+        wEs.explicit("tambien")
+        assertEquals("también", wEs.replacement())
+
+        wEs.reset("¿")
+        wEs.explicit("como")
+        assertEquals("cómo", wEs.replacement())
+
+        val wEn = TypingWord(SpatialDecoder(en), spatial = true)
+        wEn.reset("see you ")
+        wEn.explicit("monday")
+        assertEquals("Monday", wEn.replacement())
+
+        // restored() allows staticFix / ContextWords / Capitals by default.
+        wEs.restored("tambien", "hola ")
+        assertEquals("también", wEs.replacement())
+        wEn.restored("monday", "see you ")
+        assertEquals("Monday", wEn.replacement())
+
+        // restored(..., undone = true) blocks autocorrect until pop() empties the word or reset().
+        wEs.restored("tambien", "hola ", undone = true)
+        assertNull(wEs.replacement())
+        repeat("tambien".length) { wEs.pop() }
+        assertEquals("", wEs.token)
+        wEs.tapWord(gEs, "tambien")
+        assertEquals("también", wEs.replacement())
+    }
 }
