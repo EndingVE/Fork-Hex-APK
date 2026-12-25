@@ -76,6 +76,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private val rowsHost = object : FrameLayout(context) {
         override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = handleFlowIntercept(ev) || super.onInterceptTouchEvent(ev)
         override fun onTouchEvent(event: MotionEvent): Boolean = handleFlowTouch(event) || super.onTouchEvent(event)
+        override fun performClick(): Boolean = super.performClick()
     }
     private val rows = LinearLayout(context)
     private val liquidGlass = LiquidGlassOverlay(context, look)
@@ -155,7 +156,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         // ?123 switches pages as it goes down, as Gboard's; a slide onto a key types it and comes back.
         modeKey.setOnTouchListener { v, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { roll.down(v); v.isPressed = true; endSlide(); ime.engine.mode() }
+                MotionEvent.ACTION_DOWN -> { roll.down(v); v.isPressed = true; endSlide(); v.performClick() }
                 MotionEvent.ACTION_MOVE -> slideOver(v, e)
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     roll.up(v); v.isPressed = false
@@ -336,9 +337,18 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
             var at = if (index < 2) (columns - line.length) / 2f else 0f
             val width = if (index < 2) 1f else (columns - 2 * side) / line.length
             if (index == 2) {
+                var shiftDownHandled = false
                 val switch = (if (symbols) caps.cap(context.getString(if (page.more) R.string.keyboard_page_numbers else R.string.keyboard_page_symbols),
                     context.getString(R.string.keyboard_more_symbols), modifier, 15f, isModifier = true, click = ime.engine::shiftUp)
-                else caps.icon(shiftIconFor(page), shiftDescription(page), modifier, { ime.engine.shiftDown(); ime.engine.shiftUp() }, isModifier = true).also { key ->
+                else caps.icon(shiftIconFor(page), shiftDescription(page), modifier, {
+                    if (shiftDownHandled) {
+                        shiftDownHandled = false
+                        ime.engine.shiftUp()
+                    } else {
+                        ime.engine.shiftDown()
+                        ime.engine.shiftUp()
+                    }
+                }, isModifier = true).also { key ->
                     shiftIcon = key.face.getChildAt(0) as ImageView
                     shiftKey = key
                     // Shift acts as it goes down and again as it lifts: a chord types capitals, and a slide
@@ -347,10 +357,18 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                         when (e.actionMasked) {
                             MotionEvent.ACTION_DOWN -> { roll.down(v); v.isPressed = true; endSlide(); ime.engine.shiftDown() }
                             MotionEvent.ACTION_MOVE -> if (v.isPressed) slideOver(v, e)
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            MotionEvent.ACTION_UP -> {
                                 roll.up(v)
                                 val onto = slidOnto; endSlide()
-                                if (onto != null && e.actionMasked == MotionEvent.ACTION_UP) typeSlid(onto, e)
+                                if (onto != null) typeSlid(onto, e)
+                                if (v.isPressed) {
+                                    shiftDownHandled = true
+                                    v.isPressed = false
+                                    v.performClick()
+                                }
+                            }
+                            MotionEvent.ACTION_CANCEL -> {
+                                roll.up(v); endSlide()
                                 if (v.isPressed) { v.isPressed = false; ime.engine.shiftUp() }
                             }
                         }
@@ -537,7 +555,18 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
             val w = ((side + 1.5f * cell() - gap / 2) - (side + gap / 2)).roundToInt()
             val h = measuredHeight - top - under
-            for (i in 0 until items.childCount) items.getChildAt(i).layoutParams = LinearLayout.LayoutParams(w, h / 4)
+            val itemH = h / 4
+            for (i in 0 until items.childCount) {
+                val child = items.getChildAt(i)
+                val existing = child.layoutParams as? LinearLayout.LayoutParams
+                if (existing == null) {
+                    child.layoutParams = LinearLayout.LayoutParams(w, itemH)
+                } else if (existing.width != w || existing.height != itemH) {
+                    existing.width = w
+                    existing.height = itemH
+                    child.layoutParams = existing
+                }
+            }
             column.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
         }
         override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -825,11 +854,19 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     }
     private fun geometry(): KeyGrid? {
         grid?.let { return it }
-        val q = letters['q'] ?: return null; val w = letters['w'] ?: return null
-        if (q.width == 0 || w.left == q.left) return null
+        val lines = current?.lines ?: return null
+        if (lines.size < 2 || lines[0].length < 2 || lines[1].isEmpty()) return null
+        val k00 = letters[lines[0][0]] ?: return null
+        val k01 = letters[lines[0][1]] ?: return null
+        val k10 = letters[lines[1][0]] ?: return null
+        if (k00.width == 0 || k01.left == k00.left) return null
         val centres = letters.mapValues { (_, cap) -> capCentre(cap) }
-        return KeyGrid(centres, centres.getValue('w').x - centres.getValue('q').x,
-            centres.getValue('a').y - centres.getValue('q').y, spaceRect(), fit.key.toDouble()).also { grid = it }
+        val c00 = centres.getValue(lines[0][0])
+        val c01 = centres.getValue(lines[0][1])
+        val c10 = centres.getValue(lines[1][0])
+        val pitchX = kotlin.math.abs(c01.x - c00.x).takeIf { it > 0.0 } ?: k00.width.toDouble().coerceAtLeast(1.0)
+        val pitchY = kotlin.math.abs(c10.y - c00.y).takeIf { it > 0.0 } ?: rowHeight.toDouble().coerceAtLeast(1.0)
+        return KeyGrid(centres, pitchX, pitchY, spaceRect(), fit.key.toDouble()).also { grid = it }
     }
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)

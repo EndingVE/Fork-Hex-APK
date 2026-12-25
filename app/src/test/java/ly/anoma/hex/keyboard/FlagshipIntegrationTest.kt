@@ -614,4 +614,21 @@ class FlagshipIntegrationTest {
         )
         assertEquals("Hola Mundo", target.buffer.toString())
     }
+
+    @Test fun gifShareUrlValidationAndAzertyRowIndicesAreSafe() {
+        assertTrue(MediaPanelView.isSafeGifShareUrl("https://giphy.com/gifs/abc"))
+        assertTrue(MediaPanelView.isSafeGifShareUrl("https://media.giphy.com/media/abc.gif"))
+        assertTrue(MediaPanelView.isSafeGifShareUrl("https://klipy.com/gifs/xyz"))
+        assertTrue(MediaPanelView.isSafeGifShareUrl("https://static.klipy.com/a.gif"))
+        assertFalse(MediaPanelView.isSafeGifShareUrl("http://giphy.com/gifs/abc"))
+        assertFalse(MediaPanelView.isSafeGifShareUrl("https://user:pass@giphy.com/gifs/abc"))
+        assertFalse(MediaPanelView.isSafeGifShareUrl("https://giphy.com:8443/gifs/abc"))
+        assertFalse(MediaPanelView.isSafeGifShareUrl("https://evil.example/giphy.com"))
+        assertFalse(MediaPanelView.isSafeGifShareUrl("javascript:alert(1)"))
+
+        val frLines = KeyboardLetters.rows("fr")
+        assertEquals('a', frLines[0][0])
+        assertEquals('z', frLines[0][1])
+        assertEquals('q', frLines[1][0])
+    }
 }

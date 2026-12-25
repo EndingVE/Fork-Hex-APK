@@ -83,12 +83,17 @@ internal class KeyboardEngine(
         const val CHIP_PAUSE_MS = 100L
         const val SNAPSHOT_DEBOUNCE_MS = 350L
         val WHITESPACE_REGEX = Regex("\\s+")
+        const val OPENING_MARKS = "¿¡«—–\u201C\u2018\"(["
+        const val DELETE_SLIDE_TAIL_LEN = 32
+        val KNOWN_ABBREVIATIONS = listOf("p. ej.", "e.g.", "i.e.", "sra.", "etc.", "dr.", "sr.", "vs.")
     }
+    private data class DeleteSlideAnchor(val selStartAfterDelete: Int, val beforeTail: String)
     private var pendingChip: Runnable? = null
     private var pendingSnapshot: Runnable? = null
     private var ownMutationDepth = 0
     private var activeDeleteSlide: DeleteSlide? = null
     private var activeDeleteBefore: String = ""
+    private val deleteSlideAnchors = ArrayList<Pair<TextUndoEntry, DeleteSlideAnchor>>()
     private var personalSuggestionTexts: Set<String> = emptySet()
     internal val undoStack = TextUndoStack()
     private var undoChipState: UndoChip? = null
@@ -114,8 +119,13 @@ internal class KeyboardEngine(
     private data class Undo(val language: String, val original: String, val replacement: String, val trailing: String = " ")
     private var undo: Undo? = null
     private var activeSnippet: SnippetMatch? = null
-    private data class FlowState(val word: String, val leadingSpace: Boolean, val alternatives: List<String>)
+    private data class FlowState(
+        val word: String,
+        val leadingSpace: Boolean,
+        val candidates: List<FlowDecoder.Candidate>,
+    )
     private var flowState: FlowState? = null
+    private var lastFlowWinningLanguage: String? = null
     private val shift = ShiftState()
     private var symbols = false
     private var more = false
@@ -206,6 +216,7 @@ internal class KeyboardEngine(
         sessionCounter++
         sessionId = sessionCounter.toString()
         undoStack.clear()
+        deleteSlideAnchors.clear()
         setUndoChip(null)
         resetTyping(); word = null; clearSpaces()
         surface?.emojiPrediction(null)
@@ -241,8 +252,8 @@ internal class KeyboardEngine(
 
     fun isCommonWord(language: String?, word: String): Boolean {
         val code = if (language == "no") "nb" else language
-        val model = models[code]?.model ?: return false
         val lower = word.lowercase(Locale.ROOT)
+        val model = models[code]?.model ?: return SpokenText.commonWord(lower, code)
         return model.index(lower) >= 0 || model.known(lower)
     }
 
@@ -317,6 +328,7 @@ internal class KeyboardEngine(
     }
 
     private fun reattachWordAroundCursor(cursorPos: Int) {
+        if (flowState != null) return
         val w = word ?: return
         if (symbols || pad != null) return
         val b = activeTarget.before(96).orEmpty()
@@ -347,13 +359,42 @@ internal class KeyboardEngine(
         background.execute { decoder.personal = read(decoder.model) }
     }
 
+    private fun endsWithAbbreviation(raw: String): Boolean {
+        val trimmed = raw.trimEnd { it.isWhitespace() || it in OPENING_MARKS }
+        if (trimmed.isEmpty()) return false
+        val lower = trimmed.lowercase(Locale.ROOT)
+        return KNOWN_ABBREVIATIONS.any { abbr ->
+            if (!lower.endsWith(abbr)) return@any false
+            val idx = lower.length - abbr.length
+            idx == 0 || !lower[idx - 1].isLetterOrDigit()
+        }
+    }
+
+    private fun startsSentenceAfterOpener(raw: String): Boolean {
+        val withoutOpeners = raw.trimEnd { it in OPENING_MARKS }
+        if (withoutOpeners.length == raw.length) return false
+        if (endsWithAbbreviation(withoutOpeners)) return false
+        val trimmed = withoutOpeners.trimEnd { it.isWhitespace() }
+        return trimmed.isEmpty() || trimmed.last() in ".!?\n"
+    }
+
     /** Whether the field asks for a capital here (with Auto-capitalisation on), or caps lock is on: what shift would show. */
     private fun capsWanted(): Boolean {
         if (shift.locked) return true
         if (searchTarget != null || !feedback.autoCapitalize) return false
         val mask = (editor?.inputType ?: 0) and
             (InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or InputType.TYPE_TEXT_FLAG_CAP_WORDS or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
-        return !secure && mask != 0 && activeTarget.capsMode(mask) != 0
+        if (secure || mask == 0) return false
+        if ((mask and InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS) != 0) {
+            return activeTarget.capsMode(mask) != 0
+        }
+        if ((mask and InputType.TYPE_TEXT_FLAG_CAP_SENTENCES) != 0 && (mask and InputType.TYPE_TEXT_FLAG_CAP_WORDS) == 0) {
+            val b = activeTarget.before(DELETE_SLIDE_TAIL_LEN).orEmpty()
+            if (endsWithAbbreviation(b)) return false
+            if (activeTarget.capsMode(mask) != 0) return true
+            return startsSentenceAfterOpener(b)
+        }
+        return activeTarget.capsMode(mask) != 0
     }
     private fun refreshCaps(force: Boolean = false) {
         val was = shift.uppercase
@@ -453,7 +494,7 @@ internal class KeyboardEngine(
     /** The symbol pad's !?#: back to the symbol page. */
     fun symbolsPage() { resetTyping(); surface?.emojiPrediction(null); pad = null; symbols = true; more = false; showPlane() }
     private fun resetTyping() {
-        cancelChip(); word?.reset(); undo = null; snippetUndoArmed = false; activeSnippet = null; flowState = null; personalSuggestionTexts = emptySet(); expectedCaret = -1; prefix = ""
+        cancelChip(); word?.reset(); undo = null; snippetUndoArmed = false; activeSnippet = null; flowState = null; lastFlowWinningLanguage = null; personalSuggestionTexts = emptySet(); expectedCaret = -1; prefix = ""
     }
     private fun clearSpaces() { spaceAnchor = null; pickedAnchor = null; autoSpaceAnchor = null; heldAnchor = null }
     private fun setUndoChip(chip: UndoChip?) {
@@ -621,7 +662,8 @@ internal class KeyboardEngine(
         }
         val token = word?.token?.takeIf { it.isNotEmpty() } ?: TypingWord.currentToken(beforeText).orEmpty()
         val prev = if (afterSpace && token.isEmpty()) TypingWord.previousWord(beforeText).takeIf { it.isNotEmpty() } else null
-        val lang = word?.lastWinningLanguage?.ifEmpty { null }
+        val lang = lastFlowWinningLanguage?.ifEmpty { null }
+            ?: word?.lastWinningLanguage?.ifEmpty { null }
             ?: word?.decoder?.model?.language
             ?: layoutLanguage().layoutCode
         val prediction = if (token.isNotEmpty() || (afterSpace && prev != null)) {
@@ -727,7 +769,7 @@ internal class KeyboardEngine(
         val w = word ?: return
         resetTyping(); clearSpaces()
         val b = takeHeldSpace(before())
-        val leadingSpace = b.isNotEmpty() && !b.last().isWhitespace() && b.last() !in "([{\u201C\u2018'\"/"
+        val leadingSpace = b.isNotEmpty() && !b.last().isWhitespace() && b.last() !in "([{\u201C\u2018'\"/¿¡«—–"
         val effectiveBefore = if (leadingSpace) "$b " else b
         val prevText = TypingWord.previousWord(effectiveBefore).takeIf { it.isNotEmpty() }
         val prevIdx = w.decoder.model.context(prevText.orEmpty())
@@ -740,18 +782,27 @@ internal class KeyboardEngine(
                 it.langPrior = w.langPrior
             }
         val cands = fd.decode(grid, points, prevIdx, prevText, feedback.suggestSwearWords,
-            capitalize = capsWanted(), allCaps = shift.locked, limit = 3)
+            capitalize = shift.uppercase, allCaps = shift.locked, limit = 3)
         if (cands.isEmpty()) return
         val best = cands[0].text
         val winningLang = fd.lastWinningLanguage.ifEmpty { lang }
         val commitText = if (leadingSpace) " $best" else best
+        val savedSelStart = selStart
+        val savedSelEnd = selEnd
         val committed = withOwnMutation {
             activeTarget.beginBatch()
             try { activeTarget.commit(commitText) } finally { activeTarget.endBatch() }
         }
         if (!committed) return
+        if (savedSelStart >= 0 && savedSelEnd >= 0) {
+            val newCaret = minOf(savedSelStart, savedSelEnd) + commitText.length
+            selStart = newCaret
+            selEnd = newCaret
+            expectedCaret = newCaret
+        }
         w.langPrior = fd.langPrior
-        flowState = FlowState(best, leadingSpace, cands.map { it.text })
+        lastFlowWinningLanguage = winningLang
+        flowState = FlowState(best, leadingSpace, cands)
         if (canLearn) learned?.recordWord(winningLang, best, prevText, sentenceStart = TypingWord.startsSentence(effectiveBefore))
         if (canLearnPersonal) {
             editObserver?.onWordCommitted(effectiveBefore + best, winningLang, sessionId)
@@ -782,9 +833,26 @@ internal class KeyboardEngine(
         if (fs != null && !symbols && canEndWord(around.after) && endsWith(b, fs.word)) {
             if (replace(fs.word, text, b)) {
                 flowState = fs.copy(word = text)
-                val lang = word?.lastWinningLanguage?.ifEmpty { null }
+                val pickedCandidate = fs.candidates.firstOrNull { it.text == text }
+                    ?: fs.candidates.firstOrNull { it.text.equals(text, ignoreCase = true) }
+                val lang = pickedCandidate?.language?.ifEmpty { null }
+                    ?: lastFlowWinningLanguage?.ifEmpty { null }
+                    ?: word?.lastWinningLanguage?.ifEmpty { null }
                     ?: word?.decoder?.model?.language
                     ?: layoutLanguage().layoutCode
+                lastFlowWinningLanguage = lang
+                word?.let { w ->
+                    val prevLang = fs.candidates.firstOrNull { it.text == fs.word }?.language?.ifEmpty { null }
+                    if (prevLang != null && prevLang != lang) {
+                        val fd = flowDecoders[w.decoder.model.language]
+                        if (fd != null) {
+                            fd.secondaryModel = w.secondaryDecoder?.model
+                            fd.langPrior = w.langPrior
+                            fd.confirmLanguage(lang)
+                            w.langPrior = fd.langPrior
+                        }
+                    }
+                }
                 if (canLearn) {
                     val beforeWord = b.dropLast(fs.word.length)
                     val prevText = TypingWord.previousWord(beforeWord).takeIf { it.isNotEmpty() }
@@ -799,7 +867,7 @@ internal class KeyboardEngine(
                     }
                 }
                 val slots = listOf(Suggestion(text, Suggestion.Kind.Word)) +
-                    fs.alternatives.filter { !it.equals(text, ignoreCase = true) }.take(2).map { Suggestion(it, Suggestion.Kind.Word) }
+                    fs.candidates.map { it.text }.filter { !it.equals(text, ignoreCase = true) }.take(2).map { Suggestion(it, Suggestion.Kind.Word) }
                 surface?.suggestions(slots)
                 updateEmojiPrediction(b.dropLast(fs.word.length) + text, afterSpace = false)
                 inputDone()
@@ -940,7 +1008,7 @@ internal class KeyboardEngine(
                     )
                     val nb = b.dropLast(1) + ". "
                     if (canLearnPersonal) editObserver?.onPassiveSnapshot(nb, around.after)
-                    resetTyping(); showPredictions(nb, around.after); surface?.emojiPrediction(null); inputDone(); refreshCaps(); return
+                    resetTyping(); snippetUndoArmed = true; showPredictions(nb, around.after); surface?.emojiPrediction(null); inputDone(); refreshCaps(); return
                 }
             }
         }
@@ -964,7 +1032,7 @@ internal class KeyboardEngine(
                     ),
                 )
                 if (canLearnPersonal) editObserver?.onPassiveSnapshot(nb, around.after)
-                resetTyping(); afterSpace(now, nb, around.after); return
+                resetTyping(); snippetUndoArmed = true; afterSpace(now, nb, around.after); return
             }
             if (!isSecureActive && searchTarget == null && autoExpandSnippets()) {
                 val snippet = snippetStore?.match(b, learned?.quickData().orEmpty())
@@ -1127,7 +1195,7 @@ internal class KeyboardEngine(
                     ),
                 )
                 if (canLearnPersonal) editObserver?.onPassiveSnapshot(nb, around.after)
-                resetTyping(); showPredictions(nb, around.after); surface?.emojiPrediction(null); inputDone(); refreshCaps(); return
+                resetTyping(); snippetUndoArmed = true; showPredictions(nb, around.after); surface?.emojiPrediction(null); inputDone(); refreshCaps(); return
             }
             if (feedback.autocorrect && w.token.isNotEmpty() && endsWith(text, prefix + w.token)) {
                 val fix = w.finish(value[0])
@@ -1189,7 +1257,8 @@ internal class KeyboardEngine(
             surface?.emojiPrediction(null)
         }
         inputDone()
-        if (committed && (mark || '\n' in value)) refreshCaps()
+        val opener = value.length == 1 && value[0] in OPENING_MARKS
+        if (committed && (mark || opener || '\n' in value)) refreshCaps()
     }
     fun delete() {
         if (!activeTarget.connected) return
@@ -1234,8 +1303,12 @@ internal class KeyboardEngine(
         if (snippetUndoArmed) {
             snippetUndoArmed = false
             val top = undoStack.peek()
-            if (top != null && top.kind == UndoKind.Snippet && applyUndoEntry(top, b, around.after)) {
+            if (top != null &&
+                (top.kind == UndoKind.Snippet || top.kind == UndoKind.DoubleSpace || top.kind == UndoKind.Replacement) &&
+                applyUndoEntry(top, b, around.after)
+            ) {
                 undoStack.popUndo()
+                refreshCaps()
                 return
             }
         }
@@ -1353,6 +1426,7 @@ internal class KeyboardEngine(
     }
 
     private fun notifyTextActivity() {
+        setUndoChip(null)
         if (searchTarget == null) onTextActivity?.invoke()
     }
 
@@ -1737,12 +1811,38 @@ internal class KeyboardEngine(
         return true
     }
 
+    private fun findDeleteSlideAnchor(entry: TextUndoEntry): DeleteSlideAnchor? =
+        deleteSlideAnchors.lastOrNull { it.first === entry }?.second
+
+    private fun saveDeleteSlideAnchor(entry: TextUndoEntry, anchor: DeleteSlideAnchor) {
+        if (deleteSlideAnchors.size >= 20) deleteSlideAnchors.removeAt(0)
+        deleteSlideAnchors.add(entry to anchor)
+    }
+
     private fun applyUndoEntry(entry: TextUndoEntry, beforeText: String, afterText: String): Boolean {
         if (isSecureActive) return false
         return when (entry.kind) {
             UndoKind.DeleteSlide -> {
                 if (entry.original.isEmpty()) return false
-                withOwnMutation { activeTarget.commit(entry.original) }
+                val anchor = findDeleteSlideAnchor(entry)
+                if (anchor != null) {
+                    if (anchor.selStartAfterDelete >= 0 && selStart >= 0 && selStart != anchor.selStartAfterDelete) return false
+                    if (anchor.beforeTail.isNotEmpty() && !activeTarget.before(anchor.beforeTail.length).orEmpty().endsWith(anchor.beforeTail)) return false
+                    if (anchor.beforeTail.isEmpty() && anchor.selStartAfterDelete == 0 && activeTarget.before(1).orEmpty().isNotEmpty()) return false
+                }
+                val savedSelStart = selStart
+                val savedSelEnd = selEnd
+                val ok = withOwnMutation { activeTarget.commit(entry.original) }
+                if (ok) {
+                    val base = if (savedSelStart >= 0 && savedSelEnd >= 0) minOf(savedSelStart, savedSelEnd) else savedSelStart
+                    if (base >= 0) {
+                        val newCaret = base + entry.original.length
+                        selStart = newCaret
+                        selEnd = newCaret
+                        expectedCaret = newCaret
+                    }
+                }
+                ok
             }
             UndoKind.Autocorrect, UndoKind.Replacement, UndoKind.DoubleSpace -> {
                 val targetStr = entry.inserted + entry.trailing
@@ -1893,20 +1993,35 @@ internal class KeyboardEngine(
         }
         activeDeleteSlide = null
         activeDeleteBefore = ""
+        val hadSelection = selStart >= 0 && selEnd >= 0 && selStart != selEnd
+        val selBeforeCommit = if (selStart >= 0 && selEnd >= 0) minOf(selStart, selEnd) else selStart
+        val selEndBeforeCommit = selEnd
         val committed = withOwnMutation { activeTarget.commit("") }
         if (committed) {
             notifyTextActivity()
         }
         if (committed && deletedText.isNotEmpty() && !isSecureActive) {
-            undoStack.push(
-                TextUndoEntry(
-                    kind = UndoKind.DeleteSlide,
-                    original = deletedText,
-                    inserted = "",
-                    wordCount = wordsDeleted.coerceAtLeast(1),
-                    createdAtMs = clock(),
-                ),
+            val selChangedDuringCommit = selStart != selBeforeCommit || selEnd != selEndBeforeCommit
+            val selAfterDelete = when {
+                selChangedDuringCommit && selStart >= 0 && selStart == selEnd -> selStart
+                hadSelection && selBeforeCommit >= 0 -> selBeforeCommit
+                selBeforeCommit >= 0 -> (selBeforeCommit - deletedText.length).coerceAtLeast(0)
+                else -> selStart
+            }
+            if (selAfterDelete >= 0) {
+                selStart = selAfterDelete
+                selEnd = selAfterDelete
+            }
+            val beforeTail = activeTarget.before(DELETE_SLIDE_TAIL_LEN).orEmpty()
+            val entry = TextUndoEntry(
+                kind = UndoKind.DeleteSlide,
+                original = deletedText,
+                inserted = "",
+                wordCount = wordsDeleted.coerceAtLeast(1),
+                createdAtMs = clock(),
             )
+            saveDeleteSlideAnchor(entry, DeleteSlideAnchor(selAfterDelete, beforeTail))
+            undoStack.push(entry)
             setUndoChip(UndoChip(UndoKind.DeleteSlide, wordsDeleted.coerceAtLeast(1)))
         }
         if (canLearnPersonal && wordsDeleted >= 2) editObserver?.onBulkDelete()
@@ -1921,6 +2036,7 @@ internal class KeyboardEngine(
         cancelPendingSnapshot()
         activeDeleteSlide = null
         activeDeleteBefore = ""
+        deleteSlideAnchors.clear()
         setUndoChip(null)
         if (canLearnPersonal) {
             val fullBefore = target.before(240).orEmpty()

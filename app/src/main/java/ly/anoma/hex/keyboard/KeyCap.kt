@@ -286,6 +286,7 @@ internal class KeyCap(
         }
         return true
     }
+    override fun performClick(): Boolean = super.performClick()
     override fun getAccessibilityClassName() = "android.widget.Button"
 
     companion object {

@@ -71,6 +71,15 @@ class KeyboardHeightTest {
         assertEquals(1.3f, HeightFit(130, false).strip, 1e-6f)
     }
 
+    @Test fun landscapeStripKeepsAtLeastFortyDp() {
+        assertTrue(KeyboardMetrics.STRIP_LANDSCAPE >= KeyboardHeight.MIN_TOUCH_DP)
+        assertEquals(20f, KeyboardMetrics.STRIP_CENTER_LANDSCAPE, 1e-6f)
+        for (percent in KeyboardHeight.LEVELS) {
+            val fit = HeightFit(percent, landscape = true)
+            assertTrue("$percent %", KeyboardMetrics.STRIP_LANDSCAPE * fit.strip >= KeyboardHeight.MIN_TOUCH_DP - 1e-3f)
+        }
+    }
+
     @Test fun glyphUsesTheRealFactorNotThePercentWhenTheFloorApplies() {
         val fit = HeightFit(80, landscape = true)
         assertEquals(Math.sqrt(fit.key.toDouble()).toFloat(), fit.glyph, 1e-6f)

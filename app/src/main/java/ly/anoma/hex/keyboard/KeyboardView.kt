@@ -126,6 +126,8 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
     var mediaOpen = false
         private set
     private var editPadOpen = false
+    private var destroyed = false
+    private var loadedTransparentPath: String? = null
     val aiBarOpen get() = aiTextBar.visibility == VISIBLE
 
     private enum class GutterIcon { Flip, Expand, EditPad, Clipboard }
@@ -448,20 +450,25 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
             EmojiLexicon.foldAscii(w).orEmpty().filter { it in 'a'..'z' || it in '0'..'9' }
         }.take(12)
         val baseTrigger = if (rawSlug.length >= 2) rawSlug else "clip${System.currentTimeMillis() % 1000}"
-        val existingByTrigger = ime.snippetStore.list().associateBy { it.trigger }
-        var trigger = baseTrigger
-        var suffix = 2
-        while (true) {
-            val existing = existingByTrigger[trigger]
-            if (existing == null || existing.expansion.trimEnd() == cleaned.trimEnd()) break
-            val suffixStr = suffix.toString()
-            trigger = baseTrigger.take(SnippetStore.MAX_TRIGGER_LEN - suffixStr.length) + suffixStr
-            suffix++
+        ime.executeBackground {
+            val existingByTrigger = ime.snippetStore.list().associateBy { it.trigger }
+            var trigger = baseTrigger
+            var suffix = 2
+            while (true) {
+                val existing = existingByTrigger[trigger]
+                if (existing == null || existing.expansion.trimEnd() == cleaned.trimEnd()) break
+                val suffixStr = suffix.toString()
+                trigger = baseTrigger.take(SnippetStore.MAX_TRIGGER_LEN - suffixStr.length) + suffixStr
+                suffix++
+            }
+            val saved = ime.snippetStore.upsertQuickSnippet(trigger, cleaned, words.take(3).joinToString(" "))
+            post {
+                if (destroyed) return@post
+                val msg = if (saved) context.getString(R.string.ai_saved_snippet_notice, trigger)
+                else context.getString(R.string.ai_saved_snippet_failed)
+                if (mediaOpen) mediaPanel.showPanelNotice(msg) else showNotice(msg)
+            }
         }
-        val saved = ime.snippetStore.upsertQuickSnippet(trigger, cleaned, words.take(3).joinToString(" "))
-        val msg = if (saved) context.getString(R.string.ai_saved_snippet_notice, trigger)
-        else context.getString(R.string.ai_saved_snippet_failed)
-        if (mediaOpen) mediaPanel.showPanelNotice(msg) else showNotice(msg)
     }
 
     private fun openCustomPrompt() {
@@ -683,6 +690,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        loadTransparentImageIfNeeded()
         applyBackgroundBlur()
         requestApplyInsets()
     }
@@ -724,6 +732,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
         applyBackgroundBlur()
         strip.applyLook()
         keys.applyLook()
+        feedback.applyLook()
         menu.applyLook()
         editPad.applyLook(look)
         aiTextBar.applyLook(look)
@@ -759,14 +768,26 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
 
     private fun loadTransparentImageIfNeeded() {
         val themeSettings = ime.feedback.theme
-        if (themeSettings.theme != KeyboardTheme.Transparent) return
+        if (themeSettings.theme != KeyboardTheme.Transparent) {
+            loadedTransparentPath = null
+            return
+        }
         val path = themeSettings.image ?: return
-        if (KeyboardLook.cachedBitmap(path) != null) return
+        if (backgroundLayer.background is CoverDrawable && loadedTransparentPath == path) return
+        KeyboardLook.cachedBitmap(path)?.let { bmp ->
+            loadedTransparentPath = path
+            look.copyFrom(look.withBitmap(bmp))
+            backgroundLayer.background = look.background
+            applyBackgroundBlur()
+            ime.updateChrome(look)
+            return
+        }
         val expectedSignature = themeSignature
         KeyboardLook.loadBitmapAsync(context, path) { bmp ->
-            if (bmp == null || !isAttachedToWindow) return@loadBitmapAsync
+            if (bmp == null || destroyed) return@loadBitmapAsync
             if (themeSignature != expectedSignature) return@loadBitmapAsync
             if (ime.feedback.theme.theme != KeyboardTheme.Transparent || ime.feedback.theme.image != path) return@loadBitmapAsync
+            loadedTransparentPath = path
             look.copyFrom(look.withBitmap(bmp))
             backgroundLayer.background = look.background
             applyBackgroundBlur()
@@ -976,6 +997,9 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
     }
 
     fun destroy() {
+        if (destroyed) return
+        destroyed = true
+        cancelGestures()
         ime.clipboardStore.removeListener(clipboardListener)
         ime.textRewriteController.setOnStateChanged {}
         mediaPanel.destroy()

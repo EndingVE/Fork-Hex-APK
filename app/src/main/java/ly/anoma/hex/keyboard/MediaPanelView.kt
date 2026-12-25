@@ -29,9 +29,11 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.FileProvider
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import java.net.URI
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.Locale
@@ -88,6 +90,7 @@ internal class MediaPanelView(
     private val gifRequestSeq = AtomicLong(0L)
     private val typefaceRequestSeq = AtomicLong(0L)
     private var lastGifKeyFingerprint: String? = null
+    @Volatile private var hasEffectiveGifKeys = false
     private var activeTab = Tab.Emojis
     private var searchOpen = false
     private var lookDirty = false
@@ -234,7 +237,6 @@ internal class MediaPanelView(
             },
         )
         applyLook(look)
-        rebuildEmojiItems()
     }
 
     private fun buildHeader() {
@@ -476,9 +478,13 @@ internal class MediaPanelView(
     private fun flushLookIfDirty() {
         if (!lookDirty) return
         lookDirty = false
-        kitchenAdapter.notifyDataSetChanged()
-        emojiAdapter.notifyDataSetChanged()
-        gifAdapter.notifyDataSetChanged()
+        notifyAdaptersLookChanged()
+    }
+
+    private fun notifyAdaptersLookChanged() {
+        if (kitchenAdapter.itemCount > 0) kitchenAdapter.notifyItemRangeChanged(0, kitchenAdapter.itemCount, PAYLOAD_LOOK)
+        if (emojiAdapter.itemCount > 0) emojiAdapter.notifyItemRangeChanged(0, emojiAdapter.itemCount, PAYLOAD_LOOK)
+        if (gifAdapter.itemCount > 0) gifAdapter.notifyItemRangeChanged(0, gifAdapter.itemCount, PAYLOAD_LOOK)
     }
 
     fun close() {
@@ -529,15 +535,15 @@ internal class MediaPanelView(
         if (rebuild && activeTab == Tab.Emojis) {
             if (searchOpen) filterEmojis(currentQuery) else rebuildEmojiItems()
             refreshKitchenStrip()
-        } else if (rebuild) {
-            emojiAdapter.notifyDataSetChanged()
+        } else if (rebuild && emojiAdapter.itemCount > 0) {
+            emojiAdapter.notifyItemRangeChanged(0, emojiAdapter.itemCount, PAYLOAD_LOOK)
         }
         val seq = typefaceRequestSeq.incrementAndGet()
         EmojiFontStore.loadTypefaceAsync(context, pack) { loaded ->
             if (destroyed || seq != typefaceRequestSeq.get()) return@loadTypefaceAsync
             if (loaded !== activeEmojiTypeface) {
                 applyEmojiTypeface(loaded)
-                emojiAdapter.notifyDataSetChanged()
+                if (emojiAdapter.itemCount > 0) emojiAdapter.notifyItemRangeChanged(0, emojiAdapter.itemCount, PAYLOAD_LOOK)
             }
         }
     }
@@ -590,9 +596,7 @@ internal class MediaPanelView(
             return
         }
         lookDirty = false
-        kitchenAdapter.notifyDataSetChanged()
-        emojiAdapter.notifyDataSetChanged()
-        gifAdapter.notifyDataSetChanged()
+        notifyAdaptersLookChanged()
     }
 
     private var fullHeightPx = 0
@@ -777,8 +781,69 @@ internal class MediaPanelView(
         recentsPrefs.edit().putString(KEY_RECENTS, updated.joinToString("\n")).apply()
     }
 
-    private fun rebuildEmojiItems() {
+    private fun dispatchEmojiItems(newItems: List<EmojiRowItem>) {
+        val oldItems = ArrayList(emojiItems)
+        val diff = DiffUtil.calculateDiff(
+            object : DiffUtil.Callback() {
+                override fun getOldListSize(): Int = oldItems.size
+                override fun getNewListSize(): Int = newItems.size
+                override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean {
+                    val old = oldItems[oldItemPosition]
+                    val next = newItems[newItemPosition]
+                    return when {
+                        old is EmojiRowItem.Header && next is EmojiRowItem.Header ->
+                            old.categoryIndex == next.categoryIndex
+                        old is EmojiRowItem.Cell && next is EmojiRowItem.Cell ->
+                            old.categoryIndex == next.categoryIndex && old.baseEmoji == next.baseEmoji
+                        else -> false
+                    }
+                }
+                override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+                    oldItems[oldItemPosition] == newItems[newItemPosition]
+            },
+        )
         emojiItems.clear()
+        emojiItems.addAll(newItems)
+        diff.dispatchUpdatesTo(emojiAdapter)
+    }
+
+    private fun dispatchKitchenItems(newItems: List<KitchenMashup>) {
+        val oldItems = ArrayList(kitchenItems)
+        val diff = DiffUtil.calculateDiff(
+            object : DiffUtil.Callback() {
+                override fun getOldListSize(): Int = oldItems.size
+                override fun getNewListSize(): Int = newItems.size
+                override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+                    oldItems[oldItemPosition].url == newItems[newItemPosition].url
+                override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+                    oldItems[oldItemPosition] == newItems[newItemPosition]
+            },
+        )
+        kitchenItems.clear()
+        kitchenItems.addAll(newItems)
+        diff.dispatchUpdatesTo(kitchenAdapter)
+    }
+
+    private fun dispatchGifItems(newItems: List<GifItem>) {
+        val oldItems = ArrayList(gifItems)
+        val diff = DiffUtil.calculateDiff(
+            object : DiffUtil.Callback() {
+                override fun getOldListSize(): Int = oldItems.size
+                override fun getNewListSize(): Int = newItems.size
+                override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+                    oldItems[oldItemPosition].id == newItems[newItemPosition].id &&
+                        oldItems[oldItemPosition].shareUrl == newItems[newItemPosition].shareUrl
+                override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+                    oldItems[oldItemPosition] == newItems[newItemPosition]
+            },
+        )
+        gifItems.clear()
+        gifItems.addAll(newItems)
+        diff.dispatchUpdatesTo(gifAdapter)
+    }
+
+    private fun rebuildEmojiItems() {
+        val newItems = ArrayList<EmojiRowItem>()
         categoryStartPositions.clear()
         val recents = loadRecents()
         val favorites = ime.emojiPrefs.favorites
@@ -789,23 +854,23 @@ internal class MediaPanelView(
                 else -> cat.emojis
             }
             if (list.isEmpty()) continue
-            categoryStartPositions[catIndex] = emojiItems.size
-            emojiItems += EmojiRowItem.Header(catIndex, context.getString(cat.titleRes))
+            categoryStartPositions[catIndex] = newItems.size
+            newItems += EmojiRowItem.Header(catIndex, context.getString(cat.titleRes))
             for (emoji in list) {
                 if (catIndex <= 1) {
                     val base = EmojiCatalog.baseEmoji(emoji) ?: emoji
-                    emojiItems += EmojiRowItem.Cell(catIndex, base, emoji)
+                    newItems += EmojiRowItem.Cell(catIndex, base, emoji)
                 } else {
                     val display = if (EmojiCatalog.supportsSkinTone(emoji)) {
                         ime.emojiPrefs.preferredSkinTone(emoji) ?: emoji
                     } else {
                         emoji
                     }
-                    emojiItems += EmojiRowItem.Cell(catIndex, emoji, display)
+                    newItems += EmojiRowItem.Cell(catIndex, emoji, display)
                 }
             }
         }
-        emojiAdapter.notifyDataSetChanged()
+        dispatchEmojiItems(newItems)
         updateEmptyState()
     }
 
@@ -815,7 +880,7 @@ internal class MediaPanelView(
             rebuildEmojiItems()
             return
         }
-        emojiItems.clear()
+        val newItems = ArrayList<EmojiRowItem>()
         categoryStartPositions.clear()
         val lexicon = ime.loadedEmojiLexicon
         val folded = EmojiLexicon.foldAscii(trimmed)
@@ -837,9 +902,9 @@ internal class MediaPanelView(
             } else {
                 emoji
             }
-            emojiItems += EmojiRowItem.Cell(0, base, display)
+            newItems += EmojiRowItem.Cell(0, base, display)
         }
-        emojiAdapter.notifyDataSetChanged()
+        dispatchEmojiItems(newItems)
         updateEmptyState()
     }
 
@@ -1026,7 +1091,7 @@ internal class MediaPanelView(
         for (i in emojiItems.indices) {
             val item = emojiItems[i]
             if (item is EmojiRowItem.Cell && item.categoryIndex >= 2 && item.baseEmoji == baseEmoji) {
-                item.displayEmoji = variant
+                emojiItems[i] = item.copy(displayEmoji = variant)
                 emojiAdapter.notifyItemChanged(i)
             }
         }
@@ -1039,8 +1104,7 @@ internal class MediaPanelView(
             ime.engine.allowNetworkMedia
         if (!allowed) {
             kitchenRequestSeq.incrementAndGet()
-            kitchenItems.clear()
-            kitchenAdapter.notifyDataSetChanged()
+            dispatchKitchenItems(emptyList())
             kitchenRecycler.visibility = GONE
             return
         }
@@ -1053,9 +1117,7 @@ internal class MediaPanelView(
         } else {
             emptyList()
         }
-        kitchenItems.clear()
-        kitchenItems.addAll(mashups)
-        kitchenAdapter.notifyDataSetChanged()
+        dispatchKitchenItems(mashups)
         kitchenRecycler.visibility = if (mashups.isEmpty()) GONE else VISIBLE
     }
 
@@ -1117,10 +1179,17 @@ internal class MediaPanelView(
         }
     }
 
-    private fun gifKeyFingerprint(): String {
-        val raw = "${gifPreferences.effectiveKlipyKey.orEmpty()}\u0000${gifPreferences.effectiveGiphyKey.orEmpty()}"
+    private data class GifKeySnapshot(val fingerprint: String, val hasKeys: Boolean)
+
+    private fun readGifKeySnapshot(): GifKeySnapshot {
+        val klipy = gifPreferences.effectiveKlipyKey
+        val giphy = gifPreferences.effectiveGiphyKey
+        val raw = "${klipy.orEmpty()}\u0000${giphy.orEmpty()}"
         val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(Locale.ROOT, it) }
+        return GifKeySnapshot(
+            fingerprint = digest.joinToString("") { "%02x".format(Locale.ROOT, it) },
+            hasKeys = klipy != null || giphy != null,
+        )
     }
 
     // ---- GIF logic ----
@@ -1131,31 +1200,47 @@ internal class MediaPanelView(
             pendingGifSearch = null
             gifRequestSeq.incrementAndGet()
             gifRecycler.alpha = 1f
-            gifItems.clear()
+            dispatchGifItems(emptyList())
             currentAttribution = ""
             gifHasLoadedOnce = false
-            gifAdapter.notifyDataSetChanged()
             updateChromeVisibility()
             return
         }
-        val fingerprint = gifKeyFingerprint()
-        if (lastGifKeyFingerprint != null && fingerprint != lastGifKeyFingerprint) {
-            gifHasLoadedOnce = false
-            lastGifLoadedQuery = null
-            gifItems.clear()
-            currentAttribution = ""
-            attributionLabel.text = ""
-            gifAdapter.notifyDataSetChanged()
-        }
-        lastGifKeyFingerprint = fingerprint
         val q = currentQuery.trim()
-        if (q.isEmpty() && gifHasLoadedOnce && lastGifLoadedQuery == "" && gifItems.isNotEmpty()) {
-            gifRecycler.alpha = 1f
-            gifAdapter.notifyDataSetChanged()
-            updateChromeVisibility()
-            return
+        val seq = gifRequestSeq.incrementAndGet()
+        runGifApi {
+            val snap = readGifKeySnapshot()
+            hasEffectiveGifKeys = snap.hasKeys
+            mainHandler.post {
+                if (destroyed || seq != gifRequestSeq.get()) return@post
+                if (!ime.engine.allowNetworkMedia) {
+                    refreshGifTab()
+                    return@post
+                }
+                if (lastGifKeyFingerprint != null && snap.fingerprint != lastGifKeyFingerprint) {
+                    gifHasLoadedOnce = false
+                    lastGifLoadedQuery = null
+                    dispatchGifItems(emptyList())
+                    currentAttribution = ""
+                    attributionLabel.text = ""
+                }
+                lastGifKeyFingerprint = snap.fingerprint
+                if (!snap.hasKeys) {
+                    gifRecycler.alpha = 1f
+                    dispatchGifItems(emptyList())
+                    currentAttribution = ""
+                    attributionLabel.text = ""
+                    updateChromeVisibility()
+                    return@post
+                }
+                if (q.isEmpty() && gifHasLoadedOnce && lastGifLoadedQuery == "" && gifItems.isNotEmpty()) {
+                    gifRecycler.alpha = 1f
+                    updateChromeVisibility()
+                    return@post
+                }
+                scheduleGifSearch(q, immediate = true)
+            }
         }
-        scheduleGifSearch(q, immediate = true)
     }
 
     private fun scheduleGifSearch(query: String, immediate: Boolean = false) {
@@ -1182,22 +1267,6 @@ internal class MediaPanelView(
             refreshGifTab()
             return
         }
-        val fingerprint = gifKeyFingerprint()
-        if (fingerprint != lastGifKeyFingerprint) {
-            lastGifKeyFingerprint = fingerprint
-            gifHasLoadedOnce = false
-            lastGifLoadedQuery = null
-        }
-        if (gifPreferences.effectiveKlipyKey == null && gifPreferences.effectiveGiphyKey == null) {
-            gifRequestSeq.incrementAndGet()
-            gifRecycler.alpha = 1f
-            gifItems.clear()
-            currentAttribution = ""
-            attributionLabel.text = ""
-            gifAdapter.notifyDataSetChanged()
-            updateChromeVisibility()
-            return
-        }
         val query = rawQuery.trim()
         val seq = gifRequestSeq.incrementAndGet()
         val locale = Locale.getDefault().language.ifBlank { "es" }
@@ -1211,6 +1280,22 @@ internal class MediaPanelView(
             attributionLabel.visibility = VISIBLE
         }
         runGifApi {
+            val snap = readGifKeySnapshot()
+            hasEffectiveGifKeys = snap.hasKeys
+            if (!snap.hasKeys) {
+                mainHandler.post {
+                    if (destroyed || seq != gifRequestSeq.get()) return@post
+                    lastGifKeyFingerprint = snap.fingerprint
+                    gifHasLoadedOnce = false
+                    lastGifLoadedQuery = null
+                    gifRecycler.alpha = 1f
+                    dispatchGifItems(emptyList())
+                    currentAttribution = ""
+                    attributionLabel.text = ""
+                    updateChromeVisibility()
+                }
+                return@runGifApi
+            }
             val result: GifSearchResult? = if (query.isEmpty()) {
                 gifRouter.trending(limit = 24, locale = locale)
             } else {
@@ -1222,18 +1307,14 @@ internal class MediaPanelView(
                     refreshGifTab()
                     return@post
                 }
+                lastGifKeyFingerprint = snap.fingerprint
                 gifRecycler.alpha = 1f
                 gifHasLoadedOnce = true
                 lastGifLoadedQuery = query
-                gifItems.clear()
-                if (result != null) {
-                    gifItems.addAll(result.items)
-                    currentAttribution = result.attributionText
-                } else {
-                    currentAttribution = ""
-                }
+                val newItems = result?.items.orEmpty()
+                currentAttribution = result?.attributionText.orEmpty()
                 attributionLabel.text = currentAttribution
-                gifAdapter.notifyDataSetChanged()
+                dispatchGifItems(newItems)
                 updateChromeVisibility()
             }
         }
@@ -1254,8 +1335,7 @@ internal class MediaPanelView(
             emptyNotice.visibility = VISIBLE
             return
         }
-        val hasKeys = gifPreferences.effectiveKlipyKey != null || gifPreferences.effectiveGiphyKey != null
-        if (!hasKeys) {
+        if (!hasEffectiveGifKeys) {
             emptyNotice.text = context.getString(R.string.media_gif_no_key)
             emptyNotice.visibility = VISIBLE
             return
@@ -1303,7 +1383,8 @@ internal class MediaPanelView(
                     updateEmptyState()
                     return@post
                 }
-                val linkUri = runCatching { Uri.parse(item.shareUrl) }.getOrNull()
+                val safeUrl = item.shareUrl.takeIf(::isSafeGifShareUrl)
+                val linkUri = safeUrl?.let { runCatching { Uri.parse(it) }.getOrNull() }
                 val committed = uri != null && ime.engine.commitGif(uri, variant.mimeType, item.title, linkUri)
                 if (committed) {
                     if (searchOpen) setInlineSearch(false)
@@ -1316,6 +1397,10 @@ internal class MediaPanelView(
     }
 
     private fun fallbackCopyGifLink(item: GifItem) {
+        if (!isSafeGifShareUrl(item.shareUrl)) {
+            showPanelNotice(context.getString(R.string.media_gif_unavailable))
+            return
+        }
         val clipboard = context.getSystemService(ClipboardManager::class.java)
         clipboard?.setPrimaryClip(ClipData.newPlainText(item.title, item.shareUrl))
         host.closeEmoji()
@@ -1331,9 +1416,10 @@ internal class MediaPanelView(
 
     // ---- Adapters ----
 
-    private sealed class EmojiRowItem(val categoryIndex: Int) {
-        class Header(categoryIndex: Int, val title: String) : EmojiRowItem(categoryIndex)
-        class Cell(categoryIndex: Int, val baseEmoji: String, var displayEmoji: String) : EmojiRowItem(categoryIndex)
+    private sealed class EmojiRowItem {
+        abstract val categoryIndex: Int
+        data class Header(override val categoryIndex: Int, val title: String) : EmojiRowItem()
+        data class Cell(override val categoryIndex: Int, val baseEmoji: String, val displayEmoji: String) : EmojiRowItem()
     }
 
     private inner class KitchenAdapter : RecyclerView.Adapter<KitchenHolder>() {
@@ -1354,6 +1440,14 @@ internal class MediaPanelView(
             }
             container.addView(iv)
             return KitchenHolder(container, iv)
+        }
+
+        override fun onBindViewHolder(holder: KitchenHolder, position: Int, payloads: MutableList<Any>) {
+            if (payloads.isNotEmpty() && payloads.all { it === PAYLOAD_LOOK }) {
+                holder.applyLook()
+                return
+            }
+            super.onBindViewHolder(holder, position, payloads)
         }
 
         override fun onBindViewHolder(holder: KitchenHolder, position: Int) {
@@ -1378,9 +1472,13 @@ internal class MediaPanelView(
             container.background = bgDrawable
         }
 
-        fun bind(mashup: KitchenMashup) {
+        fun applyLook() {
             bgDrawable.setColor(look.panel)
             bgDrawable.setStroke(maxOf(1, dp(1)), look.panelEdge)
+        }
+
+        fun bind(mashup: KitchenMashup) {
+            applyLook()
             container.contentDescription = mashup.description
             container.setOnClickListener { shareKitchenMashup(mashup) }
 
@@ -1473,6 +1571,20 @@ internal class MediaPanelView(
             }
         }
 
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int, payloads: MutableList<Any>) {
+            if (payloads.isNotEmpty() && payloads.all { it === PAYLOAD_LOOK }) {
+                when (holder) {
+                    is HeaderHolder -> {
+                        holder.label.setTextColor(look.quiet)
+                        look.shadowed(holder.label)
+                    }
+                    is EmojiHolder -> holder.applyLook()
+                }
+                return
+            }
+            super.onBindViewHolder(holder, position, payloads)
+        }
+
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
             when (val item = emojiItems[position]) {
                 is EmojiRowItem.Header -> {
@@ -1509,6 +1621,18 @@ internal class MediaPanelView(
         }
 
         init {
+            label.isFocusable = true
+            label.setOnClickListener {
+                pickEmojiFromPanel(currentDisplayEmoji)
+            }
+            label.setOnLongClickListener {
+                if (EmojiCatalog.supportsSkinTone(currentBaseEmoji)) {
+                    showSkinTonePopup(label, currentBaseEmoji, currentDisplayEmoji)
+                } else {
+                    toggleFavoriteFromHold(label, currentDisplayEmoji)
+                }
+                true
+            }
             label.setOnTouchListener { v, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
@@ -1532,7 +1656,7 @@ internal class MediaPanelView(
                         v.isPressed = false
                         v.alpha = 1f
                         dismissMagnifier()
-                        if (wasPressed && !heldFired) pickEmojiFromPanel(currentDisplayEmoji)
+                        if (wasPressed && !heldFired) v.performClick()
                     }
                     MotionEvent.ACTION_CANCEL -> {
                         v.removeCallbacks(holdRunnable)
@@ -1543,6 +1667,11 @@ internal class MediaPanelView(
                 }
                 true
             }
+        }
+
+        fun applyLook() {
+            label.textSize = activeEmojiSizeSp * fit.glyph
+            label.typeface = activeEmojiTypeface
         }
 
         fun bind(baseEmoji: String, displayEmoji: String) {
@@ -1585,6 +1714,14 @@ internal class MediaPanelView(
             return GifViewHolder(container, iv)
         }
 
+        override fun onBindViewHolder(holder: GifViewHolder, position: Int, payloads: MutableList<Any>) {
+            if (payloads.isNotEmpty() && payloads.all { it === PAYLOAD_LOOK }) {
+                holder.applyLook()
+                return
+            }
+            super.onBindViewHolder(holder, position, payloads)
+        }
+
         override fun onBindViewHolder(holder: GifViewHolder, position: Int) {
             holder.bind(gifItems[position])
         }
@@ -1611,9 +1748,13 @@ internal class MediaPanelView(
             container.background = bgDrawable
         }
 
+        fun applyLook() {
+            bgDrawable.setColor(look.panel)
+        }
+
         fun bind(item: GifItem) {
             stopAnimation()
-            bgDrawable.setColor(look.panel)
+            applyLook()
             val preview = item.previewWebp ?: item.previewGif ?: item.shareWebp ?: item.shareGif
             val colWidth = maxOf(dp(120), (gifRecycler.width - dp(24)) / 2)
             val maxH = if (searchOpen) dp(92) else dp(136)
@@ -1698,6 +1839,7 @@ internal class MediaPanelView(
     }
 
     companion object {
+        private val PAYLOAD_LOOK = Any()
         private const val KEY_RECENTS = "recent_emojis"
         private const val MAX_RECENTS = 32
         private const val GIF_SEARCH_DEBOUNCE_MS = 350L
@@ -1706,6 +1848,17 @@ internal class MediaPanelView(
         private const val MAGNIFIER_WIDTH_DP = 64
         private const val MAGNIFIER_HEIGHT_DP = 64
         private const val MAGNIFIER_TEXT_SP = 44f
+
+        internal fun isSafeGifShareUrl(rawUrl: String?): Boolean {
+            if (rawUrl.isNullOrBlank()) return false
+            val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false
+            if (!"https".equals(uri.scheme, ignoreCase = true)) return false
+            if (uri.rawUserInfo != null) return false
+            if (uri.port != -1 && uri.port != 443) return false
+            val host = uri.host?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return false
+            return host == "giphy.com" || host.endsWith(".giphy.com") ||
+                host == "klipy.com" || host.endsWith(".klipy.com")
+        }
 
         internal fun selectShareVariant(item: GifItem, acceptedMimeTypes: List<String>): GifVariant? {
             if (acceptedMimeTypes.isEmpty()) return null

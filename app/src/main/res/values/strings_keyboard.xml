@@ -6,7 +6,9 @@
     <string name="keyboard_cancel_dictation">Cancel dictation</string>
     <string name="keyboard_finish_dictation">Finish dictation</string>
     <string name="keyboard_transcribing">Transcribing</string>
+    <string name="keyboard_transcribing_progress">Transcribing…</string>
     <string name="keyboard_structuring">Structuring</string>
+    <string name="keyboard_structuring_progress">Structuring…</string>
     <string name="keyboard_recording">Recording</string>
     <string name="keyboard_literal">“%1$s”</string>
     <string name="keyboard_keep">Keep %1$s</string>
@@ -105,6 +107,8 @@
     <string name="clipboard_pin">Pin</string>
     <string name="clipboard_unpin">Unpin</string>
     <string name="clipboard_delete">Delete</string>
+    <string name="clipboard_expand">Expand clip</string>
+    <string name="clipboard_collapse">Collapse clip</string>
 
     <!-- Edit pad -->
     <string name="edit_pad_select">Select</string>
