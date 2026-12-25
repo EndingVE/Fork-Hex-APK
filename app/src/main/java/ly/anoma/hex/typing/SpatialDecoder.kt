@@ -37,23 +37,25 @@ internal class SpatialDecoder(val model: TypingModel) {
     class Tap(val cost: DoubleArray, val choices: IntArray, val belowLetters: Boolean, val missedSpaceCost: Double,
               val spaceCost: Double = Double.POSITIVE_INFINITY)
     data class Reading(val text: String, val cost: Double, val frequency: Int)
-    data class Decision(val replace: String?, val readings: List<Reading>)
+    data class Decision(val replace: String?, val readings: List<Reading>, val language: String = "")
     // Google Books English has richer word pairs; these are the shared iOS R1 weights.
     private val lmWeight = if (model.language == "en") 1.5 else 1.25
     // Spanish's many one- and two-letter words ("a", "es", "va") make a letter read as a space too
-    // cheap a split ("vaxes" -> "va es"): there, only a tap below the letters is one.
-    private val spaceTapCost = if (model.language == "es") Double.POSITIVE_INFINITY else 5.0
+    // cheap a split ("vaxes" -> "va es"); calibrated at 7.5 so genuine missed-space bottom-row taps
+    // ("enbcasa" -> "en casa") recover without flooding false splits.
+    private val spaceTapCost = if (model.language == "es") 7.5 else 5.0
     fun score(grid: KeyGrid, x: Double, y: Double): Tap {
         val costs = DoubleArray(model.alphabet + 1) { Double.POSITIVE_INFINITY }
         val sy = grid.verticalSpread
         var min = Double.POSITIVE_INFINITY
         for ((c, p) in grid.centres) {
-            val code = model.code(c)
+            val direct = model.code(c)
+            val code = if (direct != 0) direct else model.code(TypingModel.foldBaseChar(c))
             if (code == 0) continue
             val dx = (x - p.x) / (grid.pitchX * .29)
             val dy = (y - p.y) / sy
-            val d = .5 * (dx * dx + dy * dy)
-            costs[code] = d
+            val d = .5 * (dx * dx + dy * dy) + if (direct != 0) 0.0 else ACCENT_COST
+            if (d < costs[code]) costs[code] = d
             if (d < min) min = d
         }
         // An accented letter also comes from its base letter's key, even when it has a key of its
@@ -242,29 +244,28 @@ internal class SpatialDecoder(val model: TypingModel) {
                 learnedBonus(text)), model.frequencyCost(w)))
         }
         // A learned spelling absent from the bundled lexicon can still be what the taps meant. Score
-        // spatial distance across all matching-length learned words before taking the best 12,
-        // skipping demoted entries and words already proposed by the model.
+        // spatial distance across matching-length and 1-edit Damerau-Levenshtein learned words
+        // (len-1..len+1) before taking the best 12, skipping demoted entries and model readings.
         val seenModelWords = readings.mapTo(HashSet(readings.size)) { it.text.lowercase() }
-        learned?.wordsOfLength(model.language, typed.length).orEmpty().asSequence()
-            .filter { (w, _) ->
+        val learnedCandidates = ArrayList<Triple<String, Int, Double>>()
+        for (len in maxOf(2, typed.length - 1)..minOf(TypingWord.MAX_LENGTH, typed.length + 1)) {
+            learned?.wordsOfLength(model.language, len).orEmpty().forEach { (w, count) ->
                 val lower = w.lowercase()
-                !w.equals(typed, ignoreCase = true) &&
-                    lower !in seenModelWords &&
-                    learned?.isDemoted(model.language, lower) != true &&
-                    w.all { model.code(it.lowercaseChar()) != 0 }
+                if (w.equals(typed, ignoreCase = true) ||
+                    lower in seenModelWords ||
+                    learned?.isDemoted(model.language, lower) == true ||
+                    w.any { model.code(it.lowercaseChar()) == 0 }
+                ) return@forEach
+                val spatial = scoreLearnedCandidate(typed, lower, taps) ?: return@forEach
+                if (spatial.isFinite()) learnedCandidates.add(Triple(w, count, spatial))
             }
-            .mapNotNull { (w, count) ->
-                var spatial = 0.0
-                for (i in w.indices) spatial += taps[i].cost[model.code(w[i].lowercaseChar())]
-                if (spatial.isFinite()) Triple(w, count, spatial) else null
-            }
-            .sortedBy { it.third }
-            .take(12)
-            .forEach { (w, count, spatial) ->
-                val bonus = learnedBonus(w)
-                val language = USER_WORD_COST - bonus
-                readings.add(Reading(w, spatial + lmWeight * language, (USER_WORD_COST * 8 - count).toInt().coerceAtLeast(1)))
-            }
+        }
+        learnedCandidates.sortBy { it.third }
+        for ((w, count, spatial) in learnedCandidates.take(12)) {
+            val bonus = learnedBonus(w)
+            val language = USER_WORD_COST - bonus
+            readings.add(Reading(w, spatial + lmWeight * language, (USER_WORD_COST * 8 - count).toInt().coerceAtLeast(1)))
+        }
         if (personal != null) for ((w, spatial) in search(taps, 0, taps.size, 1, swears, previous, personal).sortedWith(spatialOrder).take(3))
             if (w != yours) readings.add(Reading(personal.text(w), spatial + lmWeight * USER_WORD_COST, (USER_WORD_COST * 8).toInt()))
         if (taps.size >= 3) {
@@ -305,7 +306,7 @@ internal class SpatialDecoder(val model: TypingModel) {
         val best = readings.firstOrNull()
         // A listed rare word takes a one-word fix as a spelling nobody knows does, but is split into
         // words only as a known word is.
-        val margin = if (best == null || !knownLiteral || foldAccents(best.text.lowercase()) == foldAccents(typed) ||
+        val margin = if (best == null || !knownLiteral || sameBaseLetters(typed, best.text.lowercase()) ||
             (listed != null && ' ' !in best.text)) 2.0 else 7.0
         var replace = if (best != null && cost - best.cost >= margin) best.text else null
         var shown = readings.asSequence().filter { it.cost < cost && !it.text.equals(typed, ignoreCase = true) }
@@ -325,7 +326,7 @@ internal class SpatialDecoder(val model: TypingModel) {
             }
         }
         if (best == null && replace == null) return none
-        return Decision(replace, shown.take(3))
+        return Decision(replace, shown.take(3), model.language)
     }
 
     // What a missed space can still make of taps nothing else read (iOS missedSpaceReading): the
@@ -429,6 +430,114 @@ internal class SpatialDecoder(val model: TypingModel) {
         // A space tap reads as a letter only within about the bar's top fifth.
         const val MERGE_REACH = 3.0
         const val USER_WORD_COST = 11.0
+        private val protectedTildePairs = setOf(
+            "ano" to "año", "año" to "ano",
+            "pena" to "peña", "peña" to "pena",
+            "seno" to "seño", "seño" to "seno",
+            "cana" to "caña", "caña" to "cana",
+        )
     }
-    private fun foldAccents(s: String) = Normalizer.normalize(s, Normalizer.Form.NFD).filter { it !in '\u0300'..'\u0308' || it == '\u0303' }
+
+    // Scores a learned word against the taps when it is within 1 Damerau-Levenshtein edit of typed.
+    private fun scoreLearnedCandidate(typed: String, candidate: String, taps: List<Tap>): Double? {
+        val n = typed.length
+        val m = candidate.length
+        if (n == m) {
+            var diff = -1
+            var diffCount = 0
+            for (i in 0 until n) {
+                if (typed[i] != candidate[i]) {
+                    if (diff < 0) diff = i
+                    diffCount++
+                }
+            }
+            if (diffCount == 0) return null
+            if (diffCount == 2 && diff + 1 < n && typed[diff] == candidate[diff + 1] && typed[diff + 1] == candidate[diff]) {
+                var sum = 0.0
+                for (i in 0 until n) {
+                    sum += if (i == diff) {
+                        val a = taps[i].cost[model.code(candidate[i + 1])]
+                        val b = taps[i + 1].cost[model.code(candidate[i])]
+                        if (!a.isFinite() || !b.isFinite()) return null
+                        a + b + 5.0
+                    } else if (i == diff + 1) {
+                        continue
+                    } else {
+                        val c = taps[i].cost[model.code(candidate[i])]
+                        if (!c.isFinite()) return null
+                        c
+                    }
+                }
+                return sum
+            }
+            var exactTapSum = 0.0
+            var allFinite = true
+            for (i in 0 until n) {
+                val c = taps[i].cost[model.code(candidate[i])]
+                if (!c.isFinite()) { allFinite = false; break }
+                exactTapSum += c
+            }
+            if (allFinite) return exactTapSum
+            if (diffCount == 1) {
+                var sum = EDIT_COST
+                for (i in 0 until n) {
+                    if (i == diff) continue
+                    val c = taps[i].cost[model.code(candidate[i])]
+                    if (!c.isFinite()) return null
+                    sum += c
+                }
+                return sum
+            }
+            return null
+        }
+        if (m == n + 1) {
+            // One character omitted in typed (insertion into typed to reach candidate).
+            var i = 0
+            var j = 0
+            var skipped = false
+            var sum = EDIT_COST
+            while (i < n && j < m) {
+                if (typed[i] == candidate[j]) {
+                    val c = taps[i].cost[model.code(candidate[j])]
+                    if (!c.isFinite()) return null
+                    sum += c
+                    i++
+                    j++
+                } else if (!skipped) {
+                    skipped = true
+                    j++
+                } else return null
+            }
+            return sum
+        }
+        if (m == n - 1) {
+            // One extra character in typed (deletion from typed to reach candidate).
+            var i = 0
+            var j = 0
+            var skipped = false
+            var sum = EDIT_COST
+            while (i < n && j < m) {
+                if (typed[i] == candidate[j]) {
+                    val c = taps[i].cost[model.code(candidate[j])]
+                    if (!c.isFinite()) return null
+                    sum += c
+                    i++
+                    j++
+                } else if (!skipped) {
+                    skipped = true
+                    i++
+                } else return null
+            }
+            return sum
+        }
+        return null
+    }
+
+    private fun sameBaseLetters(typed: String, candidate: String): Boolean {
+        if (typed == candidate) return true
+        if ((typed to candidate) in protectedTildePairs) return false
+        return foldAccents(typed) == foldAccents(candidate)
+    }
+
+    private fun foldAccents(s: String) = Normalizer.normalize(s, Normalizer.Form.NFD).filter { it !in '\u0300'..'\u036f' }
 }

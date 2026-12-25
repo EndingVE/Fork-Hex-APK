@@ -132,4 +132,13 @@ class SpatialHeightTest {
             assertTrue(shorter.pitchY < reference.pitchY && reference.pitchY < taller.pitchY)
         }
     }
+
+    @Test fun spanishBottomRowMissedSpaceIsActiveWithCalibratedCost() {
+        val decoder = SpatialDecoder(model("es"))
+        val reference = plane("es", 1.0).grid
+        val b = reference.centres.getValue('b')
+        val tap = decoder.score(reference, b.x, b.y)
+        assertTrue("Spanish spaceTapCost should be finite on bottom row above space bar", tap.spaceCost.isFinite())
+        assertTrue("Spanish spaceTapCost should be >= 7.5, was ${tap.spaceCost}", tap.spaceCost >= 7.5)
+    }
 }

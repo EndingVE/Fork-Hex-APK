@@ -289,6 +289,13 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
     }
     companion object {
         private const val UNCOUNTED = 256
+        /** Returns the lowercase base letter for an accented/extended character (e.g. 'ñ' -> 'n'). */
+        internal fun foldBaseChar(c: Char): Char {
+            val lower = c.lowercaseChar()
+            if (lower.code < 128) return lower
+            val nfd = java.text.Normalizer.normalize(lower.toString(), java.text.Normalizer.Form.NFD)
+            return nfd.firstOrNull { it !in '\u0300'..'\u036f' }?.lowercaseChar() ?: lower
+        }
         private fun mapped(channel: FileChannel, offset: Long, size: Long): ByteBuffer {
             require(size in 1L..32_000_000L)
             return channel.map(FileChannel.MapMode.READ_ONLY, offset, size).order(ByteOrder.LITTLE_ENDIAN)
