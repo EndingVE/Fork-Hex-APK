@@ -17,4 +17,23 @@
     <string name="keyboard_onehanded_expand">Full keyboard</string>
     <string name="keyboard_onehanded_edit_pad">Cursor editor</string>
     <string name="keyboard_onehanded_clipboard">Clipboard</string>
+    <string name="ai_bar_action_continue">Continue</string>
+    <string name="ai_bar_action_bullets">Bullets</string>
+    <string name="ai_bar_action_expand">Expand</string>
+    <string name="ai_bar_action_smart_reply">Reply</string>
+    <string name="ai_bar_action_custom">+ Prompt</string>
+    <string name="ai_bar_lang_picker">Language</string>
+    <string name="ai_bar_cancel">Cancel AI request</string>
+    <string name="ai_bar_apply">Apply</string>
+    <string name="ai_bar_reroll">Another</string>
+    <string name="ai_bar_discard">Discard</string>
+    <string name="ai_bar_undo_count">Undo (%1$d)</string>
+    <string name="ai_bar_writing_words">Writing… %1$d words</string>
+    <string name="ai_bar_err_selection_unreadable">Couldn\'t read selection</string>
+    <string name="ai_bar_err_keystore_locked">Unlock device to use AI</string>
+    <string name="ai_bar_err_keystore_invalidated">Re-save your API key</string>
+    <string name="ai_bar_err_forbidden">Access denied</string>
+    <string name="ai_bar_err_model_not_found">Model not found</string>
+    <string name="ai_bar_err_server">Server error</string>
+    <string name="ai_bar_err_rate_wait">Rate limited (%1$ds)</string>
 </resources>

@@ -17,4 +17,23 @@
     <string name="keyboard_onehanded_expand">Teclado completo</string>
     <string name="keyboard_onehanded_edit_pad">Editor de cursor</string>
     <string name="keyboard_onehanded_clipboard">Portapapeles</string>
+    <string name="ai_bar_action_continue">Continuar</string>
+    <string name="ai_bar_action_bullets">Viñetas</string>
+    <string name="ai_bar_action_expand">Expandir</string>
+    <string name="ai_bar_action_smart_reply">Responder</string>
+    <string name="ai_bar_action_custom">+ Instrucción</string>
+    <string name="ai_bar_lang_picker">Idioma</string>
+    <string name="ai_bar_cancel">Cancelar solicitud de IA</string>
+    <string name="ai_bar_apply">Aplicar</string>
+    <string name="ai_bar_reroll">Otra vez</string>
+    <string name="ai_bar_discard">Descartar</string>
+    <string name="ai_bar_undo_count">Deshacer (%1$d)</string>
+    <string name="ai_bar_writing_words">Escribiendo… %1$d palabras</string>
+    <string name="ai_bar_err_selection_unreadable">No se pudo leer la selección</string>
+    <string name="ai_bar_err_keystore_locked">Desbloquea el dispositivo para usar IA</string>
+    <string name="ai_bar_err_keystore_invalidated">Vuelve a guardar tu API key</string>
+    <string name="ai_bar_err_forbidden">Acceso denegado</string>
+    <string name="ai_bar_err_model_not_found">Modelo no encontrado</string>
+    <string name="ai_bar_err_server">Error del servidor</string>
+    <string name="ai_bar_err_rate_wait">Límite temporal (%1$ds)</string>
 </resources>
