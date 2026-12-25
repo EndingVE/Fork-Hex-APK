@@ -18,6 +18,11 @@ internal object SpokenLists {
         return if (text.isEmpty()) text else listing(breaking(text, table), table)
     }
 
+    fun breaking(text: String, language: String?): String {
+        val table = Table.forLanguage(language) ?: return text
+        return if (text.isEmpty()) text else breaking(text, table)
+    }
+
     private class Token(val text: String, val isWord: Boolean, val folded: String)
 
     /** Lowercased, accents and "ñ" folded: "Viñeta" reads "vineta". */
@@ -351,7 +356,7 @@ internal object SpokenLists {
                 breaks = phrases("new paragraph" to "\n\n", "new line" to "\n", "line break" to "\n"),
                 determiners = words("a an the this that these those my your his her its our their one another every each " +
                     "any some no to of in on with for at by from silver magic rubber plastic stray whole entire"),
-                breakFollowers = words("of items item is was are were has had will would that which for from cook cooks " +
+                breakFollowers = words("of items item was are were has had would which cook cooks " +
                     "worker workers manager managers up breaks"),
                 connectors = words("and then also plus"),
                 alternatives = words("or"),
@@ -383,7 +388,7 @@ internal object SpokenLists {
                 breaks = phrases("nuevo parrafo" to "\n\n", "nueva linea" to "\n", "salto de linea" to "\n"),
                 determiners = words("un una el la los las este esta estos estas ese esa eso mi mis tu tus su sus nuestra " +
                     "nuestro otra otro cada de del con en para por al a"),
-                breakFollowers = words("de del es fue que para y"),
+                breakFollowers = words("de del"),
                 connectors = words("y e luego despues tambien ademas"),
                 alternatives = words("o u"),
                 ordinals = mapOf("primero" to 1, "primera" to 1, "primeramente" to 1, "segundo" to 2, "segunda" to 2,
@@ -402,7 +407,7 @@ internal object SpokenLists {
                     "siete" to 7, "ocho" to 8, "nueve" to 9, "diez" to 10),
                 keywords = words("numero paso punto item"),
                 bullets = phrases("siguiente vineta" to false, "siguiente elemento" to false, "vineta" to false,
-                    "bullet" to false, "guion medio" to true, "guion" to true, "item" to false, "punto" to true),
+                    "bullet" to false, "guion medio" to true, "guion" to true, "item" to false),
                 bulletFollowers = words("de del es fue que y en final aparte seguido coma clave medio muerto fuerte debil critico"),
             )
         }

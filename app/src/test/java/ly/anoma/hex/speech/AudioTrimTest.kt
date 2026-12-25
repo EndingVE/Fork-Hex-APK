@@ -81,4 +81,50 @@ class AudioTrimTest {
         assertTrue(!AudioTrim.isVoicedWindow(131L * 131L * window, window))
         assertTrue(AudioTrim.isVoicedWindow(148L * 148L * window, window))
     }
+
+    @Test fun immediateNormalVolumeSpeechIsNotKilledByNoiseFloorCap() {
+        assertEquals(90_000.0, VoiceActivityTracker.MAX_NOISE_FLOOR_POWER, 0.0)
+        val rate = 16_000
+        val pcm = pcm(3)
+        // Speech starts at t = 0..200 ms with moderate amplitude 700 (power 490_000).
+        // Under the old 360_000 floor cap (threshold 1_440_000), this entire utterance vanished.
+        speak(pcm, 0, rate * 2, amplitude = 700)
+        val tracker = VoiceActivityTracker(rate)
+        tracker.accept(pcm, 0, pcm.size)
+        val trimmed = tracker.finish(pcm.size)
+        assertTrue("Expected immediate speech to be detected", tracker.heardVoice)
+        assertTrue("Expected non-empty trimmed range", !trimmed.isEmpty())
+        assertEquals(0, trimmed.first)
+        assertTrue("Expected noise floor capped at MAX_NOISE_FLOOR_POWER", tracker.noiseFloorPower <= VoiceActivityTracker.MAX_NOISE_FLOOR_POWER)
+    }
+
+    @Test fun silentPostCalibrationWindowsDriftNoiseFloorOnlyDownward() {
+        val rate = 16_000
+        val window = rate * 20 / 1000
+        val tracker = VoiceActivityTracker(rate)
+        // Calibrate with moderate background noise (amplitude 250 -> power 62_500).
+        val noisy = ShortArray(window * VoiceActivityTracker.CALIBRATION_WINDOW_COUNT) { 250 }
+        tracker.accept(noisy, 0, noisy.size)
+        assertTrue(tracker.isCalibrated)
+        val initialFloor = tracker.noiseFloorPower
+        assertTrue(initialFloor > 50_000.0)
+
+        // Post-calibration quiet windows (amplitude 20 -> power 400) lower the floor smoothly.
+        val quiet = ShortArray(window * 10) { 20 }
+        tracker.accept(quiet, 0, quiet.size)
+        assertTrue(
+            "Expected floor (${tracker.noiseFloorPower}) to drop below initial ($initialFloor)",
+            tracker.noiseFloorPower < initialFloor,
+        )
+        assertTrue(tracker.voiceThresholdPower >= AudioTrim.VOICE_THRESHOLD_POWER)
+
+        // Slightly louder non-voiced sub-threshold window must NOT raise the floor back up.
+        val loweredFloor = tracker.noiseFloorPower
+        val subThreshold = ShortArray(window * 3) { 240 }
+        tracker.accept(subThreshold, 0, subThreshold.size)
+        assertTrue(
+            "Expected floor (${tracker.noiseFloorPower}) not to rise above $loweredFloor",
+            tracker.noiseFloorPower <= loweredFloor,
+        )
+    }
 }

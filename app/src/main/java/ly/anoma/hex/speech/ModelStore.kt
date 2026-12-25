@@ -5,11 +5,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.io.IOException
+import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -89,7 +91,7 @@ internal object ModelStore {
 
     internal class DownloadJob(
         val cancelled: AtomicBoolean = AtomicBoolean(false),
-        @Volatile var connection: HttpsURLConnection? = null,
+        @Volatile var connection: HttpURLConnection? = null,
         @Volatile var thread: Thread? = null,
     )
 
@@ -97,6 +99,9 @@ internal object ModelStore {
     private val modelLocks = SpeechModel.entries.associateWith { Any() }
     private val activeJobs = ConcurrentHashMap<SpeechModel, DownloadJob>()
     private val deletingModels = ConcurrentHashMap.newKeySet<SpeechModel>()
+    private val installedCache = ConcurrentHashMap<SpeechModel, Boolean>()
+    @Volatile
+    private var cachedBaseDir: File? = null
     private val deleteExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "Hex model delete").apply { isDaemon = true }
     }
@@ -166,22 +171,84 @@ internal object ModelStore {
         }
     }
 
-    fun installed(context: Context): File? = whisperSmallFile(context.noBackupFilesDir)
-    fun whisperSmallFile(context: Context): File? = whisperSmallFile(context.noBackupFilesDir)
-    fun orukeetDir(context: Context): File? = orukeetDir(context.noBackupFilesDir)
-    fun cohereNanoFile(context: Context): File? = cohereNanoFile(context.noBackupFilesDir)
-    fun isInstalled(context: Context, model: SpeechModel): Boolean = isInstalled(context.noBackupFilesDir, model)
+    internal fun cleanupPartialFiles(baseDir: File, model: SpeechModel) {
+        val targetDir = modelDir(baseDir, model)
+        if (!targetDir.isDirectory) return
+        for (spec in specsFor(model)) {
+            File(targetDir, "${spec.name}.part").delete()
+        }
+        if (model == SpeechModel.WhisperSmall) {
+            File(targetDir, "whisper-small.part").delete()
+        } else if (model.downloadable) {
+            targetDir.listFiles { file -> file.isFile && file.name.endsWith(".part") }
+                ?.forEach { it.delete() }
+        }
+    }
+
+    internal fun isAllowedUrl(target: URL): Boolean {
+        val host = target.host.lowercase(Locale.ROOT)
+        return target.protocol == "https" &&
+            target.userInfo == null &&
+            target.port in listOf(-1, 443) &&
+            (host == "huggingface.co" || host.endsWith(".cdn.hf.co") || host == "cas-bridge.xethub.hf.co")
+    }
+
+    fun installed(context: Context): File? = whisperSmallFile(context.noBackupFilesDir.also { cachedBaseDir = it })
+    fun whisperSmallFile(context: Context): File? = whisperSmallFile(context.noBackupFilesDir.also { cachedBaseDir = it })
+    fun orukeetDir(context: Context): File? = orukeetDir(context.noBackupFilesDir.also { cachedBaseDir = it })
+    fun cohereNanoFile(context: Context): File? = cohereNanoFile(context.noBackupFilesDir.also { cachedBaseDir = it })
+    fun isInstalled(context: Context, model: SpeechModel): Boolean {
+        val baseDir = context.noBackupFilesDir
+        cachedBaseDir = baseDir
+        return isInstalled(baseDir, model).also { installed ->
+            if (model.downloadable) installedCache[model] = installed
+        }
+    }
+
+    /** In-memory installation check backed by [states]; inspects disk at most once and caches it. */
+    fun isInstalledCached(model: SpeechModel): Boolean {
+        if (!model.downloadable) return true
+        val state = progress.value[model]
+        if (state == State.Ready) {
+            installedCache[model] = true
+            return true
+        }
+        if (state is State.Loading || state == State.Retry) return false
+        installedCache[model]?.let { return it }
+        val baseDir = cachedBaseDir ?: return false
+        val installed = isInstalled(baseDir, model)
+        installedCache[model] = installed
+        if (installed) {
+            synchronized(stateLock) {
+                if (progress.value[model] == State.Available) {
+                    progress.value = progress.value.toMutableMap().apply { put(model, State.Ready) }
+                }
+            }
+        }
+        return installed
+    }
+
+    internal fun resetCacheForTest(baseDir: File? = null) {
+        synchronized(stateLock) {
+            installedCache.clear()
+            cachedBaseDir = baseDir
+            progress.value = initialStates()
+        }
+    }
 
     fun refresh(context: Context) {
         val baseDir = context.noBackupFilesDir
+        cachedBaseDir = baseDir
         synchronized(stateLock) {
             val next = progress.value.toMutableMap()
             for (model in SpeechModel.entries) {
                 if (!model.downloadable) {
                     next[model] = State.Ready
                 } else if (!activeJobs.containsKey(model)) {
+                    val installed = isInstalled(baseDir, model)
+                    installedCache[model] = installed
                     next[model] = when {
-                        isInstalled(baseDir, model) -> State.Ready
+                        installed -> State.Ready
                         next[model] == State.Retry -> State.Retry
                         else -> State.Available
                     }
@@ -232,6 +299,8 @@ internal object ModelStore {
     internal fun completeJobIfActive(model: SpeechModel, job: DownloadJob, result: State): Boolean =
         synchronized(stateLock) {
             if (activeJobs[model] === job) {
+                if (result == State.Ready) installedCache[model] = true
+                else if (result == State.Available) installedCache[model] = false
                 progress.value = progress.value.toMutableMap().apply { put(model, result) }
                 activeJobs.remove(model, job)
                 true
@@ -289,25 +358,37 @@ internal object ModelStore {
             val prefs = SpeechPreferences(app)
             val activeBefore = prefs.effectiveSpeechModel(app)
             val explicitBefore = prefs.speechModel
-            deleteFiles(app.noBackupFilesDir, model)
-            val whisperInstalled = isInstalled(app, SpeechModel.WhisperSmall)
-            val orukeetInstalled = isInstalled(app, SpeechModel.Orukeet)
-            val cohereNanoInstalled = isInstalled(app, SpeechModel.CohereNano)
-            if (activeBefore == model || explicitBefore == model) {
-                prefs.speechModel = SpeechModelRouter.fallbackAfterDelete(
-                    deleted = model,
-                    active = model,
-                    whisperSmallInstalled = whisperInstalled,
-                    orukeetInstalled = orukeetInstalled,
-                    cohereNanoInstalled = cohereNanoInstalled,
-                )
-            }
+            deleteFilesAndFallback(app.noBackupFilesDir, prefs, model, activeBefore, explicitBefore)
             synchronized(stateLock) {
+                installedCache[model] = false
                 if (cancelledJob != null && activeJobs[model] === cancelledJob) {
                     activeJobs.remove(model, cancelledJob)
                 }
                 progress.value = progress.value.toMutableMap().apply { put(model, State.Available) }
             }
+        }
+    }
+
+    internal fun deleteFilesAndFallback(
+        baseDir: File,
+        prefs: SpeechPreferences,
+        model: SpeechModel,
+        activeBefore: SpeechModel,
+        explicitBefore: SpeechModel?,
+    ) {
+        deleteFiles(baseDir, model)
+        installedCache[model] = false
+        val whisperInstalled = isInstalled(baseDir, SpeechModel.WhisperSmall)
+        val orukeetInstalled = isInstalled(baseDir, SpeechModel.Orukeet)
+        val cohereNanoInstalled = isInstalled(baseDir, SpeechModel.CohereNano)
+        if (activeBefore == model || explicitBefore == model) {
+            prefs.speechModel = SpeechModelRouter.fallbackAfterDelete(
+                deleted = model,
+                active = model,
+                whisperSmallInstalled = whisperInstalled,
+                orukeetInstalled = orukeetInstalled,
+                cohereNanoInstalled = cohereNanoInstalled,
+            )
         }
     }
 
@@ -319,16 +400,32 @@ internal object ModelStore {
         }
     }
 
-    private fun runDownload(baseDir: File, model: SpeechModel, job: DownloadJob): State {
-        if (job.cancelled.get()) return if (isInstalled(baseDir, model)) State.Ready else State.Available
-        val specs = specsFor(model)
+    internal fun runDownload(
+        baseDir: File,
+        model: SpeechModel,
+        job: DownloadJob,
+        specsOverride: List<ModelFileSpec>? = null,
+        connector: (String, DownloadJob) -> HttpURLConnection = ::connect,
+    ): State {
+        val specs = specsOverride ?: specsFor(model)
+        val installedNow = {
+            if (specsOverride == null) isInstalled(baseDir, model)
+            else filesPresent(modelDir(baseDir, model), specsOverride)
+        }
+        if (job.cancelled.get()) {
+            cleanupPartialFiles(baseDir, model)
+            return if (installedNow()) State.Ready else State.Available
+        }
         val targetDir = modelDir(baseDir, model)
         if (!targetDir.exists() && !targetDir.mkdirs()) return State.Retry
         val totalBytes = specs.sumOf { it.size }
         var completedBytes = 0L
         val toDownload = ArrayList<ModelFileSpec>(specs.size)
         for (spec in specs) {
-            if (job.cancelled.get()) return if (isInstalled(baseDir, model)) State.Ready else State.Available
+            if (job.cancelled.get()) {
+                cleanupPartialFiles(baseDir, model)
+                return if (installedNow()) State.Ready else State.Available
+            }
             val file = File(targetDir, spec.name)
             if (file.isFile && file.length() == spec.size && sha256File(file) == spec.sha256) {
                 completedBytes += spec.size
@@ -344,58 +441,70 @@ internal object ModelStore {
         var lastPercent = ((completedBytes * 100L) / totalBytes).toInt().coerceIn(0, 99)
         updateState(model, State.Loading(lastPercent))
 
-        for (spec in toDownload) {
-            if (job.cancelled.get()) return if (isInstalled(baseDir, model)) State.Ready else State.Available
-            val dest = File(targetDir, spec.name)
-            val part = File(targetDir, "${spec.name}.part")
-            part.delete()
-            try {
-                val connection = connect(spec.url, job)
-                job.connection = connection
-                try {
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    var fileTotal = 0L
-                    connection.inputStream.use { input ->
-                        part.outputStream().use { output ->
-                            val buffer = ByteArray(128 * 1024)
-                            while (true) {
-                                if (job.cancelled.get()) {
-                                    return if (isInstalled(baseDir, model)) State.Ready else State.Available
-                                }
-                                val count = input.read(buffer)
-                                if (count == -1) break
-                                fileTotal += count
-                                check(fileTotal <= spec.size)
-                                digest.update(buffer, 0, count)
-                                output.write(buffer, 0, count)
-                                val pct = (((completedBytes + fileTotal) * 100L) / totalBytes).toInt().coerceIn(0, 99)
-                                if (pct != lastPercent) {
-                                    lastPercent = pct
-                                    updateState(model, State.Loading(pct))
-                                }
-                            }
-                            output.fd.sync()
-                        }
-                    }
-                    if (job.cancelled.get()) return if (isInstalled(baseDir, model)) State.Ready else State.Available
-                    check(fileTotal == spec.size && digestHex(digest.digest()) == spec.sha256)
-                    moveReplacing(part, dest)
-                    completedBytes += spec.size
-                } finally {
-                    job.connection = null
-                    connection.disconnect()
+        var succeeded = false
+        try {
+            for (spec in toDownload) {
+                if (job.cancelled.get()) {
+                    return if (installedNow()) State.Ready else State.Available
                 }
-            } catch (_: Exception) {
-                return if (job.cancelled.get()) {
-                    if (isInstalled(baseDir, model)) State.Ready else State.Available
-                } else {
-                    State.Retry
-                }
-            } finally {
+                val dest = File(targetDir, spec.name)
+                val part = File(targetDir, "${spec.name}.part")
                 part.delete()
+                try {
+                    val connection = connector(spec.url, job)
+                    job.connection = connection
+                    try {
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        var fileTotal = 0L
+                        connection.inputStream.use { input ->
+                            part.outputStream().use { output ->
+                                val buffer = ByteArray(128 * 1024)
+                                while (true) {
+                                    if (job.cancelled.get()) {
+                                        return if (installedNow()) State.Ready else State.Available
+                                    }
+                                    val count = input.read(buffer)
+                                    if (count == -1) break
+                                    fileTotal += count
+                                    check(fileTotal <= spec.size)
+                                    digest.update(buffer, 0, count)
+                                    output.write(buffer, 0, count)
+                                    val pct = (((completedBytes + fileTotal) * 100L) / totalBytes).toInt().coerceIn(0, 99)
+                                    if (pct != lastPercent) {
+                                        lastPercent = pct
+                                        updateState(model, State.Loading(pct))
+                                    }
+                                }
+                                output.fd.sync()
+                            }
+                        }
+                        if (job.cancelled.get()) {
+                            return if (installedNow()) State.Ready else State.Available
+                        }
+                        check(fileTotal == spec.size && digestHex(digest.digest()) == spec.sha256)
+                        moveReplacing(part, dest)
+                        completedBytes += spec.size
+                    } finally {
+                        job.connection = null
+                        connection.disconnect()
+                    }
+                } catch (_: Exception) {
+                    return if (job.cancelled.get()) {
+                        if (installedNow()) State.Ready else State.Available
+                    } else {
+                        State.Retry
+                    }
+                } finally {
+                    part.delete()
+                }
+            }
+            succeeded = installedNow()
+            return if (succeeded) State.Ready else State.Retry
+        } finally {
+            if (!succeeded) {
+                cleanupPartialFiles(baseDir, model)
             }
         }
-        return if (isInstalled(baseDir, model)) State.Ready else State.Retry
     }
 
     private fun updateState(model: SpeechModel, state: State) {
@@ -431,13 +540,7 @@ internal object ModelStore {
         var target = URL(initialUrl)
         repeat(6) {
             if (job.cancelled.get()) throw IOException("Download cancelled")
-            val host = target.host.lowercase()
-            check(
-                target.protocol == "https" &&
-                    target.userInfo == null &&
-                    target.port in listOf(-1, 443) &&
-                    (host == "huggingface.co" || host.endsWith(".cdn.hf.co") || host == "cas-bridge.xethub.hf.co"),
-            )
+            check(isAllowedUrl(target))
             val http = target.openConnection() as HttpsURLConnection
             job.connection = http
             try {

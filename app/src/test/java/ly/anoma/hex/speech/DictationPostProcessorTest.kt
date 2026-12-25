@@ -269,12 +269,17 @@ class DictationPostProcessorTest {
             SpokenText.style("Tareas:\n- y luego comprar leche.\n- además llamar a Ana.", LocalFormat.Notes, "es", alreadyCleaned = true),
         )
         assertEquals("juan@gmail.com", SpokenCleanup.symbols("juan arroba gmail punto com", "es"))
+        assertEquals("usuario juan arroba hex", SpokenCleanup.symbols("usuario juan arroba hex", "es"))
+        assertEquals(
+            "Usuario juan@hex.",
+            SpokenText.format("usuario juan arroba hex", opts(aiRewrite = false).copy(spokenPunctuation = true)),
+        )
         assertEquals("Prueba 1, 2, 3.", SpokenCleanup.counts("Prueba uno, dos, tres.", "es"))
         assertEquals("Yo quiero ir", SpokenCleanup.clean("Yo yo quiero ir", "es"))
         assertEquals("nos vemos el 14, no no, el 15", SpokenCleanup.clean("nos vemos el 14, no no, el 15", "es"))
 
         assertEquals("lista:\n1. Pan\n2. Leche", SpokenLists.format("lista, punto uno pan. punto dos leche", "es"))
-        assertEquals("lista:\n- Pan\n- Leche", SpokenLists.format("lista, punto pan. punto leche", "es"))
+        assertEquals("lista, punto pan. punto leche", SpokenLists.format("lista, punto pan. punto leche", "es"))
         assertEquals("lista:\n- Pan\n- Leche", SpokenLists.format("lista ítem pan ítem leche", "es"))
         assertEquals("lista:\n- Pan\n- Leche", SpokenLists.format("lista bullet pan bullet leche", "es"))
         assertEquals("lista:\n- Pan\n- Leche", SpokenLists.format("lista, guion medio pan. guion medio leche", "es"))
@@ -289,6 +294,66 @@ class DictationPostProcessorTest {
         assertEquals("«hola»", SpokenPunctuation.format("abrir comillas angulares hola cerrar comillas angulares", "es"))
         assertEquals("¡genial!", SpokenPunctuation.format("abrir admiración genial cerrar admiración", "es"))
         assertEquals("Dijo “hola\nmundo”.", SpokenPunctuation.format("Dijo comillas hola\nmundo comillas.", "es"))
+    }
+
+    @Test fun lineBreaksRunWithPunctuationEvenWhenListsDisabledAndHonorNarrowedFollowers() {
+        val esOpts = opts(aiRewrite = false).copy(formatLists = false, spokenPunctuation = true)
+        assertEquals(
+            "Hola,\nQué tal.",
+            SpokenText.format("hola coma nueva línea qué tal", esOpts),
+        )
+        assertEquals(
+            "Listo.\nEs importante.",
+            SpokenText.format("listo nueva línea es importante", esOpts),
+        )
+        assertEquals(
+            "Listo.\n\nPara mañana.",
+            SpokenText.format("listo nuevo párrafo para mañana", esOpts),
+        )
+        assertEquals(
+            "una nueva línea de metro",
+            SpokenLists.breaking("una nueva línea de metro", "es"),
+        )
+        val enOpts = SpeechOptions(
+            spoken = DictationLanguage.English,
+            aiRewrite = false,
+            formatLists = false,
+            spokenPunctuation = true,
+        )
+        assertEquals(
+            "Hello.\nThat works.",
+            SpokenText.format("hello new line that works", enOpts),
+        )
+        assertEquals(
+            "Done.\n\nFor tomorrow.",
+            SpokenText.format("done new paragraph for tomorrow", enOpts),
+        )
+    }
+
+    @Test fun sentenceStartsSkipOpenersAndRespectNonTitleAbbreviations() {
+        assertEquals(
+            "El Dr. García etc. y más.",
+            SpokenText.style("El Dr. garcía etc. y más", LocalFormat.Prose, "es", alreadyCleaned = true),
+        )
+        assertEquals(
+            "¿Qué tal?",
+            SpokenText.style("¿qué tal?", LocalFormat.Prose, "es", alreadyCleaned = true),
+        )
+        assertEquals(
+            "«Hola»",
+            SpokenText.style("«hola»", LocalFormat.Prose, "es", endsWithPeriod = false, alreadyCleaned = true),
+        )
+        for (opener in listOf("¿", "¡", "«", "—", "–", "“", "‘", "\"", "(", "[")) {
+            assertTrue("Expected startsSentence($opener) to be true", SpokenText.startsSentence(opener))
+        }
+        assertFalse(SpokenText.startsSentence("El etc. "))
+        assertFalse(SpokenText.startsSentence("ver pág. "))
+        assertFalse(SpokenText.startsSentence("ej. "))
+        assertTrue(SpokenText.startsSentence("Dr. "))
+        assertEquals(
+            "¿Cómo estás?",
+            SpokenText.continuing("¿Cómo estás?", "¿", "es"),
+        )
     }
 
 }

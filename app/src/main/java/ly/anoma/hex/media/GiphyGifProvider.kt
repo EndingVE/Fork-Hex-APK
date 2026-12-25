@@ -64,7 +64,7 @@ internal class GiphyGifProvider(
             ?: (row["slug"] as? String)
             ?: id
         val mediaUrl = shareGif?.url ?: shareWebp?.url ?: previewGif?.url ?: previewWebp?.url ?: return null
-        val shareUrl = stringValue(row["url"]) ?: mediaUrl
+        val shareUrl = GifUrlValidator.validatedShareUrl(stringValue(row["url"]), mediaUrl, ALLOWED_SHARE_HOSTS)
         return GifItem(id, title, previewWebp, previewGif, shareWebp, shareGif, shareUrl)
     }
 
@@ -82,6 +82,10 @@ internal class GiphyGifProvider(
             )
         }
         return null
+    }
+
+    private companion object {
+        val ALLOWED_SHARE_HOSTS = setOf("giphy.com")
     }
 }
 

@@ -5,7 +5,6 @@ import android.graphics.Typeface
 import android.graphics.fonts.Font
 import android.graphics.fonts.FontFamily
 import android.net.Uri
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import ly.anoma.hex.R
@@ -13,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.io.IOException
 import java.net.URL
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
@@ -125,6 +125,17 @@ internal object EmojiFontStore {
         val url = pack.url ?: return
         val app = context.applicationContext
         val job = DownloadJob()
+        val worker = Thread({
+            var result: State = State.Failed(app.getString(R.string.emoji_err_download_failed))
+            try {
+                synchronized(packLocks.getValue(pack)) {
+                    result = runDownload(app, pack, url, job)
+                    completeJobIfActive(pack, job, result)
+                }
+            } finally {
+                completeJobIfActive(pack, job, result)
+            }
+        }, "Hex emoji download (${pack.id})")
         synchronized(stateLock) {
             val existing = packFile(app, pack)
             if (existing != null && existing.isFile && existing.length() > 0L) {
@@ -132,21 +143,22 @@ internal object EmojiFontStore {
                 return
             }
             if (activeJobs.putIfAbsent(pack, job) != null) return
+            job.thread = worker
             updateState(pack, State.Downloading(0f))
         }
-        Thread({
-            job.thread = Thread.currentThread()
-            var result: State = State.Failed(app.getString(R.string.emoji_err_download_failed))
-            try {
-                synchronized(packLocks.getValue(pack)) {
-                    result = runDownload(app, pack, url, job)
-                }
-            } finally {
-                activeJobs.remove(pack, job)
-                updateState(pack, result)
-            }
-        }, "Hex emoji download (${pack.id})").start()
+        worker.start()
     }
+
+    private fun completeJobIfActive(pack: EmojiPack, job: DownloadJob, result: State): Boolean =
+        synchronized(stateLock) {
+            if (activeJobs[pack] === job) {
+                mutableStates.value = mutableStates.value.toMutableMap().apply { put(pack, result) }
+                activeJobs.remove(pack, job)
+                true
+            } else {
+                false
+            }
+        }
 
     fun cancelDownload(pack: EmojiPack) {
         val job = activeJobs[pack] ?: return
@@ -161,7 +173,8 @@ internal object EmojiFontStore {
             return
         }
         val app = context.applicationContext
-        activeJobs[pack]?.let { job ->
+        val cancelledJob = activeJobs[pack]
+        cancelledJob?.let { job ->
             job.cancelled.set(true)
             runCatching { job.connection?.disconnect() }
             runCatching { job.thread?.join(5_000) }
@@ -172,7 +185,12 @@ internal object EmojiFontStore {
                 target?.delete()
                 target?.let { File(it.parentFile, "${it.name}.part").delete() }
                 typefaceCache.remove(pack)
-                updateState(pack, State.NotInstalled)
+                synchronized(stateLock) {
+                    if (cancelledJob != null && activeJobs[pack] === cancelledJob) {
+                        activeJobs.remove(pack, cancelledJob)
+                    }
+                    mutableStates.value = mutableStates.value.toMutableMap().apply { put(pack, State.NotInstalled) }
+                }
             }
         }
     }
@@ -219,11 +237,7 @@ internal object EmojiFontStore {
                 return ImportResult.Error(reason)
             }
 
-            val validFont = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                runCatching { Font.Builder(temp).build() }.isSuccess
-            } else {
-                runCatching { Typeface.createFromFile(temp) }.isSuccess
-            }
+            val validFont = runCatching { Font.Builder(temp).build() }.isSuccess
             if (!validFont) {
                 return ImportResult.Error(app.getString(R.string.emoji_err_corrupt_font))
             }
@@ -298,16 +312,14 @@ internal object EmojiFontStore {
     }
 
     private fun buildTypeface(file: File): Typeface? {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val customFallback = runCatching {
-                val font = Font.Builder(file).build()
-                val family = FontFamily.Builder(font).build()
-                Typeface.CustomFallbackBuilder(family)
-                    .setSystemFallback("sans-serif")
-                    .build()
-            }.getOrNull()
-            if (customFallback != null) return customFallback
-        }
+        val customFallback = runCatching {
+            val font = Font.Builder(file).build()
+            val family = FontFamily.Builder(font).build()
+            Typeface.CustomFallbackBuilder(family)
+                .setSystemFallback("sans-serif")
+                .build()
+        }.getOrNull()
+        if (customFallback != null) return customFallback
         return runCatching { Typeface.createFromFile(file) }.getOrNull()
     }
 
@@ -336,7 +348,7 @@ internal object EmojiFontStore {
         val part = File(dir, "${dest.name}.part")
         part.delete()
         return try {
-            val conn = connect(initialUrl)
+            val conn = connect(initialUrl, job)
             job.connection = conn
             try {
                 val contentLength = conn.contentLengthLong
@@ -475,9 +487,10 @@ internal object EmojiFontStore {
         }
     }
 
-    private fun connect(initialUrl: String): HttpsURLConnection {
+    private fun connect(initialUrl: String, job: DownloadJob): HttpsURLConnection {
         var target = URL(initialUrl)
         repeat(MAX_REDIRECTS) {
+            if (job.cancelled.get()) throw IOException("Download cancelled")
             val host = target.host.lowercase(Locale.ROOT)
             check(
                 target.protocol == "https" &&
@@ -486,15 +499,21 @@ internal object EmojiFontStore {
                     host in ALLOWED_HOSTS,
             ) { "Host no permitido: $host" }
             val http = target.openConnection() as HttpsURLConnection
+            job.connection = http
             try {
+                if (job.cancelled.get()) throw IOException("Download cancelled")
                 http.instanceFollowRedirects = false
                 http.connectTimeout = CONNECT_TIMEOUT_MS
                 http.readTimeout = READ_TIMEOUT_MS
                 http.setRequestProperty("User-Agent", "HexEmojiDownloader/1")
                 http.setRequestProperty("Accept-Encoding", "identity")
                 when (http.responseCode) {
-                    200 -> return http
+                    200 -> {
+                        if (job.cancelled.get()) throw IOException("Download cancelled")
+                        return http
+                    }
                     301, 302, 303, 307, 308 -> {
+                        if (job.cancelled.get()) throw IOException("Download cancelled")
                         val location = checkNotNull(http.getHeaderField("Location")) {
                             "Redirección sin cabecera Location"
                         }
@@ -503,9 +522,11 @@ internal object EmojiFontStore {
                     else -> error("Host de fuentes no disponible (HTTP ${http.responseCode})")
                 }
             } catch (e: Exception) {
+                if (job.connection === http) job.connection = null
                 http.disconnect()
                 throw e
             }
+            if (job.connection === http) job.connection = null
             http.disconnect()
         }
         error("Demasiadas redirecciones al descargar fuente")
