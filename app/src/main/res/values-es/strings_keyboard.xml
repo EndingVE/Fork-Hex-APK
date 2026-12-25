@@ -134,6 +134,25 @@
     <string name="ai_bar_err_timeout">Tiempo agotado</string>
     <string name="ai_bar_err_network">Sin conexión</string>
 
+    <!-- Wave C1 tira, post-dictado, instrucción IA y ergonomía -->
+    <string name="strip_undo_words">Deshacer (%1$d palabras)</string>
+    <string name="strip_undo_word">Deshacer (1 palabra)</string>
+    <string name="strip_delete_slide">Borrar: %1$d palabras</string>
+    <string name="strip_delete_slide_one">Borrar: 1 palabra</string>
+    <string name="strip_cursor_mode">‹ Cursor ›</string>
+    <string name="strip_reinsert_dictation">Reinsertar</string>
+    <string name="strip_post_original">Original</string>
+    <string name="strip_post_formal">Formal</string>
+    <string name="strip_post_list">Lista</string>
+    <string name="strip_post_undo">Deshacer</string>
+    <string name="strip_word_forgotten">Se olvidó «%1$s»</string>
+    <string name="keyboard_dictation_near_limit">Quedan 10 segundos</string>
+    <string name="keyboard_ai_missing_key_notice">Agrega una API key de OpenCode Go en Ajustes</string>
+    <string name="ai_custom_prompt_hint">Instrucción para IA…</string>
+    <string name="ai_custom_prompt_empty">Escribe una instrucción primero</string>
+    <string name="ai_saved_snippet_notice">Guardado como snippet ;%1$s</string>
+    <string name="ai_saved_snippet_failed">No se pudo guardar el snippet</string>
+
     <!-- Ajustes de Hex › Teclado -->
     <string name="settings_auto_capitalisation">Mayúsculas automáticas</string>
     <string name="settings_auto_capitalisation_detail">Poner en mayúscula el inicio de las frases</string>

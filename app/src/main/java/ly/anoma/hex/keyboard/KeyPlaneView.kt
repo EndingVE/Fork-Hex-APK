@@ -104,11 +104,14 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private var deleting = false
     private var repeated = false
     private var lastSpaceLabel: String? = null
+    private var spaceBarBaseRest = look.quiet
+    private var capsLockBar: View? = null
     private val fadeSpaceRunnable = Runnable {
         val tv = spaceKey.label ?: return@Runnable
         if (!look.flat) return@Runnable
-        if (!ValueAnimator.areAnimatorsEnabled()) tv.alpha = 0f
-        else tv.animate().alpha(0f).setDuration(FlatChrome.SPACE_FADE_MS).start()
+        val targetAlpha = if (ime.engine.activeBilingualPair != null) BILINGUAL_SPACE_ALPHA else 0f
+        if (!ValueAnimator.areAnimatorsEnabled()) tv.alpha = targetAlpha
+        else tv.animate().alpha(targetAlpha).setDuration(FlatChrome.SPACE_FADE_MS).start()
     }
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private val spaceGesture = SpaceGesture(KeyboardMetrics.CURSOR_START * density, KeyboardMetrics.CURSOR_STEP * density, slop.toFloat())
@@ -209,7 +212,13 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                     val characters = spaceGesture.move(e.x, e.y, e.eventTime)
                     if (!spaceGesture.still) removeCallbacks(switchLanguage)
                     if (characters != null) {
+                        val starting = cursorSlide == null
                         (cursorSlide ?: ime.engine.cursorSlide().also { cursorSlide = it }).moveTo(characters)
+                        if (starting) {
+                            spaceKey.rest = look.accent
+                            spaceKey.label?.setTextColor(look.accent)
+                            host.showGestureBanner(context.getString(R.string.strip_cursor_mode))
+                        }
                         if (characters != lastCursorStep) {
                             lastCursorStep = characters
                             ime.hapticEngine.perform(v, KeyRole.Letter, ime.sensoryPrefs.hapticIntensity, vibrates(context, ime.feedback.haptics))
@@ -220,19 +229,44 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                     removeCallbacks(switchLanguage); val pressed = v.isPressed; v.isPressed = false
                     if (pressed && spaceGesture.up()) v.performClick()
                     if (pressed) spaceKey.typedOnLift()
+                    if (cursorSlide != null) {
+                        spaceKey.rest = spaceBarBaseRest
+                        spaceKey.label?.setTextColor(quiet)
+                        host.showGestureBanner(null)
+                    }
                     cursorSlide = null; lastCursorStep = null
                 }
-                MotionEvent.ACTION_CANCEL -> { roll.up(v); removeCallbacks(switchLanguage); v.isPressed = false; cursorSlide = null; lastCursorStep = null }
+                MotionEvent.ACTION_CANCEL -> {
+                    roll.up(v); removeCallbacks(switchLanguage); v.isPressed = false
+                    if (cursorSlide != null) {
+                        spaceKey.rest = spaceBarBaseRest
+                        spaceKey.label?.setTextColor(quiet)
+                        host.showGestureBanner(null)
+                    }
+                    cursorSlide = null; lastCursorStep = null
+                }
             }
             true
         }
         period = caps.cap(".", context.getString(R.string.keyboard_period), modifier, isModifier = true) { ime.engine.type(".") }.apply {
             role = KeyRole.Modifier
         }
-        // Held on the letters page, period offers Gboard's punctuation; on the symbol pages an ellipsis.
+        // Held on the letters page, period offers punctuation (with ¿/¡ for Spanish or TLDs for URL/Email); on symbols an ellipsis.
         typesOnLift(period, preview = { null },
-            holds = { if (current?.symbols == false) LetterFeedback.periodHolds else listOf(LetterFeedback.symbolHolds('.')) },
-            default = { if (current?.symbols == false) LetterFeedback.PERIOD_DEFAULT else 0 },
+            holds = {
+                val p = current
+                if (p != null && !p.symbols) LetterFeedback.periodHoldsFor(p.language.code, p.kind)
+                else listOf(LetterFeedback.symbolHolds('.'))
+            },
+            default = {
+                val p = current
+                if (p != null && !p.symbols) {
+                    val holds = LetterFeedback.periodHoldsFor(p.language.code, p.kind)
+                    if (holds.size == 1) 0 else LetterFeedback.PERIOD_DEFAULT
+                } else {
+                    0
+                }
+            },
             type = { option -> if (option != null) ime.engine.type(option) else period.performClick() })
         bottomSlides[period] = { ime.engine.type(".") }
         enterKey = caps.cap("", context.getString(R.string.keyboard_return), modifier, 17f, isModifier = true, click = ime.engine::enter).apply {
@@ -263,7 +297,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         }
         current = page
         hasNumberRow = numberRow
-        clearCallout(); endSlide(); grid = null; letters.clear(); caseKeys.clear(); slides.clear(); shiftIcon = null; shiftKey = null
+        clearCallout(); endSlide(); grid = null; letters.clear(); caseKeys.clear(); slides.clear(); shiftIcon = null; shiftKey = null; capsLockBar = null
         rows.removeAllViews()
         page.pad?.let { showPad(page, it); return }
         bottom.visibility = VISIBLE
@@ -345,7 +379,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                 row.add(k, at, width); at += width
                 if (!symbols) { letters[c] = k; caseKeys.add(c to k) }
                 val digit = if (symbols) null else KeyboardLetters.digit(index, position)
-                k.hint(if (numberRow) null else digit?.toString())
+                k.hint(if (numberRow) null else digit?.toString(), showInFlat = ime.feedback.showKeyHints)
                 fun holds() = if (symbols) LetterFeedback.symbolHolds(c)
                     else LetterFeedback.holds(cased(c).single(), language.layoutCode, if (numberRow) null else digit)
                 if (holds().isNotEmpty()) k.setOnLongClickListener { host.openAccents(holds()); true }
@@ -547,10 +581,19 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                     val nextWords = deleteSlide?.words ?: 0
                     if (nextWords != prevWords) {
                         ime.hapticEngine.perform(v, KeyRole.WordDelete, ime.sensoryPrefs.hapticIntensity, vibrates(context, ime.feedback.haptics))
+                        host.showGestureBanner(
+                            if (nextWords <= 0) null
+                            else if (nextWords == 1) context.getString(R.string.strip_delete_slide_one)
+                            else context.getString(R.string.strip_delete_slide, nextWords),
+                        )
                     }
                 }
-                MotionEvent.ACTION_UP -> if (roll.up(v)) lift(typing = true)
+                MotionEvent.ACTION_UP -> if (roll.up(v)) {
+                    host.showGestureBanner(null)
+                    lift(typing = true)
+                }
                 MotionEvent.ACTION_CANCEL -> {
+                    host.showGestureBanner(null)
                     roll.up(v); removeCallbacks(repeatDelete); deleting = false; v.isPressed = false
                     deleteSlide?.select(0); deleteSlide = null
                 }
@@ -596,8 +639,12 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         for (i in 0 until bottom.childCount) {
             val cap = bottom.getChildAt(i) as? KeyCap ?: continue
             if (cap === spaceKey && look.flat) {
-                cap.applyLook(quiet)
+                spaceBarBaseRest = quiet
+                cap.applyLook(if (cursorSlide != null) look.accent else quiet)
                 spaceKey.label?.setTextColor(quiet)
+            } else if (cap === spaceKey) {
+                spaceBarBaseRest = look.letter
+                cap.applyLook(if (cursorSlide != null) look.accent else look.letter)
             } else {
                 cap.applyLook()
             }
@@ -709,7 +756,19 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private fun shiftIconFor(page: KeyboardPage) = when { page.locked -> R.drawable.ic_caps_lock; page.shifted -> R.drawable.ic_shift_on; else -> R.drawable.ic_shift }
     /** On the flat themes shift reads as on by its icon and accent tint, staying distinct in high contrast. */
     private fun paintShift(page: KeyboardPage) {
-        shiftKey?.rest = FlatChrome.shiftTint(look.flat, FlatChrome.shiftVisualState(page.shifted, page.locked), look.letter, look.accent)
+        val state = FlatChrome.shiftVisualState(page.shifted, page.locked)
+        shiftKey?.rest = FlatChrome.shiftTint(look.flat, state, look.letter, look.accent)
+        val key = shiftKey ?: return
+        val bar = capsLockBar ?: View(context).also { v ->
+            v.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            val lp = FrameLayout.LayoutParams(dp(18), maxOf(2, dp(2)), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                bottomMargin = dp(6)
+            }
+            key.face.addView(v, lp)
+            capsLockBar = v
+        }
+        bar.setBackgroundColor(look.accent)
+        bar.visibility = if (FlatChrome.capsLockBarVisible(state)) VISIBLE else GONE
     }
     private fun shiftDescription(page: KeyboardPage) = context.getString(if (page.locked) R.string.keyboard_caps_lock else R.string.keyboard_shift)
     /** Shift changed and nothing else: new labels on the same keys. */
@@ -779,23 +838,45 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     fun clearCallout() {
         pendingAccents?.let(::removeCallbacks); pendingAccents = null; feedback.clear()
     }
+    fun refreshKeyHints() {
+        val page = current ?: return
+        if (page.symbols || page.pad != null) return
+        val numberRow = ime.sensoryPrefs.numberRowEnabled
+        val showInFlat = ime.feedback.showKeyHints
+        for ((index, line) in page.lines.withIndex()) {
+            for ((position, c) in line.withIndex()) {
+                val digit = KeyboardLetters.digit(index, position)
+                letters[c]?.hint(if (numberRow) null else digit?.toString(), showInFlat = showInFlat)
+            }
+        }
+    }
+
     fun refreshSpace(flash: Boolean = false) {
         val next = ime.preferences.options(ime.nextEnglish)
+        val bilingual = ime.engine.activeBilingualPair
         spaceKey.contentDescription = context.getString(R.string.keyboard_space_language, next.spoken.label)
-        val labelText = if (next.translate) context.getString(R.string.keyboard_space_translate, next.spoken.label) else next.spoken.label
+        val labelText = when {
+            next.translate -> context.getString(R.string.keyboard_space_translate, next.spoken.label)
+            bilingual != null -> "${bilingual.first.uppercase()} · ${bilingual.second.uppercase()}"
+            else -> next.spoken.label
+        }
         val changed = lastSpaceLabel != null && lastSpaceLabel != labelText
         lastSpaceLabel = labelText
         spaceKey.label?.text = labelText
-        spaceKey.label?.textSize = caps.size(if (next.translate) 12f else 14f)
+        spaceKey.label?.textSize = caps.size(if (next.translate) 12f else if (bilingual != null) 12f else 14f)
         if (look.flat) {
             if (flash || changed) flashSpaceLabel()
+            else if (bilingual != null) spaceKey.label?.alpha = BILINGUAL_SPACE_ALPHA
         } else {
-            spaceKey.label?.alpha = 1f
+            spaceKey.label?.alpha = if (bilingual != null) BILINGUAL_SPACE_ALPHA else 1f
         }
     }
     fun flashSpaceLabel() {
         val tv = spaceKey.label ?: return
-        if (!look.flat) { tv.alpha = 1f; return }
+        if (!look.flat) {
+            tv.alpha = if (ime.engine.activeBilingualPair != null) BILINGUAL_SPACE_ALPHA else 1f
+            return
+        }
         removeCallbacks(fadeSpaceRunnable)
         tv.animate().cancel()
         tv.alpha = 1f
@@ -807,9 +888,14 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         liquidGlass.onTouchSpot(0f, 0f, false)
         removeCallbacks(repeatDelete); removeCallbacks(switchLanguage)
         spaceKey.isPressed = false
+        if (cursorSlide != null) {
+            spaceKey.rest = spaceBarBaseRest
+            spaceKey.label?.setTextColor(quiet)
+        }
         cursorSlide = null; lastCursorStep = null
         deleting = false
         deleteKey?.isPressed = false
+        host.showGestureBanner(null)
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -960,5 +1046,6 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
 
     private companion object {
         const val NUMBER_ROW_HEIGHT_RATIO = 0.78f
+        const val BILINGUAL_SPACE_ALPHA = 0.55f
     }
 }
