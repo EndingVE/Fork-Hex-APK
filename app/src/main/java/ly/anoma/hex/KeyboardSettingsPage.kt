@@ -1,5 +1,6 @@
 package ly.anoma.hex
 
+import androidx.annotation.StringRes
 import android.content.Context
 import android.os.SystemClock
 import androidx.compose.foundation.background
@@ -45,6 +46,7 @@ import ly.anoma.hex.media.GifPreferences
 import ly.anoma.hex.sensory.HapticIntensity
 import ly.anoma.hex.sensory.KeyFont
 import ly.anoma.hex.sensory.OneHandedMode
+import ly.anoma.hex.sensory.SensoryPreferences
 import ly.anoma.hex.sensory.SoundProfile
 import ly.anoma.hex.speech.DictationLanguage
 import ly.anoma.hex.speech.SpeechPreferences
@@ -52,14 +54,44 @@ import ly.anoma.hex.speech.Spoken
 import ly.anoma.hex.typing.LearnedModel
 import ly.anoma.hex.typing.TypingPreferences
 
+internal val SECONDARY_LANGUAGE_OPTIONS = listOf(
+    TypingPreferences.SECONDARY_AUTO,
+    "en",
+    "es",
+    TypingPreferences.SECONDARY_NONE,
+)
+
+internal fun normalizeSecondaryLanguage(preference: String?): String = when (preference?.trim()?.lowercase()) {
+    "en" -> "en"
+    "es" -> "es"
+    TypingPreferences.SECONDARY_NONE -> TypingPreferences.SECONDARY_NONE
+    else -> TypingPreferences.SECONDARY_AUTO
+}
+
+@StringRes
+internal fun secondaryLanguageLabelRes(code: String): Int = when (normalizeSecondaryLanguage(code)) {
+    "en" -> R.string.keyboard_secondary_lang_en
+    "es" -> R.string.keyboard_secondary_lang_es
+    TypingPreferences.SECONDARY_NONE -> R.string.keyboard_secondary_lang_none
+    else -> R.string.keyboard_secondary_lang_auto
+}
+
+internal fun resolveSecondaryLanguageCode(primaryCode: String, preference: String): String? =
+    TypingPreferences.resolveSecondaryLanguage(primaryCode, normalizeSecondaryLanguage(preference))
+
 @Composable
 internal fun KeyboardPage(
     context: Context,
     page: Page,
     speech: SpeechPreferences,
     typing: TypingPreferences,
+    sensoryPrefs: SensoryPreferences,
     automatic: DictationLanguage,
     selectedLayout: Spoken?,
+    secondaryLanguage: String,
+    autoExpandSnippets: Boolean,
+    showKeyHints: Boolean,
+    hasAiKey: Boolean,
     themeChoice: KeyboardTheme,
     themeRevision: Int,
     keyboardHeight: Int,
@@ -134,6 +166,34 @@ internal fun KeyboardPage(
             { open(Page.Layout) },
         )
         Rule()
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column {
+                Label(stringResource(R.string.keyboard_secondary_lang_title), weight = FontWeight.Medium)
+                Label(stringResource(R.string.keyboard_secondary_lang_detail), size = 13, muted = true)
+            }
+            val normalizedSecondary = normalizeSecondaryLanguage(secondaryLanguage)
+            PillSelectorRow(
+                options = SECONDARY_LANGUAGE_OPTIONS,
+                selected = normalizedSecondary,
+                labelOf = { stringResource(secondaryLanguageLabelRes(it)) },
+                fontSize = 12,
+                onSelect = { typing.secondaryLanguage = it },
+            )
+            val primaryCode = (selectedLayout?.code ?: automatic.code)
+            val resolvedCode = resolveSecondaryLanguageCode(primaryCode, normalizedSecondary)
+            val resolvedHint = if (resolvedCode != null) {
+                val resolvedName = Spoken.matching(resolvedCode)?.label ?: resolvedCode.uppercase()
+                stringResource(R.string.keyboard_secondary_lang_active_hint, resolvedName)
+            } else if (normalizedSecondary == TypingPreferences.SECONDARY_AUTO) {
+                stringResource(R.string.keyboard_secondary_lang_inactive_hint)
+            } else {
+                null
+            }
+            if (resolvedHint != null) {
+                Label(resolvedHint, size = 12, muted = true, lines = 2)
+            }
+        }
+        Rule()
         Entry(stringResource(R.string.page_theme), null, themeChoice.title, { open(Page.Theme) })
         Rule()
         Entry(stringResource(R.string.flagship_entry_emojis_title), emojiSummary) { open(Page.Emojis) }
@@ -177,10 +237,37 @@ internal fun KeyboardPage(
         ) { typing.popups = it }
         Rule()
         Toggle(
+            stringResource(R.string.keyboard_show_key_hints_title),
+            stringResource(R.string.keyboard_show_key_hints_detail),
+            showKeyHints,
+        ) { typing.showKeyHints = it }
+        Rule()
+        Toggle(
+            stringResource(R.string.keyboard_auto_expand_snippets_title),
+            stringResource(R.string.keyboard_auto_expand_snippets_detail),
+            autoExpandSnippets,
+        ) { typing.autoExpandSnippets = it }
+        Rule()
+        Toggle(
             stringResource(R.string.keyboard_haptics_title),
             stringResource(R.string.keyboard_haptics_detail),
-            haptics,
-        ) { typing.haptics = it }
+            haptics && hapticIntensity != HapticIntensity.Off,
+        ) { enabled ->
+            val (nextEnabled, nextIntensity) = reconcileHapticToggle(enabled, sensoryPrefs.hapticIntensity)
+            typing.haptics = nextEnabled
+            if (nextIntensity != sensoryPrefs.hapticIntensity) {
+                sensoryPrefs.hapticIntensity = nextIntensity
+            }
+        }
+    }
+
+    Card {
+        Entry(
+            title = stringResource(R.string.keyboard_ai_assistant_title),
+            note = stringResource(R.string.keyboard_ai_assistant_detail),
+            value = "${stringResource(if (hasAiKey) R.string.common_ready else R.string.keyboard_ai_status_key_missing)}  ›",
+            action = { open(Page.AiStructuring) },
+        )
     }
 
     Card {
@@ -238,30 +325,58 @@ internal fun KeyboardPage(
                         )
                     }
                 }
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                        .background(colorResource(R.color.modifier)).padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    BasicTextField(
-                        quickLabel,
-                        { onQuickLabelChange(it.take(40)) },
-                        singleLine = true,
-                        textStyle = TextStyle(color = colorResource(R.color.ink), fontFamily = inter, fontSize = 14.sp),
-                        cursorBrush = SolidColor(colorResource(R.color.ink)),
-                        modifier = Modifier.width(92.dp),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    BasicTextField(
-                        quickValue,
-                        { onQuickValueChange(it.take(160)) },
-                        singleLine = true,
-                        textStyle = TextStyle(color = colorResource(R.color.ink), fontFamily = inter, fontSize = 14.sp),
-                        cursorBrush = SolidColor(colorResource(R.color.ink)),
-                        modifier = Modifier.weight(1f),
-                    )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.width(112.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Label(stringResource(R.string.keyboard_quick_data_label_hint), size = 11, muted = true)
+                        Box(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .background(colorResource(R.color.modifier))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            BasicTextField(
+                                quickLabel,
+                                { onQuickLabelChange(it.take(40)) },
+                                singleLine = true,
+                                textStyle = TextStyle(color = colorResource(R.color.ink), fontFamily = inter, fontSize = 14.sp),
+                                cursorBrush = SolidColor(colorResource(R.color.ink)),
+                                modifier = Modifier.fillMaxWidth(),
+                                decorationBox = { field ->
+                                    Box {
+                                        if (quickLabel.isEmpty()) {
+                                            Label(stringResource(R.string.keyboard_quick_data_label_hint), size = 14, muted = true)
+                                        }
+                                        field()
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Label(stringResource(R.string.common_value), size = 11, muted = true)
+                        Box(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .background(colorResource(R.color.modifier))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            BasicTextField(
+                                quickValue,
+                                { onQuickValueChange(it.take(160)) },
+                                singleLine = true,
+                                textStyle = TextStyle(color = colorResource(R.color.ink), fontFamily = inter, fontSize = 14.sp),
+                                cursorBrush = SolidColor(colorResource(R.color.ink)),
+                                modifier = Modifier.fillMaxWidth(),
+                                decorationBox = { field ->
+                                    Box {
+                                        if (quickValue.isEmpty()) {
+                                            Label(stringResource(R.string.common_value), size = 14, muted = true)
+                                        }
+                                        field()
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
-                Label(stringResource(R.string.common_value), size = 11, muted = true)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     Label(
                         stringResource(R.string.common_add),
