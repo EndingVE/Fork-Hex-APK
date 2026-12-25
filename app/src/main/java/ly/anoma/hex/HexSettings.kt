@@ -174,6 +174,8 @@ internal fun HexSettings(
     val activeModel = remember(speechRevision, modelStates) { speech.effectiveSpeechModel(context) }
     var confirmDeleteModel by remember(page) { mutableStateOf<SpeechModel?>(null) }
     val selectedLanguage = remember(speechRevision) { speech.language }
+    val bilingualDictation = remember(speechRevision) { speech.bilingualDictation }
+    val vadAutoStopSec = remember(speechRevision) { speech.vadAutoStopSec }
     val selectedLayout = remember(typingRevision) { typing.layout }
     val translate = remember(speechRevision) { speech.translation }
     val lowercase = remember(speechRevision) { speech.lowercase }
@@ -199,6 +201,7 @@ internal fun HexSettings(
 
     val aiRewrite = remember(speechRevision) { speech.aiRewrite }
     val aiShareEditorContext = remember(speechRevision) { speech.aiShareEditorContext }
+    val aiPreviewMode = remember(speechRevision) { speech.aiPreviewMode }
     val aiPreset = remember(speechRevision) { speech.aiPreset }
     val aiModel = remember(speechRevision) { speech.aiModel }
     val aiCachedModels = remember(speechRevision) { speech.aiCachedModels }
@@ -236,6 +239,9 @@ internal fun HexSettings(
     val spatial = remember(typingRevision) { typing.spatial }
     val glideTyping = remember(typingRevision) { typing.glideTyping }
     val learnFromTyping = remember(typingRevision) { typing.learnFromTyping }
+    val secondaryLanguage = remember(typingRevision) { typing.secondaryLanguage }
+    val autoExpandSnippets = remember(typingRevision) { typing.autoExpandSnippets }
+    val showKeyHints = remember(typingRevision) { typing.showKeyHints }
     val popups = remember(typingRevision) { typing.popups }
     val haptics = remember(typingRevision) { typing.haptics }
 
@@ -389,6 +395,8 @@ internal fun HexSettings(
                         activeModel = activeModel,
                         modelStates = modelStates,
                         selectedLanguage = selectedLanguage,
+                        bilingualDictation = bilingualDictation,
+                        vadAutoStopSec = vadAutoStopSec,
                         translate = translate,
                         lowercase = lowercase,
                         endWithPeriod = endWithPeriod,
@@ -412,8 +420,13 @@ internal fun HexSettings(
                         page = page,
                         speech = speech,
                         typing = typing,
+                        sensoryPrefs = sensoryPrefs,
                         automatic = automatic,
                         selectedLayout = selectedLayout,
+                        secondaryLanguage = secondaryLanguage,
+                        autoExpandSnippets = autoExpandSnippets,
+                        showKeyHints = showKeyHints,
+                        hasAiKey = hasAiKey,
                         themeChoice = themeChoice,
                         themeRevision = themeRevision,
                         keyboardHeight = keyboardHeight,
@@ -481,6 +494,8 @@ internal fun HexSettings(
                         blurRadiusDp = blurRadiusDp,
                         darkSystemTheme = darkSystemTheme,
                         themeRevision = themeRevision,
+                        keyFont = keyFont,
+                        numberRowEnabled = numberRowEnabled,
                         pictureFailed = pictureFailed,
                         onPictureFailedChange = { pictureFailed = it },
                         picker = picker,
@@ -505,6 +520,8 @@ internal fun HexSettings(
                     )
                     Page.Sensory -> SensoryPage(
                         sensoryPrefs = sensoryPrefs,
+                        typing = typing,
+                        hapticsEnabled = haptics,
                         hapticIntensity = hapticIntensity,
                         soundProfile = soundProfile,
                         soundVolume = soundVolume,
@@ -527,6 +544,7 @@ internal fun HexSettings(
                         speech = speech,
                         aiRewrite = aiRewrite,
                         aiShareEditorContext = aiShareEditorContext,
+                        aiPreviewMode = aiPreviewMode,
                         aiPreset = aiPreset,
                         aiModel = aiModel,
                         aiCachedModels = aiCachedModels,

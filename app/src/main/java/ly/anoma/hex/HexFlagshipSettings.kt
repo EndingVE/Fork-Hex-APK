@@ -71,6 +71,7 @@ import ly.anoma.hex.sensory.KeySoundEngine
 import ly.anoma.hex.sensory.OneHandedMode
 import ly.anoma.hex.sensory.SensoryPreferences
 import ly.anoma.hex.sensory.SoundProfile
+import ly.anoma.hex.typing.TypingPreferences
 
 private const val SAMPLE_EMOJIS = "😀 😂 🥰 😍 🔥 👍 ❤️ 🐶 ☕ 🚀"
 private val EMOJI_COLUMN_OPTIONS = listOf(6, 7, 8)
@@ -157,6 +158,19 @@ internal fun nearestSoundVolume(volume: Float): Float =
 
 internal fun formatImportSuccessBanner(tables: Set<String>): String =
     if (tables.isEmpty()) "Fuente importada" else "Fuente importada (${tables.joinToString("/")})"
+
+internal fun reconcileHapticToggle(
+    enabled: Boolean,
+    currentIntensity: HapticIntensity,
+): Pair<Boolean, HapticIntensity> =
+    if (enabled && currentIntensity == HapticIntensity.Off) true to HapticIntensity.Medium
+    else enabled to currentIntensity
+
+internal fun reconcileHapticIntensity(
+    intensity: HapticIntensity,
+): Pair<Boolean, HapticIntensity> =
+    if (intensity == HapticIntensity.Off) false to HapticIntensity.Off
+    else true to intensity
 
 @Composable
 internal fun SnippetsExpandableCard(context: Context) {
@@ -759,6 +773,8 @@ private fun CustomEmojiFontCard(
 @Composable
 internal fun SensoryPage(
     sensoryPrefs: SensoryPreferences,
+    typing: TypingPreferences,
+    hapticsEnabled: Boolean,
     hapticIntensity: HapticIntensity,
     soundProfile: SoundProfile,
     soundVolume: Float,
@@ -790,16 +806,26 @@ internal fun SensoryPage(
             }
             PillSelectorRow(
                 options = HapticIntensity.entries,
-                selected = hapticIntensity,
+                selected = if (hapticsEnabled) hapticIntensity else HapticIntensity.Off,
                 labelOf = { stringResource(it.labelRes()) },
                 fontSize = 12,
                 onSelect = { intensity ->
-                    sensoryPrefs.hapticIntensity = intensity
-                    if (intensity != HapticIntensity.Off) {
-                        hapticEngine.perform(view, KeyRole.Letter, intensity, enabled = true)
+                    val (nextEnabled, nextIntensity) = reconcileHapticIntensity(intensity)
+                    sensoryPrefs.hapticIntensity = nextIntensity
+                    typing.haptics = nextEnabled
+                    if (nextEnabled) {
+                        hapticEngine.perform(view, KeyRole.Letter, nextIntensity, enabled = true)
                     }
                 },
             )
+            if (!hapticsEnabled && hapticIntensity != HapticIntensity.Off) {
+                Label(
+                    stringResource(R.string.keyboard_sensory_haptics_muted_note),
+                    size = 12,
+                    muted = true,
+                    lines = 2,
+                )
+            }
         }
     }
 

@@ -130,4 +130,93 @@
     <string name="sensory_onehanded_off">Full width</string>
     <string name="sensory_onehanded_left">Left</string>
     <string name="sensory_onehanded_right">Right</string>
+
+    <!-- Wave C2: AI Preview Mode & Rewrite Sandbox -->
+    <string name="ai_preview_mode_title">AI preview mode</string>
+    <string name="ai_preview_mode_detail">Choose when rewrites show a preview bar before replacing text</string>
+    <string name="ai_preview_mode_smart">Smart</string>
+    <string name="ai_preview_mode_always">Always</string>
+    <string name="ai_preview_mode_direct">Direct</string>
+    <string name="ai_preview_mode_smart_summary">Previews larger rewrites and applies quick fixes directly</string>
+    <string name="ai_preview_mode_always_summary">Always previews proposed text before replacing it</string>
+    <string name="ai_preview_mode_direct_summary">Applies every rewrite immediately with Undo available</string>
+    <string name="ai_sandbox_title">Rewrite sandbox</string>
+    <string name="ai_sandbox_detail">Test your saved OpenCode Go key, model, and preset on sample text</string>
+    <string name="ai_sandbox_placeholder">Type or paste sample dictated text…</string>
+    <string name="ai_sandbox_default_sample">um hey so I wanted to say the meeting is at 3 pm actually make that 4 pm tomorrow</string>
+    <string name="ai_sandbox_button">Test rewrite</string>
+    <string name="ai_sandbox_running">Rewriting…</string>
+    <string name="ai_sandbox_missing_key">Save an OpenCode Go API key above first</string>
+    <string name="ai_sandbox_result_label">Result</string>
+    <string name="ai_sandbox_error_prefix">Rewrite failed: %1$s</string>
+    <string name="ai_err_missing_key">Missing API key</string>
+    <string name="ai_err_auth_rejected">API key rejected (401)</string>
+    <string name="ai_err_forbidden">Access denied (403)</string>
+    <string name="ai_err_model_not_found">Model not found (404)</string>
+    <string name="ai_err_rate_limited">Rate limited (429)</string>
+    <string name="ai_err_timeout">Request timed out</string>
+    <string name="ai_err_server_error">Server error</string>
+    <string name="ai_err_network_error">Network error</string>
+    <string name="ai_err_invalid_response">Invalid response</string>
+    <string name="ai_err_cancelled">Cancelled</string>
+
+    <!-- Wave C2: Keyboard bilingual, snippets, hints, AI card, haptics sync -->
+    <string name="keyboard_secondary_lang_title">Secondary language (bilingual)</string>
+    <string name="keyboard_secondary_lang_detail">Mix suggestions and autocorrect across two languages</string>
+    <string name="keyboard_secondary_lang_auto">Auto</string>
+    <string name="keyboard_secondary_lang_en">English</string>
+    <string name="keyboard_secondary_lang_es">Spanish</string>
+    <string name="keyboard_secondary_lang_none">Off</string>
+    <string name="keyboard_secondary_lang_active_hint">Active secondary language: %1$s</string>
+    <string name="keyboard_secondary_lang_inactive_hint">Auto enables ES+EN when using the Spanish layout</string>
+    <string name="keyboard_auto_expand_snippets_title">Auto-expand snippets on space</string>
+    <string name="keyboard_auto_expand_snippets_detail">Expand ;shortcut triggers automatically when you press space</string>
+    <string name="keyboard_show_key_hints_title">Show key hints</string>
+    <string name="keyboard_show_key_hints_detail">Display secondary symbols and numbers in key corners</string>
+    <string name="keyboard_ai_assistant_title">AI text assistant</string>
+    <string name="keyboard_ai_assistant_detail">Configure OpenCode Go model, preview mode, and rewrite sandbox</string>
+    <string name="keyboard_ai_status_key_missing">Key missing</string>
+    <string name="keyboard_quick_data_label_hint">Label</string>
+    <string name="keyboard_sensory_haptics_muted_note">Haptics are muted in Keyboard settings. Choosing a level here turns them back on.</string>
+
+    <!-- Wave C2: Learning quick-add, words list, SAF backup -->
+    <string name="learning_add_title">Add word or ASR alias</string>
+    <string name="learning_add_detail">Teach Hex custom names or fix recurring dictation mistakes</string>
+    <string name="learning_add_mode_word">Word</string>
+    <string name="learning_add_mode_alias">ASR alias</string>
+    <string name="learning_add_lang_es">ES</string>
+    <string name="learning_add_lang_en">EN</string>
+    <string name="learning_add_word_hint">Word or name to learn…</string>
+    <string name="learning_add_word_invalid">Enter a single valid word (letters, no URLs or 4+ digits)</string>
+    <string name="learning_add_word_saved">Added word “%1$s”</string>
+    <string name="learning_add_alias_from_hint">Heard as (wrong phrase)…</string>
+    <string name="learning_add_alias_to_hint">Replace with (correct phrase)…</string>
+    <string name="learning_add_alias_invalid">Enter two different valid phrases (2–64 chars, no URLs/emails)</string>
+    <string name="learning_add_alias_saved">Saved alias “%1$s” → “%2$s”</string>
+    <string name="learning_words_title">Learned words (%1$d)</string>
+    <string name="learning_words_detail">Search and forget active personal terms and aliases</string>
+    <string name="learning_words_search_hint">Search learned words…</string>
+    <string name="learning_words_empty">No learned words for this language yet</string>
+    <string name="learning_words_no_matches">No matching terms</string>
+    <string name="learning_words_badge_alias">ASR alias</string>
+    <string name="learning_words_badge_word">Word</string>
+    <string name="learning_forget">Forget</string>
+    <string name="learning_backup_title">Backup (JSON)</string>
+    <string name="learning_backup_detail">Export or merge learned words, aliases, corrections, and style</string>
+    <string name="learning_backup_export">Export JSON</string>
+    <string name="learning_backup_import">Import JSON</string>
+    <string name="learning_backup_working">Working…</string>
+    <string name="learning_backup_export_ok">Backup exported (%1$d KB)</string>
+    <string name="learning_backup_export_failed">Export failed: %1$s</string>
+    <string name="learning_backup_import_ok">Imported %1$d entries</string>
+    <string name="learning_backup_import_failed">Import failed: %1$s</string>
+    <string name="learning_backup_file_too_large">Backup file exceeds the 2 MB limit</string>
+
+    <!-- Wave C2: Dictation bilingual & VAD -->
+    <string name="dictation_bilingual_title">Bilingual dictation (ES/EN)</string>
+    <string name="dictation_bilingual_detail">Preserve English technical terms and names inside Spanish speech</string>
+    <string name="dictation_vad_title">Auto-stop on silence (VAD)</string>
+    <string name="dictation_vad_detail">Automatically finish dictation after continuous silence</string>
+    <string name="dictation_vad_off">Off</string>
+    <string name="dictation_vad_seconds">%1$d s</string>
 </resources>

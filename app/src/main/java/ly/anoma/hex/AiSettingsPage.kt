@@ -2,17 +2,26 @@ package ly.anoma.hex
 
 import android.content.Context
 import androidx.annotation.StringRes
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -22,8 +31,54 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ly.anoma.hex.speech.AiConfig
 import ly.anoma.hex.speech.AiPreset
+import ly.anoma.hex.speech.CompletionOutcome
+import ly.anoma.hex.speech.FallbackReason
 import ly.anoma.hex.speech.OpenCodeGoRewriter
+import ly.anoma.hex.speech.RewritePolicy
 import ly.anoma.hex.speech.SpeechPreferences
+
+internal val AI_PREVIEW_MODE_OPTIONS = listOf("smart", "always", "direct")
+
+internal fun normalizeAiPreviewMode(mode: String?): String =
+    mode?.trim()?.lowercase()?.takeIf { it in SpeechPreferences.VALID_AI_PREVIEW_MODES }
+        ?: SpeechPreferences.DEFAULT_AI_PREVIEW_MODE
+
+@StringRes
+internal fun aiPreviewModeLabelRes(mode: String): Int = when (normalizeAiPreviewMode(mode)) {
+    "always" -> R.string.ai_preview_mode_always
+    "direct" -> R.string.ai_preview_mode_direct
+    else -> R.string.ai_preview_mode_smart
+}
+
+@StringRes
+internal fun aiPreviewModeSummaryRes(mode: String): Int = when (normalizeAiPreviewMode(mode)) {
+    "always" -> R.string.ai_preview_mode_always_summary
+    "direct" -> R.string.ai_preview_mode_direct_summary
+    else -> R.string.ai_preview_mode_smart_summary
+}
+
+@StringRes
+internal fun FallbackReason.errorLabelRes(): Int = when (this) {
+    FallbackReason.MissingKey -> R.string.ai_err_missing_key
+    FallbackReason.AuthRejected -> R.string.ai_err_auth_rejected
+    FallbackReason.Forbidden -> R.string.ai_err_forbidden
+    FallbackReason.ModelNotFound -> R.string.ai_err_model_not_found
+    FallbackReason.RateLimited -> R.string.ai_err_rate_limited
+    FallbackReason.Timeout -> R.string.ai_err_timeout
+    FallbackReason.ServerError -> R.string.ai_err_server_error
+    FallbackReason.NetworkError -> R.string.ai_err_network_error
+    FallbackReason.InvalidResponse -> R.string.ai_err_invalid_response
+    FallbackReason.Cancelled -> R.string.ai_err_cancelled
+}
+
+internal fun formatRewriteFailureDetail(reasonLabel: String, message: String, status: Int): String {
+    val clean = message.trim()
+    return when {
+        clean.isNotEmpty() && !clean.equals(reasonLabel, ignoreCase = true) -> "$reasonLabel · $clean"
+        status > 0 -> "$reasonLabel ($status)"
+        else -> reasonLabel
+    }
+}
 
 @StringRes
 internal fun AiPreset.labelRes(): Int = when (this) {
@@ -51,6 +106,7 @@ internal fun AiStructuringPage(
     speech: SpeechPreferences,
     aiRewrite: Boolean,
     aiShareEditorContext: Boolean,
+    aiPreviewMode: String,
     aiPreset: AiPreset,
     aiModel: String,
     aiCachedModels: List<String>,
@@ -69,6 +125,11 @@ internal fun AiStructuringPage(
     onAiTestStatusChange: (String?) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val defaultSandboxSample = stringResource(R.string.ai_sandbox_default_sample)
+    var sandboxDraft by rememberSaveable { mutableStateOf(defaultSandboxSample) }
+    var sandboxBusy by remember { mutableStateOf(false) }
+    var sandboxOutput by remember { mutableStateOf<String?>(null) }
+    var sandboxError by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         onDispose { flushAiInstructionsDraft() }
@@ -90,6 +151,22 @@ internal fun AiStructuringPage(
             on = aiShareEditorContext,
             enabled = aiRewrite && hasAiKey,
         ) { speech.aiShareEditorContext = it }
+    }
+    Card {
+        val normalizedMode = normalizeAiPreviewMode(aiPreviewMode)
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column {
+                Label(stringResource(R.string.ai_preview_mode_title), weight = FontWeight.Medium)
+                Label(stringResource(R.string.ai_preview_mode_detail), size = 13, muted = true)
+            }
+            PillSelectorRow(
+                options = AI_PREVIEW_MODE_OPTIONS,
+                selected = normalizedMode,
+                labelOf = { stringResource(aiPreviewModeLabelRes(it)) },
+                onSelect = { speech.aiPreviewMode = it },
+            )
+            Label(stringResource(aiPreviewModeSummaryRes(normalizedMode)), size = 12, muted = true, lines = 2)
+        }
     }
     Card {
         Column(Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 6.dp)) {
@@ -189,7 +266,10 @@ internal fun AiStructuringPage(
         models.forEach { candidate ->
             Rule()
             Entry(candidate, null, if (candidate == aiModel) "✓" else "") {
-                speech.aiModel = candidate
+                if (candidate != speech.aiModel) {
+                    speech.aiModel = candidate
+                    OpenCodeGoRewriter.shared(context).resetCircuit()
+                }
             }
         }
         Rule()
@@ -215,7 +295,11 @@ internal fun AiStructuringPage(
                 fontSize = 14,
                 horizontalPadding = 14.dp,
             ) {
-                speech.aiModel = aiCustomModelDraft
+                val nextModel = aiCustomModelDraft.trim()
+                if (nextModel.isNotEmpty() && nextModel != speech.aiModel) {
+                    speech.aiModel = nextModel
+                    OpenCodeGoRewriter.shared(context).resetCircuit()
+                }
                 onAiCustomModelDraftChange("")
             }
         }
@@ -232,15 +316,18 @@ internal fun AiStructuringPage(
                 onAiTestingChange(true)
                 onAiTestStatusChange(testingLabel)
                 val draftSnap = aiKeyDraft.trim()
+                val isSavedKey = draftSnap.isEmpty()
                 val modelSnap = aiModel
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {
                         val key = draftSnap.ifEmpty { speech.readApiKey().orEmpty() }
-                        OpenCodeGoRewriter.shared(context).testConnection(key, modelSnap)
+                        OpenCodeGoRewriter.shared(context).testConnection(key, modelSnap, isSavedKey = isSavedKey)
                     }
                     when (result) {
                         is OpenCodeGoRewriter.ConnectionTestResult.Ok -> {
-                            speech.aiCachedModels = result.models
+                            if (isSavedKey) {
+                                speech.aiCachedModels = result.models
+                            }
                             onAiTestStatusChange(
                                 context.getString(R.string.ai_test_connected, result.latencyMs, result.model),
                             )
@@ -254,6 +341,95 @@ internal fun AiStructuringPage(
             }
             aiTestStatus?.let { status ->
                 Label(status, size = 13, muted = true, lines = 3)
+            }
+        }
+    }
+    Card {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column {
+                Label(stringResource(R.string.ai_sandbox_title), weight = FontWeight.Medium)
+                Label(
+                    stringResource(
+                        if (hasAiKey) R.string.ai_sandbox_detail else R.string.ai_sandbox_missing_key,
+                    ),
+                    size = 13,
+                    muted = true,
+                )
+            }
+            InputBox(
+                value = sandboxDraft,
+                onValueChange = { sandboxDraft = it.take(600) },
+                placeholder = stringResource(R.string.ai_sandbox_placeholder),
+                maxLines = 4,
+            )
+            val canRunSandbox = !sandboxBusy && hasAiKey && sandboxDraft.isNotBlank()
+            ActionButton(
+                text = stringResource(if (sandboxBusy) R.string.ai_sandbox_running else R.string.ai_sandbox_button),
+                primary = true,
+                enabled = canRunSandbox,
+            ) {
+                flushAiInstructionsDraft()
+                val sample = sandboxDraft.trim()
+                val modelSnap = aiModel
+                val optionsSnap = speech.options(
+                    nextEnglish = null,
+                    allowCloudRewrite = true,
+                ).copy(
+                    aiRewrite = true,
+                    aiModel = modelSnap,
+                    aiPreset = aiPreset,
+                    aiInstructions = aiInstructionsDraft.trim().take(AiConfig.MAX_CUSTOM_INSTRUCTIONS),
+                    shareEditorContext = false,
+                    cloudBeforeCursor = null,
+                    fieldHint = null,
+                    fieldLabel = null,
+                    styleProfile = "",
+                )
+                sandboxBusy = true
+                sandboxOutput = null
+                sandboxError = null
+                scope.launch {
+                    val outcome = withContext(Dispatchers.IO) {
+                        OpenCodeGoRewriter.shared(context).completeText(
+                            systemPrompt = RewritePolicy.systemPrompt(optionsSnap),
+                            userPrompt = RewritePolicy.userPrompt(sample, optionsSnap),
+                            model = modelSnap,
+                            maxTokens = RewritePolicy.dynamicMaxTokens(sample),
+                            temperature = 0.15,
+                            budgetMs = maxOf(AiConfig.TOTAL_BUDGET_MS, 15_000L),
+                            readMs = AiConfig.TEST_READ_TIMEOUT_MS,
+                            firstTokenMs = AiConfig.TEST_READ_TIMEOUT_MS.toLong(),
+                            stream = true,
+                        )
+                    }
+                    when (outcome) {
+                        is CompletionOutcome.Ok -> {
+                            sandboxOutput = RewritePolicy.sanitizeOutput(outcome.text, originalTranscript = sample)
+                        }
+                        is CompletionOutcome.Failed -> {
+                            val reasonLabel = context.getString(outcome.reason.errorLabelRes())
+                            val detail = formatRewriteFailureDetail(reasonLabel, outcome.message, outcome.status)
+                            sandboxError = context.getString(R.string.ai_sandbox_error_prefix, detail)
+                        }
+                    }
+                    sandboxBusy = false
+                }
+            }
+            sandboxOutput?.let { output ->
+                Box(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colorResource(R.color.modifier))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Label(stringResource(R.string.ai_sandbox_result_label), size = 12, muted = true, weight = FontWeight.Medium)
+                        Label(output, size = 14, lines = 8)
+                    }
+                }
+            }
+            sandboxError?.let { err ->
+                Label(err, size = 13, muted = true, lines = 4)
             }
         }
     }
