@@ -14,6 +14,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -1025,20 +1026,20 @@ internal class MediaPanelView(
                 includeFontPadding = false
                 gravity = Gravity.CENTER
                 setTextColor(look.panelInk)
+                background = StateListDrawable().apply {
+                    addState(
+                        intArrayOf(android.R.attr.state_pressed),
+                        GradientDrawable().apply {
+                            setColor(look.highlight)
+                            cornerRadius = dp(7).toFloat()
+                        },
+                    )
+                    addState(intArrayOf(), GradientDrawable().apply { setColor(Color.TRANSPARENT) })
+                }
                 setOnClickListener {
                     ime.emojiPrefs.setPreferredSkinTone(baseEmoji, variant)
                     refreshVisibleSkinToneCells(baseEmoji, variant)
                     pickEmojiFromPanel(variant)
-                }
-                setOnTouchListener { v, event ->
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> v.background = GradientDrawable().apply {
-                            setColor(look.highlight)
-                            cornerRadius = dp(7).toFloat()
-                        }
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.background = null
-                    }
-                    false
                 }
             }
             box.addView(tv, LinearLayout.LayoutParams(cellW, cellH))
@@ -1556,7 +1557,7 @@ internal class MediaPanelView(
             } else {
                 val cellH = px(KeyboardMetrics.MEDIA_EMOJI_CELL * fit.key)
                 val pad = dp(KeyboardMetrics.MEDIA_EMOJI_PAD.toInt())
-                val tv = TextView(parent.context).apply {
+                val tv = EmojiCellView(parent.context).apply {
                     textSize = activeEmojiSizeSp * fit.glyph
                     typeface = activeEmojiTypeface
                     includeFontPadding = false
@@ -1604,7 +1605,11 @@ internal class MediaPanelView(
 
     private class HeaderHolder(val label: TextView) : RecyclerView.ViewHolder(label)
 
-    private inner class EmojiHolder(val label: TextView) : RecyclerView.ViewHolder(label) {
+    private class EmojiCellView(context: Context) : TextView(context) {
+        override fun performClick(): Boolean = super.performClick()
+    }
+
+    private inner class EmojiHolder(val label: EmojiCellView) : RecyclerView.ViewHolder(label) {
         private var currentBaseEmoji = ""
         private var currentDisplayEmoji = ""
         private var heldFired = false

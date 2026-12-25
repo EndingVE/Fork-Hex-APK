@@ -103,32 +103,6 @@ internal fun Label(
     )
 }
 
-@Deprecated(
-    message = "Use modifier parameter instead of mod.",
-    replaceWith = ReplaceWith(
-        "Label(text, modifier = mod, size = size, weight = weight, muted = muted, inverted = inverted, lines = lines)",
-    ),
-)
-@Suppress("ModifierParameter")
-@Composable
-internal fun Label(
-    text: String,
-    size: Int = 16,
-    weight: FontWeight = FontWeight.Normal,
-    muted: Boolean = false,
-    inverted: Boolean = false,
-    lines: Int = 1,
-    mod: Modifier,
-) = Label(
-    text = text,
-    modifier = mod,
-    size = size,
-    weight = weight,
-    muted = muted,
-    inverted = inverted,
-    lines = lines,
-)
-
 @Composable
 internal fun Card(content: @Composable ColumnScope.() -> Unit) {
     Column(

@@ -226,7 +226,7 @@ internal fun DictationModelsPage(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Label(candidate.label, weight = FontWeight.Medium, mod = Modifier.weight(1f))
+                    Label(candidate.label, modifier = Modifier.weight(1f), weight = FontWeight.Medium)
                     if (isActive) {
                         Box(
                             Modifier.clip(RoundedCornerShape(50)).background(ink)
