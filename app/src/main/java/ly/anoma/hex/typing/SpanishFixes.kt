@@ -34,6 +34,15 @@ internal val spanishFixes = mapOf(
     "informacion" to "información",
     "direccion" to "dirección",
     "solucion" to "solución",
+    "hablame" to "háblame",
+    "sientate" to "siéntate",
+    "acuerdate" to "acuérdate",
+    "cuentame" to "cuéntame",
+    "digame" to "dígame",
+    "llamame" to "llámame",
+    "mirame" to "mírame",
+    "escuchame" to "escúchame",
+    "ayudame" to "ayúdame",
     "qeu" to "que",
     "poruqe" to "porque",
     "proque" to "porque",
@@ -60,6 +69,18 @@ private fun stripAccentsEs(s: String): String {
     return Normalizer.normalize(s, Normalizer.Form.NFD).filter { it !in '\u0300'..'\u036f' }
 }
 
+private val spanishNonVerbEncliticStems = setOf(
+    "en", "de", "con", "por", "para", "sin", "no", "si", "sí", "ya",
+    "que", "qué", "como", "cómo", "pero", "todo", "toda", "todos",
+    "un", "una", "el", "la", "mi", "tu", "su", "hola", "porque",
+    "cuando", "donde", "quien", "algo", "nada", "poco", "mucho",
+    "mas", "más", "bien", "mal", "solo", "entre", "sobre", "hasta",
+    "desde", "este", "esta", "ese", "esa", "eso", "esto",
+    "aqui", "aquí", "ahi", "ahí", "alli", "allí",
+)
+
+private val spanishShortImperatives = setOf("da", "di", "ve", "haz", "pon", "ten", "ven", "sal", "sé")
+
 /**
  * Lightweight Spanish enclitic pronoun validator (e.g. "dámelo", "hacérselo", "decirme",
  * "dígame", "vámonos") so valid verb+pronoun forms absent from the bundled lexicon are not
@@ -68,7 +89,7 @@ private fun stripAccentsEs(s: String): String {
 internal fun isValidSpanishEnclitic(word: String, model: TypingModel): Boolean {
     if (model.language != "es") return false
     val lower = word.lowercase()
-    if (lower.length < 4 || lower.any { !it.isLetter() }) return false
+    if (lower.length < 4 || lower.any { !it.isLetter() } || lower in spanishFixes) return false
     fun stemKnown(stem: String): Boolean {
         if (stem.length < 2) return false
         if (model.index(stem) >= 0) return true
@@ -81,13 +102,25 @@ internal fun isValidSpanishEnclitic(word: String, model: TypingModel): Boolean {
         if (stemLen < 2) continue
         val stem = lower.substring(0, stemLen)
         val plainStem = stripAccentsEs(stem)
-        val last = plainStem.last()
-        if (last !in "aeiourn" && last != 'd') continue
+        if (stem in spanishNonVerbEncliticStems || plainStem in spanishNonVerbEncliticStems) continue
+        val isDouble = suffix.length >= 4
+        val hasAccent = stem != plainStem
         // Imperative 1st-person plural drops final 's' before "nos" ("vámonos" -> "vamos").
         if (suffix == "nos" && plainStem.endsWith("mo") && stemKnown(plainStem + "s")) return true
-        // Common infinitive + pronoun ("decirme", "hacérselo", "contarme", "verlo") or verb stem ("dámelo", "dígame").
-        if (stemKnown(stem)) return true
-        if (last == 'r' && plainStem.length >= 3 && stemKnown(plainStem)) return true
+        // Short irregular imperatives ("dame", "dime", "hazlo", "ponlo", "tenlo", "venlo").
+        if (stem in spanishShortImperatives || plainStem in spanishShortImperatives) return true
+        // Infinitives ("verlo", "hacerlo", "decirte", "hacérselo").
+        if (plainStem.length >= 3 && (plainStem.endsWith("ar") || plainStem.endsWith("er") || plainStem.endsWith("ir"))) {
+            val accentedInf = stem.endsWith("ár") || stem.endsWith("ér") || stem.endsWith("ír")
+            if ((!hasAccent && stemKnown(plainStem)) || (isDouble && accentedInf && stemKnown(plainStem))) return true
+        }
+        // Gerunds ("diciéndome", "haciéndolo").
+        if (hasAccent && (plainStem.endsWith("ando") || plainStem.endsWith("iendo") || plainStem.endsWith("yendo")) &&
+            stemKnown(plainStem)
+        ) return true
+        // Accented imperative stems ("dámelo", "dígame", "cuéntame").
+        val last = plainStem.last()
+        if (hasAccent && (last in "aeioudn") && stemKnown(stem)) return true
     }
     return false
 }

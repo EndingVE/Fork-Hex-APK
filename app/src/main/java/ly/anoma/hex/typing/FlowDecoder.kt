@@ -16,7 +16,12 @@ internal class FlowDecoder(
     @Volatile var learned: LearnedModel? = null,
     @Volatile var secondaryModel: TypingModel? = null,
 ) {
-    data class Candidate(val text: String, val cost: Double, val language: String = "")
+    data class Candidate(
+        val text: String,
+        val cost: Double,
+        val language: String = "",
+        val languageMargin: Double = Double.POSITIVE_INFINITY,
+    )
 
     private data class NormPt(val x: Double, val y: Double)
     private data class BeamState(
@@ -72,6 +77,7 @@ internal class FlowDecoder(
         capitalize: Boolean = false,
         allCaps: Boolean = false,
         limit: Int = 3,
+        updateLangPrior: Boolean = true,
     ): List<Candidate> {
         val secModel = secondaryModel
         if (secModel == null || secModel.language == model.language) {
@@ -108,7 +114,9 @@ internal class FlowDecoder(
         lastWinningLanguage = winner?.language?.ifEmpty { model.language } ?: model.language
         if (winner != null && winner.language.isNotEmpty()) {
             val otherBest = merged.firstOrNull { it.language != winner.language }
-            if (otherBest == null || (otherBest.cost - winner.cost) >= 1.0) {
+            val margin = otherBest?.let { it.cost - winner.cost } ?: Double.POSITIVE_INFINITY
+            out[0] = winner.copy(languageMargin = margin)
+            if (updateLangPrior && margin >= 1.0) {
                 confirmLanguage(winner.language)
             }
         }

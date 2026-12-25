@@ -39,7 +39,7 @@ internal class TypingWord(
         private set
     private var previous = -1
     private var secondaryPrevious = -1
-    private var literalOnly = false
+    private var undoneLiteral = false
     private val taps = ArrayList<SpatialDecoder.Tap>()
     private val secondaryTaps = ArrayList<SpatialDecoder.Tap>()
     private var decision: SpatialDecoder.Decision? = null
@@ -69,7 +69,7 @@ internal class TypingWord(
     /** Starts a word after `before`. The word a space just finished stays revisable only when
      * `before` is still the text it left; an empty `before` keeps it for the next call. */
     fun reset(before: String = "") {
-        token = ""; taps.clear(); secondaryTaps.clear(); decision = null; secondaryDecision = null; literalOnly = false
+        token = ""; taps.clear(); secondaryTaps.clear(); decision = null; secondaryDecision = null; undoneLiteral = false
         this.before = before
         previousText = previousWord(before).takeIf { it.isNotEmpty() }
         previous = model.context(previousText.orEmpty())
@@ -84,7 +84,11 @@ internal class TypingWord(
         finished = pending?.takeIf { sameText(before, it.anchor) }
         pending = null
     }
-    fun restored(text: String, before: String) { reset(before); explicit(text) } // No taps: space keeps the undone spelling.
+    fun restored(text: String, before: String, undone: Boolean = false) {
+        reset(before)
+        token = text
+        undoneLiteral = undone
+    }
     /** Up to three words for the strip between words (iOS #2125): at a sentence's start three common
      * first words, after a comma or other mid-sentence mark words that start a clause, after a word
      * the likeliest next words from the word pairs with the language's commonest words filling the
@@ -195,19 +199,24 @@ internal class TypingWord(
     }
     fun letter(text: String, x: Double, y: Double, grid: KeyGrid) {
         token += text; decision = null; secondaryDecision = null
-        if (spatial && !literalOnly && taps.size < MAX_LENGTH) {
+        if (spatial && !undoneLiteral && taps.size < MAX_LENGTH) {
             taps.add(decoder.score(grid, x, y))
             secondaryDecoder?.let { secondaryTaps.add(it.score(grid, x, y)) }
         }
     }
     fun explicit(text: String) {
-        token += text; taps.clear(); secondaryTaps.clear(); decision = null; secondaryDecision = null; literalOnly = true
+        token += text; taps.clear(); secondaryTaps.clear(); decision = null; secondaryDecision = null
     }
     fun pop() {
         if (token.isEmpty()) return
         if (taps.size == token.length) taps.removeAt(taps.lastIndex)
         if (secondaryTaps.size == token.length) secondaryTaps.removeAt(secondaryTaps.lastIndex)
         token = token.dropLast(1); decision = null; secondaryDecision = null
+        if (token.isEmpty()) {
+            taps.clear()
+            secondaryTaps.clear()
+            undoneLiteral = false
+        }
     }
     private fun decision(): SpatialDecoder.Decision {
         decoder.learned = learned
@@ -354,7 +363,7 @@ internal class TypingWord(
             return chosen.split(' ').joinToString(" ") { if (it == "i") "I" else it }
         }
         // German's model is lowercase: a noun it corrects to takes its capital ("hsus" -> "Haus").
-        return if (targetDecoder.model.language == "de" && ' ' !in chosen) capitalised(chosen) ?: chosen else chosen
+        return if (targetDecoder.model.language == "de" && ' ' !in chosen) capitalisedIn(targetDecoder.model, chosen) ?: chosen else chosen
     }
 
     /** What space puts in place of the word alone, or null. */
@@ -371,7 +380,7 @@ internal class TypingWord(
         val sec = secondaryDecoder?.takeIf { it.model.language != model.language }
         val blockedPrimary = blocked(token)
         val secKnows = sec != null && (sec.model.index(lower) >= 0 || sec.model.known(lower))
-        if (literalOnly || (blockedPrimary && !secKnows)) return null
+        if (undoneLiteral || (blockedPrimary && !secKnows)) return null
         val allCaps = token.length >= 2 && token.all { it.isUpperCase() }
         if (token.drop(1).any { it.isUpperCase() } && !allCaps) return null
         if (lower in shorthand) return null
@@ -403,21 +412,30 @@ internal class TypingWord(
             val sCost = wordLmCost(sec, lower, secondaryPrevious, previousText)
             val pEff = pCost - langPrior * 0.5
             val sEff = sCost + langPrior * 0.5
-            if (model.language == "es" && lower in spanishFixes) {
-                val sUnigramCost = sec.model.index(lower).takeIf { it >= 0 }
-                    ?.let { sec.model.languageCost(-1, it) }
-                    ?: sec.model.validCost(lower)
+            val esDecoder = when {
+                model.language == "es" -> decoder
+                sec.model.language == "es" -> sec
+                else -> null
+            }
+            if (esDecoder != null && lower in spanishFixes) {
+                val otherDecoder = if (esDecoder === decoder) sec else decoder
+                val esPrev = if (esDecoder === decoder) previous else secondaryPrevious
+                val esSign = if (esDecoder === decoder) 1.0 else -1.0
+                val otherUnigramCost = otherDecoder.model.index(lower).takeIf { it >= 0 }
+                    ?.let { otherDecoder.model.languageCost(-1, it) }
+                    ?: otherDecoder.model.validCost(lower)
+                val otherEff = if (otherDecoder === decoder) pEff else sEff
                 val esFix = spanishFixes[lower]
                 val esFixCost = esFix?.let {
-                    wordLmCost(decoder, it.lowercase(), previous, previousText) - langPrior * 0.5
+                    wordLmCost(esDecoder, it.lowercase(), esPrev, previousText) - langPrior * 0.5 * esSign
                 } ?: Double.POSITIVE_INFINITY
-                if (sec.model.language == "en" && sUnigramCost != null && sUnigramCost < 14.5 &&
+                if (otherDecoder.model.language == "en" && otherUnigramCost != null && otherUnigramCost < 14.5 &&
                     previousText?.lowercase() in ENGLISH_STRONG_PREV
                 ) {
-                    lastWinningLanguage = sec.model.language
+                    lastWinningLanguage = otherDecoder.model.language
                     return null
                 }
-                if (sUnigramCost == null || sUnigramCost >= 14.5 || esFixCost < sEff) {
+                if (otherUnigramCost == null || otherUnigramCost >= 14.5 || esFixCost < otherEff) {
                     applyStaticFix("es", lower, allCaps)?.let {
                         lastWinningLanguage = "es"
                         return it
@@ -428,16 +446,21 @@ internal class TypingWord(
                 lastWinningLanguage = model.language
             } else if (sKnown && (!pKnown || sEff < pEff)) {
                 lastWinningLanguage = sec.model.language
+                val secInInvertedClause = sec.model.language == "es" && invertedClausePrev(before) != null
                 val ctxPrev = previousText ?: if (sec.model.language == "es") invertedClausePrev(before) else null
-                if (!allCaps && '\'' !in token) ContextWords.choice(sec.model, token, ctxPrev, null, sentenceStart, ending)
-                    ?.let { return it }
+                if (!allCaps && '\'' !in token) ContextWords.choice(
+                    sec.model, token, ctxPrev, null, sentenceStart, ending,
+                    inInvertedClause = secInInvertedClause,
+                )?.takeUnless(::blocked)?.let { return it }
                 applyStaticFix(sec.model.language, lower, allCaps)?.let { return it }
+                if (!allCaps) capitalisedIn(sec.model, token)?.let { return it }
                 return null
             } else if (!pKnown && !sKnown) {
                 if (allCaps || !spatial) return null
                 // Do not clobber valid Spanish enclitics or learned words.
                 if (isValidSpanishEnclitic(lower, model) || isValidSpanishEnclitic(lower, sec.model)) return null
-                if (capitalised(token) == null && (learned?.isLearned(model.language, token) == true || learned?.isLearned(sec.model.language, token) == true)) {
+                if (capitalised(token) == null && capitalisedIn(sec.model, token) == null &&
+                    (learned?.isLearned(model.language, token) == true || learned?.isLearned(sec.model.language, token) == true)) {
                     return null
                 }
                 val pDec = decision()
@@ -451,14 +474,18 @@ internal class TypingWord(
                     lastWinningLanguage = model.language
                     pDec.replace?.takeUnless { learned?.isDemoted(model.language, it) == true }?.let { formatSpatialFix(decoder, it) }
                         ?: capitalised(token)
+                        ?: capitalisedIn(sec.model, token)?.also { lastWinningLanguage = sec.model.language }
                 }
             }
         }
         // A word the same letters spell with an apostrophe or an accent, or one that sounds alike,
         // chosen by the word before when it says so clearly ("yes id" -> "yes I'd", "the id" stays).
+        val inInvertedClause = model.language == "es" && invertedClausePrev(before) != null
         val ctxPrev = previousText ?: if (model.language == "es") invertedClausePrev(before) else null
-        if (!allCaps && '\'' !in token) ContextWords.choice(model, token, ctxPrev, null, sentenceStart, ending)
-            ?.takeUnless(::blocked)?.let { return it }
+        if (!allCaps && '\'' !in token) ContextWords.choice(
+            model, token, ctxPrev, null, sentenceStart, ending,
+            inInvertedClause = inInvertedClause,
+        )?.takeUnless(::blocked)?.let { return it }
         applyStaticFix(model.language, lower, allCaps)?.let { return it }
         if (allCaps || !spatial) return null
         // Protect valid Spanish enclitics (e.g. "dámelo", "hacérselo", "vámonos") from false typo decoding.
@@ -482,10 +509,12 @@ internal class TypingWord(
 
     // `word` with its capital when it is all lowercase and the books nearly always write it with one
     // (95%), or, in German, half the time after an article or determiner ("das leben"); else null.
-    private fun capitalised(word: String): String? {
+    private fun capitalised(word: String): String? = capitalisedIn(model, word)
+
+    private fun capitalisedIn(targetModel: TypingModel, word: String): String? {
         if (word.length < 2 || word != word.lowercase()) return null
-        val share = model.capitals?.percent(word) ?: return null
-        if (share < 95 && !(model.language == "de" && share >= 50 && previousText in germanDeterminers)) return null
+        val share = targetModel.capitals?.percent(word) ?: return null
+        if (share < 95 && !(targetModel.language == "de" && share >= 50 && previousText in germanDeterminers)) return null
         val first = word.first().uppercase()
         return if (first.length == 1) first + word.drop(1) else null
     }
@@ -501,7 +530,7 @@ internal class TypingWord(
         if (token.isEmpty() || (ending == '.' && token.lowercase() in abbreviations)) return null
         var result: Correction? = null
         var priorWordLower = token.lowercase()
-        if (word?.taps != null && word.space != null && spatial && !literalOnly && taps.size == token.length &&
+        if (word?.taps != null && word.space != null && spatial && !undoneLiteral && taps.size == token.length &&
             listOf(word.typed, token).none { it.lowercase() in shorthand || decoder.personal?.owns(it) == true }) {
             val prev = previousWord(before.dropLast(word.text.length + 1)).takeIf { it.isNotEmpty() }
             decoder.merge(word.typed.lowercase(), word.taps, word.space, word.reach, token.lowercase(), taps,
@@ -547,11 +576,17 @@ internal class TypingWord(
     // The word before, revised now that `next` follows it, or null: words the context decides
     // (`ContextWords`); a word typed with its own apostrophe never gets here.
     private fun revision(text: String, next: String): String? {
-        if (!ContextWords.decides(model.language) || text.isEmpty() || (model.language == "en" && text.length < 2)) return null
+        val sec = secondaryDecoder?.takeIf { it.model.language != model.language }
+        val targetModel = if (sec != null && lastWinningLanguage == sec.model.language && ContextWords.decides(sec.model.language)) {
+            sec.model
+        } else {
+            model
+        }
+        if (!ContextWords.decides(targetModel.language) || text.isEmpty() || (targetModel.language == "en" && text.length < 2)) return null
         if (text == text.uppercase() && text != text.lowercase() && !text.startsWith("I'")) return null
         val rest = before.dropLast(text.length + 1)
         val prev = previousWord(rest).takeIf { it.isNotEmpty() }
-            ?: if (model.language == "es") {
+            ?: if (targetModel.language == "es") {
                 val trimmed = rest.trimEnd()
                 when {
                     trimmed.endsWith('¿') -> "¿"
@@ -559,8 +594,12 @@ internal class TypingWord(
                     else -> null
                 }
             } else null
-        val choice = ContextWords.choice(model, text, prev, next.substringBefore(' ').lowercase(), startsSentence(rest)) ?: return null
-        return choice.takeUnless { model.neverSuggest.blocks(it.lowercase(), suggestSwearWords, model.context(prev.orEmpty())) }
+        val inInverted = targetModel.language == "es" && findOpenInvertedMark(rest) != null
+        val choice = ContextWords.choice(
+            targetModel, text, prev, next.substringBefore(' ').lowercase(), startsSentence(rest),
+            inInvertedClause = inInverted,
+        ) ?: return null
+        return choice.takeUnless { targetModel.neverSuggest.blocks(it.lowercase(), suggestSwearWords, targetModel.context(prev.orEmpty())) }
     }
 
     private fun knows(spelling: String) = spelling.lowercase().let {
@@ -576,7 +615,7 @@ internal class TypingWord(
         val text = after.dropLast(1).takeLastWhile { it.isLetter() || it == '\'' || it == '\u2019' }
         if (text.isEmpty()) return
         val sameLetters = text.count { it != '\'' && it != '\u2019' } == token.length
-        val wordTaps = if (sameLetters && spatial && !literalOnly && taps.size == token.length) ArrayList(taps) else null
+        val wordTaps = if (sameLetters && spatial && !undoneLiteral && taps.size == token.length) ArrayList(taps) else null
         val spaceTap = if (wordTaps != null && space != null && grid != null) decoder.score(grid, space.x, space.y) else null
         val reach = if (spaceTap != null) decoder.rowCost(grid!!, space!!.x, space.y) else Double.POSITIVE_INFINITY
         pending = Finished(text, if (sameLetters) token else text, wordTaps, spaceTap, reach, after)
@@ -633,20 +672,35 @@ internal class TypingWord(
             }
             return null
         }
-        // A period after these makes an abbreviation ("approx.", "etc."), never a typo.
-        private val abbreviations = ("approx appt apt assn asst ave blvd cf co corp dept dr eg est etc fig govt ie inc jr lb " +
-            "lbs ltd misc mr mrs ms mt no nr oz pp prof pt rd sr st vol vs wk yr").split(' ').toSet()
+        private const val OPENING_MARKS = "¿¡«—–\u201C\u2018\"(["
+        // A period after these makes an abbreviation ("approx.", "etc."), never a typo or sentence end.
+        private val abbreviations = ("approx appt apt assn asst ave av blvd cf co corp dept dr dra eg e.g ej est etc fig govt " +
+            "ie i.e inc jr lb lbs ltd misc mr mrs ms mt no nr num núm oz pag pág pp prof pt rd sr sra srta st tel ud uds vol vs wk yr").split(' ').toSet()
+        private fun isInitialChain(token: String): Boolean {
+            if ('.' !in token) return false
+            val parts = token.split('.')
+            return parts.size >= 2 && parts.all { it.length == 1 && it[0].isLetter() }
+        }
         // Whether the next word starts a sentence: the start, a new line, or . ! ? (and closing quotes
-        // or brackets) and a space.
+        // or brackets) and a space, skipping opening marks and ignoring abbreviations / initial chains.
         fun startsSentence(before: String): Boolean {
-            val last = before.lastOrNull() ?: return true
+            if (before.isEmpty()) return true
+            val trimmedOpenings = before.trimEnd { it in OPENING_MARKS }
+            if (trimmedOpenings.isEmpty()) return true
+            val last = trimmedOpenings.last()
             if (last == '\n') return true
             if (!last.isWhitespace()) return false
-            var rest = before.trimEnd { it.isWhitespace() && it != '\n' }
+            var rest = trimmedOpenings.trimEnd { (it.isWhitespace() && it != '\n') || it in OPENING_MARKS }
             val written = rest.lastOrNull() ?: return true
             if (written == '\n') return true
             rest = rest.trimEnd { it in "\"')]\u201D\u2019" }
-            return rest.lastOrNull()?.let { it in ".!?" } ?: false
+            val mark = rest.lastOrNull() ?: return false
+            if (mark == '!' || mark == '?') return true
+            if (mark != '.') return false
+            val beforeDot = rest.dropLast(1)
+            val prevToken = beforeDot.takeLastWhile { !it.isWhitespace() && it !in OPENING_MARKS && it !in "\"')]\u201D\u2019" }.lowercase()
+            if (prevToken in abbreviations || isInitialChain(prevToken)) return false
+            return true
         }
         // After these German writes the noun with a capital ("das Haus", "im Haus", "mein Haus"), so
         // a word the books write both ways is a noun here (iOS GermanCapitals.determiners).
@@ -673,6 +727,6 @@ internal class TypingWord(
             "fr" to setOf("c", "d", "j", "l", "m", "n", "s", "t", "qu", "jusqu", "lorsqu", "puisqu", "quoiqu", "presqu"),
             "it" to setOf("c", "d", "l", "m", "n", "s", "t", "v", "un", "all", "dall", "dell", "nell", "sull", "coll",
                 "quest", "quell", "bell", "sant", "tutt", "nessun", "buon"))
-        fun boundary(c: Char?) = c == null || c.isWhitespace() || c in "([{“‘\",;!?:"
+        fun boundary(c: Char?) = c == null || c.isWhitespace() || c in "([{“‘\",;!?:¿¡«—–"
     }
 }

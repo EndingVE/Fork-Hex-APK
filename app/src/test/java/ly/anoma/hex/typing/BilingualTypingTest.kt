@@ -286,4 +286,44 @@ class BilingualTypingTest {
             assertEquals("en", word.lastWinningLanguage)
         }
     }
+
+    @Test fun bilingualParityAppliesSecondaryCapitalsRevisionAndEnEsSpanishFixes() {
+        val es = model("es")
+        val en = model("en")
+        val gEs = grid("es")
+        val esEn = TypingWord(SpatialDecoder(es), spatial = true, secondaryDecoder = SpatialDecoder(en))
+
+        // Secondary model capitals in ES+EN.
+        for ((typed, expected) in listOf("monday" to "Monday", "friday" to "Friday", "london" to "London")) {
+            esEn.langPrior = 0.0
+            esEn.reset("see you ")
+            for (c in typed) esEn.letter(c.toString(), gEs.centres.getValue(c).x, gEs.centres.getValue(c).y, gEs)
+            val fix = esEn.finish(' ')
+            assertEquals("Expected secondary capital for '$typed'", expected, fix?.replacement)
+            assertEquals("Expected lang for '$typed'", if (typed == "london") "es" else "en", fix?.language)
+        }
+
+        // Secondary revision() in ES+EN.
+        esEn.langPrior = 0.0
+        assertEquals("it's good ", esEn.typeSentence(gEs, "its good "))
+        esEn.langPrior = 0.0
+        assertEquals("we'll see ", esEn.typeSentence(gEs, "well see "))
+
+        // EN+ES spanishFixes rescue.
+        val gEn = grid("en")
+        val enEs = TypingWord(SpatialDecoder(en), spatial = true, secondaryDecoder = SpatialDecoder(es))
+        for ((typed, expected) in listOf(
+            "proximo" to "próximo",
+            "tenia" to "tenía",
+            "ultimo" to "último",
+            "pagina" to "página",
+        )) {
+            enEs.langPrior = 0.0
+            enEs.reset("el ")
+            for (c in typed) enEs.letter(c.toString(), gEn.centres.getValue(c).x, gEn.centres.getValue(c).y, gEn)
+            val fix = enEs.finish(' ')
+            assertEquals("Expected EN+ES Spanish fix for '$typed'", expected, fix?.replacement)
+            assertEquals("es", fix?.language)
+        }
+    }
 }

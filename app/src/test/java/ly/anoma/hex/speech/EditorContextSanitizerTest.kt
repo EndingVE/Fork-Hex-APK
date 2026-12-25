@@ -477,6 +477,9 @@ class EditorContextSanitizerTest {
             "recovery-phrases",
             "claves_acceso",
             "códigos",
+            "contraseñas",
+            "bankAccount",
+            "securityCode",
             "frases_seguridad",
             "miContraseña",
         )) {
@@ -589,9 +592,17 @@ class EditorContextSanitizerTest {
             "Api2Password",
             "Sql9Clave",
             "Web3Secret",
+            "Api2Admin",
+            "Sql9Bank",
+            "Http2PinCode",
+            "Api1OtpCode",
+            "Dns4WifiHome",
+            "Ssh2Creds",
+            "Api2Keyring",
         )
         for (token in blockedTokens) {
             assertTrue("Expected password-like token blocked: $token", EditorContextSanitizer.isPasswordLikeSingleToken(token))
         }
+        assertFalse("OAuth2Token must remain allowed", EditorContextSanitizer.isPasswordLikeSingleToken("OAuth2Token"))
     }
 }

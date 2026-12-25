@@ -75,11 +75,142 @@ class SpanishFixesTest {
 
     @Test fun encliticValidatorAcceptsValidSpanishFormsAndRejectsGarbage() {
         val model = esModel()
-        for (valid in listOf("dámelo", "hacérselo", "decirme", "dígame", "vámonos")) {
+        for (valid in listOf(
+            "dame", "dime", "hazlo", "ponlo", "tenlo", "venlo", "verlo", "hacerlo",
+            "decirte", "decirme", "dámelo", "hacérselo", "dígame", "cuéntame", "vámonos",
+            "diciéndome", "haciéndolo",
+        )) {
             assertTrue("Expected valid Spanish enclitic: $valid", isValidSpanishEnclitic(valid, model))
         }
-        for (invalid in listOf("zxrlo", "tntme", "abc", "qwertyse")) {
+        for (invalid in listOf(
+            "zxrlo", "tntme", "abc", "qwertyse",
+            "enla", "conla", "porla", "parala", "nome", "nose", "nolo",
+            "quete", "quese", "comote", "yame", "todolo",
+            "hablame", "sientate", "acuerdate", "cuentame", "digame",
+            "llamame", "mirame", "escuchame", "ayudame",
+        )) {
             assertFalse("Expected invalid Spanish enclitic: $invalid", isValidSpanishEnclitic(invalid, model))
+        }
+    }
+
+    @Test fun encliticFixesImperativesAndSplitsClosedClassPairs() {
+        val model = esModel()
+        val g = esGrid()
+        val w = TypingWord(SpatialDecoder(model), spatial = true)
+        val imperativeFixes = mapOf(
+            "hablame" to "háblame",
+            "sientate" to "siéntate",
+            "acuerdate" to "acuérdate",
+            "cuentame" to "cuéntame",
+            "digame" to "dígame",
+            "llamame" to "llámame",
+            "mirame" to "mírame",
+            "escuchame" to "escúchame",
+            "ayudame" to "ayúdame",
+        )
+        for ((typed, expected) in imperativeFixes) {
+            w.reset("hola ")
+            for (c in typed) w.letter(c.toString(), g.centres.getValue(c).x, g.centres.getValue(c).y, g)
+            assertEquals("Expected imperative fix for '$typed'", expected, w.finish(' ')?.replacement)
+        }
+
+        val splits = mapOf(
+            "enla" to "en la",
+            "conla" to "con la",
+            "porla" to "por la",
+            "parala" to "para la",
+            "nome" to "no me",
+            "nose" to "no se",
+            "nolo" to "no lo",
+            "quete" to "que te",
+            "quese" to "que se",
+            "yame" to "ya me",
+            "todolo" to "todo lo",
+        )
+        for ((typed, expected) in splits) {
+            w.reset("hola ")
+            for (c in typed) w.letter(c.toString(), g.centres.getValue(c).x, g.centres.getValue(c).y, g)
+            assertEquals("Expected split for '$typed'", expected, w.finish(' ')?.replacement)
+        }
+        // "comote" is no longer protected as an enclitic (isValidSpanishEnclitic == false);
+        // spatial decoding corrects it (to "comité", a 1-key neighbor of "comote", or "como te").
+        w.reset("hola ")
+        for (c in "comote") w.letter(c.toString(), g.centres.getValue(c).x, g.centres.getValue(c).y, g)
+        val comoteFix = w.finish(' ')?.replacement
+        assertTrue("Expected 'comote' to be corrected (not protected), got $comoteFix", comoteFix == "como te" || comoteFix == "comité")
+    }
+
+    @Test fun invertedClauseAndTeRulesAvoidFalseAccents() {
+        val model = esModel()
+        val g = esGrid()
+        val w = TypingWord(SpatialDecoder(model), spatial = true)
+
+        for ((before, typed, expected) in listOf(
+            Triple("¿por ", "que", "qué"),
+            Triple("¿a ", "donde", "dónde"),
+            Triple("¿con ", "quien", "quién"),
+            Triple("¿y ", "como", "cómo"),
+            Triple("¿para ", "que", "qué"),
+            Triple("¿de ", "donde", "dónde"),
+            Triple("¿desde ", "cuando", "cuándo"),
+            Triple("¿hacia ", "donde", "dónde"),
+            Triple("¿con ", "quienes", "quiénes"),
+            Triple("¿", "cuanta", "cuánta"),
+            Triple("¿", "cuantos", "cuántos"),
+            Triple("¿", "cuantas", "cuántas"),
+            Triple("¿", "cuales", "cuáles"),
+        )) {
+            w.reset(before)
+            for (c in typed) w.letter(c.toString(), g.centres.getValue(c).x, g.centres.getValue(c).y, g)
+            assertEquals("Expected '$expected' after '$before'", expected, w.finish(' ')?.replacement)
+        }
+
+        w.reset("¿crees ")
+        for (c in "que") w.letter(c.toString(), g.centres.getValue(c).x, g.centres.getValue(c).y, g)
+        assertNull("Conjunction in '¿crees que ' must stay unaccented", w.finish(' '))
+
+        // "te" vs "té"
+        for (prev in listOf("tu", "el", "este", "ese")) {
+            assertNull(
+                "Expected '$prev te ' (next=null) to stay unaccented",
+                ContextWords.choice(model, "te", prev, null, startsSentence = false, ending = ' '),
+            )
+        }
+        assertEquals("té", ContextWords.choice(model, "te", "un", null, startsSentence = false, ending = ' '))
+        assertEquals("té", ContextWords.choice(model, "te", "de", null, startsSentence = false, ending = ' '))
+        for (mod in listOf("verde", "negro", "rojo", "blanco", "helado", "caliente", "frío", "frio", "con")) {
+            assertEquals(
+                "Expected 'te $mod' -> 'té'",
+                "té",
+                ContextWords.choice(model, "te", null, mod, startsSentence = false, ending = ' '),
+            )
+        }
+        assertEquals("té", ContextWords.choice(model, "te", "el", null, startsSentence = false, ending = '.'))
+        assertEquals("té", ContextWords.choice(model, "te", "mi", null, startsSentence = false, ending = ','))
+
+        for ((input, expected) in listOf(
+            "tu te vas" to "tú te vas ",
+            "el te dijo" to "el te dijo ",
+            "este te gusta" to "este te gusta ",
+        )) {
+            val words = input.split(' ')
+            val sb = StringBuilder()
+            for (part in words) {
+                w.reset(sb.toString())
+                for (c in part) w.letter(c.toString(), g.centres.getValue(c).x, g.centres.getValue(c).y, g)
+                val fix = w.finish(' ')
+                if (fix != null) {
+                    val base = sb.toString().dropLast(fix.original.length)
+                    sb.setLength(0)
+                    sb.append(base).append(fix.replacement)
+                } else {
+                    sb.append(part)
+                }
+                sb.append(' ')
+            }
+            val result = sb.toString()
+            assertFalse("Expected 'te' (never 'té') in '$result'", result.contains(" té "))
+            assertEquals(expected, result)
         }
     }
 
@@ -208,7 +339,11 @@ class SpanishFixesTest {
                 ContextWords.choice(model, "aun", "y", follower, startsSentence = false, ending = ' '),
             )
         }
-        assertEquals("aún", ContextWords.choice(model, "aun", "y", null, startsSentence = false, ending = ' '))
+        assertNull(
+            "Expected live 'y aun ' (next=null, ending=' ') to stay unaccented",
+            ContextWords.choice(model, "aun", "y", null, startsSentence = false, ending = ' '),
+        )
+        assertEquals("aún", ContextWords.choice(model, "aun", "y", null, startsSentence = false, ending = '.'))
         assertEquals("aún", ContextWords.choice(model, "aun", "y", "no", startsSentence = false, ending = ' '))
         assertEquals("aún", ContextWords.choice(model, "aun", "no", "cuando", startsSentence = false, ending = ' '))
     }

@@ -77,7 +77,7 @@ internal object EditorContextSanitizer {
     private val ticketPattern = Regex("""^[A-Z]{3,6}-\d{1,5}$""")
     private val singleCaseIdentPattern = Regex("""^[a-z]{2,}(?:[-_][a-z]{2,})*[-_]\d{1,4}(?:\.\d{1,3})?$""")
     private val sensitiveIdentFragment = Regex("""(?:pass|secret|clave|hunter|pwd|admin|pin|otp|key|token|cred|auth|wifi|bank)""")
-    private val camelSecretFragment = Regex("""(?i)(?:pass|secret|clave|pwd)""")
+    private val camelSecretFragment = Regex("""(?i)(?:pass|secret|clave|pwd|pin|otp|admin|wifi|bank|key|cred)""")
     private val camelCodeDigitPattern = Regex(
         """^(?:Http|OAuth|Web|Base|Utf|Sha|Md|Aes|Rsa|Tls|Ssl|Ip|Dns|Ssh|Sql|Xml|Html|Css|Api|Sdk|Cpu|Gpu|S3|Ec2|B64)[0-9]{1,2}[A-Z][a-z]{2,}[A-Za-z]*$""",
     )
@@ -153,7 +153,7 @@ internal object EditorContextSanitizer {
 
     /** 1:1 Cyrillic/Greek lookalike folding used strictly for matching and span locating so
      * legitimate non-Latin text is never rewritten unless it matches a sensitive rule. */
-    private fun foldHomoglyphs(text: String): String {
+    internal fun foldHomoglyphs(text: String): String {
         var out: StringBuilder? = null
         for (i in text.indices) {
             val c = text[i]

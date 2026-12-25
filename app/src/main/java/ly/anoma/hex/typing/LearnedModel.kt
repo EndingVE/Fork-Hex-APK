@@ -2234,7 +2234,9 @@ internal class LearnedModel(
         }
 
         private fun normalizeSensitiveFieldText(raw: CharSequence): String =
-            EditorContextSanitizer.normalizeForPrompt(raw.toString())
+            EditorContextSanitizer.foldHomoglyphs(
+                EditorContextSanitizer.normalizeForPrompt(raw.toString())
+            )
                 .replace(SENSITIVE_SEPARATORS, " ")
                 .replace(CAMEL_LOWER_UPPER, "$1 $2")
                 .replace(CAMEL_ACRONYM_WORD, "$1 $2")
