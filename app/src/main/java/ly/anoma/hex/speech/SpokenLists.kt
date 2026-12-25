@@ -384,7 +384,7 @@ internal object SpokenLists {
                 determiners = words("un una el la los las este esta estos estas ese esa eso mi mis tu tus su sus nuestra " +
                     "nuestro otra otro cada de del con en para por al a"),
                 breakFollowers = words("de del es fue que para y"),
-                connectors = words("y e luego despues tambien"),
+                connectors = words("y e luego despues tambien ademas"),
                 alternatives = words("o u"),
                 ordinals = mapOf("primero" to 1, "primera" to 1, "primeramente" to 1, "segundo" to 2, "segunda" to 2,
                     "tercero" to 3, "tercera" to 3, "cuarto" to 4, "cuarta" to 4, "quinto" to 5, "quinta" to 5, "sexto" to 6,
@@ -400,10 +400,10 @@ internal object SpokenLists {
                 finals = phrases("en ultimo lugar" to false, "por ultimo" to false, "finalmente" to false),
                 cardinals = mapOf("uno" to 1, "una" to 1, "dos" to 2, "tres" to 3, "cuatro" to 4, "cinco" to 5, "seis" to 6,
                     "siete" to 7, "ocho" to 8, "nueve" to 9, "diez" to 10),
-                keywords = words("numero paso"),
+                keywords = words("numero paso punto item"),
                 bullets = phrases("siguiente vineta" to false, "siguiente elemento" to false, "vineta" to false,
-                    "guion" to true),
-                bulletFollowers = words("de del es fue que"),
+                    "bullet" to false, "guion medio" to true, "guion" to true, "item" to false, "punto" to true),
+                bulletFollowers = words("de del es fue que y en final aparte seguido coma clave medio muerto fuerte debil critico"),
             )
         }
     }

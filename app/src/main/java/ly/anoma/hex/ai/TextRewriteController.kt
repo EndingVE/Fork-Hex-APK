@@ -250,6 +250,9 @@ internal class TextRewriteController internal constructor(
     private fun errorMessageFor(reason: FallbackReason): String = when (reason) {
         FallbackReason.MissingKey -> "Falta API key"
         FallbackReason.AuthRejected -> "API key inválida"
+        FallbackReason.Forbidden -> "Acceso denegado"
+        FallbackReason.ModelNotFound -> "Modelo no encontrado"
+        FallbackReason.ServerError -> "Error del servidor"
         FallbackReason.RateLimited -> "Límite temporal"
         FallbackReason.Timeout -> "Tiempo agotado"
         FallbackReason.NetworkError -> "Sin conexión"

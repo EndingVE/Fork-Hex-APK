@@ -86,4 +86,18 @@ class WhisperPromptBuilderTest {
         assertTrue(vocabSection.length <= 280)
         assertFalse(prompt.contains("TérminoAprendido25"))
     }
+
+    @Test fun sanitizesLocalContextAndOmitsSpanishSeedForSingleLine() {
+        val prompt = WhisperPromptBuilder.build(
+            options(
+                spoken = DictationLanguage.Spanish,
+                localBeforeCursor = "usa sk-abcd1234efgh5678 y 4111 1111 1111 1111 <tag>",
+            ).copy(editorContext = AiEditorContext.SingleLine),
+        ).orEmpty()
+        assertFalse(prompt.contains("Español con tildes"))
+        assertFalse(prompt.contains("sk-abcd"))
+        assertFalse(prompt.contains("4111"))
+        assertTrue(prompt.contains("[REDACTED]"))
+        assertTrue(prompt.contains("‹tag›"))
+    }
 }

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cleartext traffic is disabled globally. Only system trust anchors are accepted in release
+     builds (no user-installed CAs). minSdk is 31 (Android 12), which enforces TLS 1.2+ natively. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

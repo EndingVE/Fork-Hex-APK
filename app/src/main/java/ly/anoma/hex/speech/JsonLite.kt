@@ -69,30 +69,46 @@ internal object JsonLite {
         return value
     }
 
-    /** Extracts one incremental chat completion delta. Accepts either a raw SSE JSON payload or a
-     * whole `data: {...}` line; `[DONE]`, heartbeats, and non-text deltas return null. */
-    fun extractDeltaContent(event: String): String? {
+    /** Parsed result of one SSE JSON payload, extracted in a single pass. */
+    internal data class SseDelta(
+        val content: String?,
+        val hasActivity: Boolean,
+        val finishReason: String? = null,
+        val errorMessage: String? = null,
+    )
+
+    /** Parses one SSE JSON payload (or `data: {...}` line) in a single pass. Returns null for empty
+     * payloads, `[DONE]`, or malformed/non-object JSON; JSON error payloads return [SseDelta.errorMessage]. */
+    fun extractDelta(event: String): SseDelta? {
         val payload = event.trim().removePrefix("data:").trim()
         if (payload.isEmpty() || payload == "[DONE]") return null
         val root = runCatching { parse(payload) as? Map<*, *> }.getOrNull() ?: return null
-        val choices = root["choices"] as? List<*> ?: return null
-        val first = choices.firstOrNull() as? Map<*, *> ?: return null
-        val delta = first["delta"] as? Map<*, *> ?: return null
-        return extractTextContent(delta["content"])
-    }
-
-    /** True when an SSE delta contains non-empty assistant content or reasoning tokens. */
-    fun hasDeltaActivity(event: String): Boolean {
-        val payload = event.trim().removePrefix("data:").trim()
-        if (payload.isEmpty() || payload == "[DONE]") return false
-        val root = runCatching { parse(payload) as? Map<*, *> }.getOrNull() ?: return false
-        val choices = root["choices"] as? List<*> ?: return false
-        val first = choices.firstOrNull() as? Map<*, *> ?: return false
-        val delta = first["delta"] as? Map<*, *> ?: return false
-        return !extractTextContent(delta["content"]).isNullOrEmpty() ||
+        val err = root["error"]
+        if (err != null) {
+            val message = when (err) {
+                is Map<*, *> -> (err["message"] as? String)?.takeIf { it.isNotBlank() }
+                is String -> err.takeIf { it.isNotBlank() }
+                else -> null
+            } ?: "SSE error"
+            return SseDelta(content = null, hasActivity = false, finishReason = null, errorMessage = message)
+        }
+        val choices = root["choices"] as? List<*> ?: return SseDelta(content = null, hasActivity = false)
+        val first = choices.firstOrNull() as? Map<*, *> ?: return SseDelta(content = null, hasActivity = false)
+        val finishReason = (first["finish_reason"] as? String)?.takeIf { it.isNotBlank() }
+        val delta = first["delta"] as? Map<*, *> ?: return SseDelta(content = null, hasActivity = false, finishReason = finishReason)
+        val content = extractTextContent(delta["content"])
+        val hasActivity = !content.isNullOrEmpty() ||
             !extractTextContent(delta["reasoning_content"]).isNullOrEmpty() ||
             !extractTextContent(delta["reasoning"]).isNullOrEmpty()
+        return SseDelta(content = content, hasActivity = hasActivity, finishReason = finishReason)
     }
+
+    /** Extracts one incremental chat completion delta. Accepts either a raw SSE JSON payload or a
+     * whole `data: {...}` line; `[DONE]`, heartbeats, and non-text deltas return null. */
+    fun extractDeltaContent(event: String): String? = extractDelta(event)?.content
+
+    /** True when an SSE delta contains non-empty assistant content or reasoning tokens. */
+    fun hasDeltaActivity(event: String): Boolean = extractDelta(event)?.hasActivity == true
 
     fun extractChatContent(body: String): String? {
         val root = runCatching { parse(body) as? Map<*, *> }.getOrNull() ?: return null

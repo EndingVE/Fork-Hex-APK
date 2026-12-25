@@ -53,7 +53,9 @@ internal object SpokenCleanup {
     // with only a pause before ("ask Jordan, actually ask Sam"). "sorry" and "no" also start prose.
     private val explicit = phrases("i mean|i meant|or rather|or actually|actually no|scratch that|make that|correction|no sorry|oh sorry|actually|rather|wait|no wait|wait no")
     // Words a speaker repeats by stumbling ("I I think", "We, we need"); "that that" and "had had" are English.
-    private val repeatable = ("i we you he she they it my your our their his her the a an to of in on at by for with from and but let's i'm it's we're you're").split(' ').toSet()
+    private val repeatableEn = ("i we you he she they it my your our their his her the a an to of in on at by for with from and but let's i'm it's we're you're").split(' ').toSet()
+    // Spanish stutters (intentionally excludes "no" so correction cues like "no no" stay intact).
+    private val repeatableEs = ("yo tú tu él el ella nosotros nosotras ellos ellas mi mis tus su sus la las lo los un una unos unas de del en al con por para y o pero que es me te se le les nos he ha").split(' ').toSet()
     private val fragment = Regex("[A-Za-z]{1,3}-")
     private val whitespace = Regex("\\s+")
     private val nonWhitespace = Regex("\\S+")
@@ -110,7 +112,9 @@ internal object SpokenCleanup {
             if (n == 0) i++ else remove(i, n)
         }
 
-        if (english) {
+        val spanish = lang == "es"
+        if (english || spanish) {
+            val repeatable = if (spanish) repeatableEs else repeatableEn
             i = 0
             while (i < words.size) {
                 val n = (4 downTo 1).firstOrNull { n ->
@@ -194,11 +198,14 @@ internal object SpokenCleanup {
         for ((start, end, value) in edits) { out.append(text, cursor, start).append(value); cursor = end }
         return out.append(text, cursor, text.length).toString()
     }
-    private fun english(lang: String?) = (lang ?: "en").substringBefore('-').lowercase(Locale.ROOT) == "en"
+    private fun langCode(lang: String?) = (lang ?: "en").substringBefore('-').substringBefore('_').lowercase(Locale.ROOT)
+    private fun english(lang: String?) = langCode(lang) == "en"
+    private fun spanish(lang: String?) = langCode(lang) == "es"
 
-    /** "at the rate" (India's name for @) before a domain, and "at sign" anywhere, become "@"; an
-     * address said around it joins up in lowercase: "John at the rate Gmail dot com" -> "john@gmail.com". */
+    /** "at the rate" / "at sign" (English) or "arroba" + "punto" (Spanish) become "@" and join
+     * spoken email addresses in lowercase: "John at the rate Gmail dot com" -> "john@gmail.com". */
     fun symbols(text: String, lang: String?): String {
+        if (spanish(lang)) return spanishSymbols(text)
         if (!english(lang) || !text.contains("at", ignoreCase = true)) return text
         val tokens = gluedDomains(tokens(text), text)
         val edits = mutableListOf<Triple<Int, Int, String>>()
@@ -209,7 +216,7 @@ internal object SpokenCleanup {
             val (end, ambiguous) = marker
             val next = end + 1
             if (ambiguous && next < tokens.size && bare(tokens[next].word) == "of") { i = next; continue }
-            val domain = addressDomain(tokens, next)
+            val domain = addressDomain(tokens, next, "dot")
             if (domain != null) {
                 var start = i
                 val local = mutableListOf<String>()
@@ -228,6 +235,44 @@ internal object SpokenCleanup {
                 edits += Triple(tokens[i].start, tokens[end].end, "@" + last.takeLastWhile { it in close })
                 i = end + 1
             } else i = end + 1
+        }
+        return splice(text, edits)
+    }
+
+    private fun spanishSymbols(text: String): String {
+        if (!text.contains("arroba", ignoreCase = true)) return text
+        val tokens = tokens(text)
+        val edits = mutableListOf<Triple<Int, Int, String>>()
+        val nounBlockers = setOf("el", "la", "un", "una")
+        var i = 0
+        while (i < tokens.size) {
+            if (bare(tokens[i].word) != "arroba") { i++; continue }
+            val next = i + 1
+            val domain = addressDomain(tokens, next, "punto")
+            if (domain != null) {
+                var start = i
+                val local = mutableListOf<String>()
+                tokens.getOrNull(i - 1)?.let { localPart(it.word) }?.let { part ->
+                    local += part; start = i - 1
+                    while (start >= 2 && bare(tokens[start - 1].word) == "punto") {
+                        val before = localPart(tokens[start - 2].word) ?: break
+                        local.add(0, before); start -= 2
+                    }
+                }
+                val address = (local.joinToString(".") + "@" + domain.first.joinToString(".")).lowercase(Locale.ROOT)
+                edits += Triple(tokens[start].start, tokens[domain.second].end, address + domain.third)
+                i = domain.second + 1
+            } else {
+                val prevBare = tokens.getOrNull(i - 1)?.let { bare(it.word) }.orEmpty()
+                val nextBare = tokens.getOrNull(next)?.let { bare(it.word) }.orEmpty()
+                if (prevBare in nounBlockers || nextBare == "de") {
+                    i++
+                    continue
+                }
+                val trailing = tokens[i].word.takeLastWhile { it in close }
+                edits += Triple(tokens[i].start, tokens[i].end, "@$trailing")
+                i++
+            }
         }
         return splice(text, edits)
     }
@@ -265,8 +310,8 @@ internal object SpokenCleanup {
         return null
     }
 
-    /** Labels joined by "dot" or "." (at least two, ending in letters), its end, and the marks after it. */
-    private fun addressDomain(tokens: List<Token>, from: Int): Triple<List<String>, Int, String>? {
+    /** Labels joined by [dotWord] or "." (at least two, ending in letters), its end, and the marks after it. */
+    private fun addressDomain(tokens: List<Token>, from: Int, dotWord: String = "dot"): Triple<List<String>, Int, String>? {
         val labels = mutableListOf<String>()
         var position = from
         var trailing = ""
@@ -278,7 +323,7 @@ internal object SpokenCleanup {
             labels += parts
             trailing = word.drop(core.length)
             val following = tokens.getOrNull(position + 2)
-            if (trailing.isNotEmpty() || tokens.getOrNull(position + 1)?.word?.lowercase(Locale.ROOT) != "dot" ||
+            if (trailing.isNotEmpty() || tokens.getOrNull(position + 1)?.let { bare(it.word) } != dotWord ||
                 following == null || !isLabel(core(following.word).split('.').first())) break
             position += 2
         }
@@ -296,29 +341,36 @@ internal object SpokenCleanup {
         return word
     }
 
-    private val countWords = listOf("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    private val countWordsEn = listOf("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
         "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty")
+        .withIndex().associate { it.value to it.index + 1 }
+    private val countWordsEs = listOf("uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve", "diez",
+        "once", "doce", "trece", "catorce", "quince", "dieciseis", "diecisiete", "dieciocho", "diecinueve", "veinte")
         .withIndex().associate { it.value to it.index + 1 }
 
     /** A count of three or more numbers from one, with only commas or spaces between, in digits:
-     * "Test one, two, three." -> "Test 1, 2, 3."; "Testing 123" -> "Testing 1, 2, 3". */
+     * "Test one, two, three." -> "Test 1, 2, 3."; "Prueba uno, dos, tres." -> "Prueba 1, 2, 3.". */
     fun counts(text: String, lang: String?): String {
-        if (!english(lang)) return text
+        val isEs = spanish(lang)
+        if (!english(lang) && !isEs) return text
+        val wordMap = if (isEs) countWordsEs else countWordsEn
+        val joinTriggers = if (isEs) setOf("prueba", "probando", "test", "testing") else setOf("test", "testing")
+        val zeroWord = if (isEs) "cero" else "zero"
         val tokens = tokens(text)
         val edits = mutableListOf<Triple<Int, Int, String>>()
         var i = 0
         while (i < tokens.size) {
-            val joined = joinedCount(tokens, i)
+            val joined = joinedCount(tokens, i, joinTriggers)
             if (joined != null) { edits += Triple(tokens[i].start, tokens[i].end, joined); i++; continue }
             val count = mutableListOf<Pair<Int, String>>()
             while (true) {
-                val number = tokens.getOrNull(i + count.size)?.let { countNumber(it.word) } ?: break
+                val number = tokens.getOrNull(i + count.size)?.let { countNumber(it.word, wordMap) } ?: break
                 if (number.first != count.size + 1) break
                 count += number
                 if (number.second.isNotEmpty() && number.second != ",") break
             }
             val previous = tokens.getOrNull(i - 1)?.let { bare(it.word) } ?: ""
-            val followsNumber = countNumber(previous) != null || previous == "zero" ||
+            val followsNumber = countNumber(previous, wordMap) != null || previous == zeroWord ||
                 (previous.isNotEmpty() && previous.all(Char::isDigit))
             if (count.size < 3 || followsNumber) { i++; continue }
             val last = i + count.size - 1
@@ -329,17 +381,17 @@ internal object SpokenCleanup {
         return splice(text, edits)
     }
 
-    private fun countNumber(word: String): Pair<Int, String>? {
+    private fun countNumber(word: String, wordMap: Map<String, Int>): Pair<Int, String>? {
         val core = core(word)
         val trailing = word.drop(core.length)
-        countWords[core.lowercase(Locale.ROOT)]?.let { return it to trailing }
+        wordMap[VocabularySpelling.foldDiacritics(core)]?.let { return it to trailing }
         if (core.isEmpty() || core.length > 2 || core.first() == '0' || !core.all { it in '0'..'9' }) return null
         return core.toInt() to trailing
     }
 
-    private fun joinedCount(tokens: List<Token>, i: Int): String? {
+    private fun joinedCount(tokens: List<Token>, i: Int, triggers: Set<String>): String? {
         val before = tokens.getOrNull(i - 1) ?: return null
-        if (bare(before.word) !in setOf("test", "testing") || end(before.word)) return null
+        if (bare(before.word) !in triggers || end(before.word)) return null
         val word = tokens[i].word
         val core = core(word)
         val trailing = word.drop(core.length)

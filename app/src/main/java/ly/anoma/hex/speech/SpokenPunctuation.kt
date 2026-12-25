@@ -114,15 +114,17 @@ internal object SpokenPunctuation {
 
         private fun isOpen(pair: Bracket) = when (pair) {
             Bracket.Paren -> count('(') > count(')')
+            Bracket.Square -> count('[') > count(']')
+            Bracket.AngleQuote -> count('«') > count('»')
             Bracket.Quote -> count(table.open) > count(table.close) || count('"') % 2 == 1
         }
 
-        /** Whether a closing quote name follows end, with words between. */
+        /** Whether a closing quote name follows end, with words between (supports multiline quotes). */
         private fun closingQuote(end: Int, toggles: Boolean): Boolean {
             var index = end
             var between = false
-            while (index < tokens.size) {
-                if ('\n' in tokens[index].text) return false
+            val limit = minOf(tokens.size, end + 200)
+            while (index < limit) {
                 val found = if (tokens[index].isWord) command(index) else null
                 if (found != null) {
                     val mark = found.first.mark
@@ -285,11 +287,18 @@ internal object SpokenPunctuation {
         private fun closeWith(pair: Bracket) {
             val straight = pair == Bracket.Quote && count('"') % 2 == 1
             trimEnd(" \t,;:")
-            out.append(if (pair == Bracket.Paren) ')' else if (straight) '"' else table.close)
+            out.append(
+                when (pair) {
+                    Bracket.Paren -> ')'
+                    Bracket.Square -> ']'
+                    Bracket.AngleQuote -> '»'
+                    Bracket.Quote -> if (straight) '"' else table.close
+                },
+            )
         }
     }
 
-    private enum class Bracket { Paren, Quote }
+    private enum class Bracket { Paren, Square, AngleQuote, Quote }
 
     private sealed interface Mark
     /** Against the word before: , . ? ! : ; … */
@@ -312,7 +321,7 @@ internal object SpokenPunctuation {
 
     private enum class Family {
         Comma, Period, Question, Exclamation, Colon, Semicolon, Ellipsis, Dash, Hyphen,
-        Apostrophe, At, Hashtag, Dollar, Quote, Paren, Smiley
+        Apostrophe, At, Hashtag, Dollar, Percent, Slash, Quote, Paren, Square, Smiley
     }
     private val numeric = setOf(Family.Comma, Family.Period, Family.Colon)
     private val sentenceEnds = setOf(Family.Question, Family.Exclamation, Family.Period)
@@ -495,12 +504,30 @@ internal object SpokenPunctuation {
                 c("abre signo de exclamación", Open("¡"), Family.Exclamation),
                 c("signo de exclamación de apertura", Open("¡"), Family.Exclamation),
                 c("abrir exclamación", Open("¡"), Family.Exclamation),
+                c("abrir signo de admiración", Open("¡"), Family.Exclamation),
+                c("abre signo de admiración", Open("¡"), Family.Exclamation),
+                c("signo de admiración de apertura", Open("¡"), Family.Exclamation),
+                c("abrir admiración", Open("¡"), Family.Exclamation),
+                c("abre admiración", Open("¡"), Family.Exclamation),
                 c("cerrar signo de exclamación", Attach("!"), Family.Exclamation),
                 c("cierra signo de exclamación", Attach("!"), Family.Exclamation),
                 c("signo de exclamación de cierre", Attach("!"), Family.Exclamation),
                 c("cerrar exclamación", Attach("!"), Family.Exclamation),
+                c("cerrar signo de admiración", Attach("!"), Family.Exclamation),
+                c("cierra signo de admiración", Attach("!"), Family.Exclamation),
+                c("signo de admiración de cierre", Attach("!"), Family.Exclamation),
+                c("cerrar admiración", Attach("!"), Family.Exclamation),
+                c("cierra admiración", Attach("!"), Family.Exclamation),
                 c("signo de exclamación", Attach("!"), Family.Exclamation, Placement.Strict),
                 c("signo de admiración", Attach("!"), Family.Exclamation, Placement.Strict),
+                c("abrir comillas angulares", Open("«"), Family.Quote),
+                c("abre comillas angulares", Open("«"), Family.Quote),
+                c("abrir comillas latinas", Open("«"), Family.Quote),
+                c("abrir comillas españolas", Open("«"), Family.Quote),
+                c("cerrar comillas angulares", Close(Bracket.AngleQuote), Family.Quote),
+                c("cierra comillas angulares", Close(Bracket.AngleQuote), Family.Quote),
+                c("cerrar comillas latinas", Close(Bracket.AngleQuote), Family.Quote),
+                c("cerrar comillas españolas", Close(Bracket.AngleQuote), Family.Quote),
                 c("abrir comillas", Open("“"), Family.Quote),
                 c("abre comillas", Open("“"), Family.Quote),
                 c("comillas de apertura", Open("“"), Family.Quote),
@@ -510,6 +537,16 @@ internal object SpokenPunctuation {
                 c("comillas de cierre", Close(Bracket.Quote), Family.Quote),
                 c("comillas finales", Close(Bracket.Quote), Family.Quote),
                 c("comillas", ToggleQuote(true), Family.Quote),
+                c("abrir corchetes", Open("["), Family.Square),
+                c("abre corchetes", Open("["), Family.Square),
+                c("abrir corchete", Open("["), Family.Square),
+                c("abre corchete", Open("["), Family.Square),
+                c("corchete de apertura", Open("["), Family.Square),
+                c("cerrar corchetes", Close(Bracket.Square), Family.Square),
+                c("cierra corchetes", Close(Bracket.Square), Family.Square),
+                c("cerrar corchete", Close(Bracket.Square), Family.Square),
+                c("cierra corchete", Close(Bracket.Square), Family.Square),
+                c("corchete de cierre", Close(Bracket.Square), Family.Square),
                 c("abrir paréntesis", Open("("), Family.Paren),
                 c("abre paréntesis", Open("("), Family.Paren),
                 c("paréntesis de apertura", Open("("), Family.Paren),
@@ -517,7 +554,18 @@ internal object SpokenPunctuation {
                 c("cierra paréntesis", Close(Bracket.Paren), Family.Paren),
                 c("paréntesis de cierre", Close(Bracket.Paren), Family.Paren),
                 c("puntos suspensivos", Attach("…"), Family.Ellipsis),
+                c("guion largo", Spaced("—"), Family.Dash),
+                c("raya", Spaced("—"), Family.Dash),
                 c("guion", Join("-"), Family.Hyphen),
+                c("barra diagonal", Join("/"), Family.Slash),
+                c("barra", Join("/"), Family.Slash),
+                c("signo de dólar", Prefix("$"), Family.Dollar),
+                c("signo dólar", Prefix("$"), Family.Dollar),
+                c("signo de pesos", Prefix("$"), Family.Dollar),
+                c("signo de euro", Prefix("€"), Family.Dollar),
+                c("símbolo de euro", Prefix("€"), Family.Dollar),
+                c("signo de porcentaje", Attach("%"), Family.Percent),
+                c("por ciento", Attach("%"), Family.Percent),
                 c("arroba", Join("@"), Family.At),
                 c("apóstrofo", Join("'"), Family.Apostrophe),
                 c("hashtag", Prefix("#"), Family.Hashtag),
@@ -532,6 +580,8 @@ internal object SpokenPunctuation {
                 Family.Period to "medio muerto fuerte débil clave crítico cardinal cardinales culminante neutro álgido exacto",
                 Family.Comma to "inducido etílico profundo diabético",
                 Family.Colon to "más menos importantes clave principales",
+                Family.Slash to "de libre lateral superior inferior fija",
+                Family.Dash to "de horizontal vertical diplomática",
             ),
             starters = "yo tú ella nosotros nosotras ellos ellas usted ustedes y pero o entonces porque también gracias " +
                 "por nos te me se que qué como cómo cuando donde hola sí si no vale bueno oye saludos espero ya pues " +
