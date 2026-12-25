@@ -95,8 +95,8 @@ internal class KeyCap(
         }
         val paints = StateListDrawable()
         if (look.keyStyle == KeyStyle.OutlinedGlass) {
-            val pressedEdge = if (look.lightGlyphs) 0x55FFFFFF else 0x80FFFFFF.toInt()
-            val restEdge = if (look.lightGlyphs) 0x38FFFFFF else 0x66FFFFFF
+            val pressedEdge = if (look.lightGlyphs) 0x55FFFFFF else 0x33000000
+            val restEdge = if (look.lightGlyphs) 0x38FFFFFF else 0x22000000
             paints.addState(
                 intArrayOf(android.R.attr.state_pressed),
                 KeyCapCraft.createGlassKeyDrawable(look.pressed, look.panelEdge, pressedEdge, radius, maxOf(1, strokePx)),
@@ -251,18 +251,27 @@ internal class KeyCap(
         }
     }
     /** Row 1's digit, small in the corner, quiet enough that the key still reads as its letter. The flat
-     * themes leave the key as its glyph alone: a held letter still offers its digit. */
-    fun hint(text: String?) {
-        if (text == null || look.flat) { hint?.visibility = GONE; return }
+     * themes hide hints unless [showInFlat] is true, in which case they draw a subtle 8.5 sp cue. */
+    fun hint(text: String?, showInFlat: Boolean = false) {
+        if (text == null || (look.flat && !showInFlat)) { hint?.visibility = GONE; return }
         val h = hint ?: TextView(context).apply {
-            textSize = 9.5f * look.fit(context).glyph
             KeyFontResolver.apply(this, sensoryPrefs?.keyFont ?: KeyFont.Inter, 500)
             includeFontPadding = false
             setTextColor(look.quiet)
             val d = resources.displayMetrics.density
             face.addView(this, LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { topMargin = (3 * d).roundToInt(); marginEnd = (4.5f * d).roundToInt() })
         }.also { hint = it }
-        h.text = text; h.visibility = VISIBLE
+        val glyph = look.fit(context).glyph
+        if (look.flat) {
+            h.textSize = 8.5f * glyph
+            h.alpha = 0.45f
+        } else {
+            h.textSize = 9.5f * glyph
+            h.alpha = 1f
+        }
+        h.setTextColor(look.quiet)
+        h.text = text
+        h.visibility = VISIBLE
     }
     // View normally posts its click after UP. Letter gestures commit on UP itself;
     // posting space or shift behind the next letter can reorder fast input.

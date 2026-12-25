@@ -10,6 +10,7 @@ import kotlin.math.sqrt
 
 /** The recording bar's dot waveform: the latest levels, scrolling right to left. */
 internal class DotScopeView(context: Context, private val look: KeyboardLook) : View(context) {
+    private val density = resources.displayMetrics.density
     private val levels = FloatArray(66)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var ink = look.letter
@@ -28,9 +29,9 @@ internal class DotScopeView(context: Context, private val look: KeyboardLook) : 
         tick++; invalidate()
     }
     override fun onDraw(canvas: Canvas) {
-        val step = resources.displayMetrics.density * 5f
+        val step = density * 5f
         val columns = (width / step).toInt().coerceAtLeast(1)
-        val radius = resources.displayMetrics.density * .95f
+        val radius = density * .95f
         for (x in 0 until columns) {
             val level = levels[(x * levels.size / columns).coerceAtMost(levels.lastIndex)]
             val wave = level * kotlin.math.sin((x + tick) * .55f) * 2.65f

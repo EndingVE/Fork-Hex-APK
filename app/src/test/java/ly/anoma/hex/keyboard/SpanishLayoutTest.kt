@@ -33,10 +33,24 @@ class SpanishLayoutTest {
         }
     }
 
-    @Test fun holdingNOnSpanishOffersN_andTheTildeVersionToo() {
+    @Test fun holdingNOnSpanishOffersN_andTheTildeVersionLast() {
         val options = LetterFeedback.options('n', "es")
         assertEquals("n", options.first())
-        assertTrue("ñ" in options)
+        assertEquals("ñ", options.last())
+        assertTrue("ń" in options)
+    }
+
+    @Test fun spanishPeriodHoldsExposeInvertedMarksFromMainPlane() {
+        val esHolds = LetterFeedback.periodHoldsFor("es")
+        assertEquals(",", esHolds[0][LetterFeedback.PERIOD_DEFAULT])
+        assertTrue("¿" in esHolds[0])
+        assertTrue("¡" in esHolds[0])
+
+        val urlHolds = LetterFeedback.periodHoldsFor("es", FieldKind.Url)
+        val emailHolds = LetterFeedback.periodHoldsFor("en", FieldKind.Email)
+        assertTrue(".com" in urlHolds[0])
+        assertTrue(".es" in urlHolds[0])
+        assertEquals(urlHolds, emailHolds)
     }
 
     @Test fun holdingTheTildeKeyOffersItsOwnLetterAndN() {

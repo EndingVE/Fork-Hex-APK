@@ -40,6 +40,9 @@ internal class ClipboardListView(
     private val onPinToggle: (ClipboardEntry) -> Unit = {},
     private val onDelete: (ClipboardEntry) -> Unit = {},
     private val onClearRecents: () -> Unit = {},
+    var onSearchFocus: (() -> Unit)? = null,
+    var onSaveAsSnippet: ((String) -> Unit)? = null,
+    private val searchProvider: ((String) -> List<ClipboardEntry>)? = null,
 ) : LinearLayout(context) {
 
     enum class Filter { Recents, Pinned, QuickData }
@@ -55,10 +58,12 @@ internal class ClipboardListView(
 
     private var activeFilter = Filter.Recents
     private var secureMode = false
+    private var searchQuery = ""
     private var recentsData: List<ClipboardEntry> = emptyList()
     private var pinnedData: List<ClipboardEntry> = emptyList()
     private var quickDataItems: List<LearnedModel.QuickData> = emptyList()
     private val visibleRows = ArrayList<RowItem>()
+    private val expandedIds = HashSet<String>()
 
     private val topBar = LinearLayout(context).apply {
         orientation = HORIZONTAL
@@ -77,6 +82,15 @@ internal class ClipboardListView(
     private val quickChip = TextView(context)
     private val clearButton = TextView(context)
 
+    private val searchRow = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        isFocusable = true
+    }
+    private val searchIcon = ImageView(context)
+    private val searchText = TextView(context)
+    private val searchClearBtn = ImageView(context)
+
     private val contentHost = FrameLayout(context)
     private val recycler = RecyclerView(context)
     private val adapter = ClipAdapter()
@@ -92,9 +106,55 @@ internal class ClipboardListView(
     init {
         orientation = VERTICAL
         buildTopBar()
+        buildSearchBar()
         buildContentArea()
         applyLook(look)
         rebuildVisibleRows()
+    }
+
+    private fun buildSearchBar() {
+        searchRow.apply {
+            setPadding(dp(10), dp(5), dp(6), dp(5))
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onSearchFocus?.invoke()
+            }
+        }
+        searchIcon.apply {
+            setImageResource(R.drawable.ic_action_search)
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        searchText.apply {
+            textSize = 12.5f * fit.stripGlyph
+            useInter(450)
+            includeFontPadding = false
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        searchClearBtn.apply {
+            setImageResource(R.drawable.ic_cancel)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(5), dp(5), dp(5), dp(5))
+            contentDescription = context.getString(R.string.media_clear_search)
+            visibility = GONE
+            isFocusable = true
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                setSearchQuery("")
+            }
+        }
+        searchRow.addView(searchIcon, LayoutParams(dp(15), dp(15)).apply { marginEnd = dp(8) })
+        searchRow.addView(searchText, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        searchRow.addView(searchClearBtn, LayoutParams(dp(26), dp(26)))
+        addView(
+            searchRow,
+            LayoutParams(LayoutParams.MATCH_PARENT, dp(32)).apply {
+                marginStart = dp(8)
+                marginEnd = dp(8)
+                bottomMargin = dp(4)
+            },
+        )
+        paintSearchBar()
     }
 
     private fun buildTopBar() {
@@ -180,6 +240,13 @@ internal class ClipboardListView(
         addView(contentHost, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
     }
 
+    fun setSearchQuery(query: String) {
+        if (searchQuery == query) return
+        searchQuery = query
+        paintSearchBar()
+        rebuildVisibleRows()
+    }
+
     fun setSecureMode(secure: Boolean) {
         if (secureMode == secure) return
         secureMode = secure
@@ -200,11 +267,31 @@ internal class ClipboardListView(
     fun applyLook(nextLook: KeyboardLook) {
         look = nextLook
         paintChips()
+        paintSearchBar()
         clearButton.setTextColor(look.accent)
         look.shadowed(clearButton)
         noticeIcon.imageTintList = ColorStateList.valueOf(look.quiet)
         noticeText.setTextColor(look.quiet)
         adapter.notifyDataSetChanged()
+    }
+
+    private fun paintSearchBar() {
+        searchRow.background = GradientDrawable().apply {
+            cornerRadius = dp(10).toFloat()
+            setColor(look.panel)
+            setStroke(maxOf(1, dp(1)), look.panelEdge)
+        }
+        searchIcon.imageTintList = ColorStateList.valueOf(look.quiet)
+        searchClearBtn.imageTintList = ColorStateList.valueOf(look.quiet)
+        if (searchQuery.isEmpty()) {
+            searchText.text = context.getString(R.string.media_search)
+            searchText.setTextColor(look.quiet)
+            searchClearBtn.visibility = GONE
+        } else {
+            searchText.text = searchQuery
+            searchText.setTextColor(look.panelInk)
+            searchClearBtn.visibility = VISIBLE
+        }
     }
 
     private fun paintChips() {
@@ -229,6 +316,7 @@ internal class ClipboardListView(
     private fun rebuildVisibleRows() {
         visibleRows.clear()
         if (secureMode) {
+            searchRow.visibility = GONE
             recycler.visibility = GONE
             clearButton.visibility = GONE
             noticeIcon.visibility = VISIBLE
@@ -238,14 +326,33 @@ internal class ClipboardListView(
             return
         }
 
-        when (activeFilter) {
-            Filter.Recents -> recentsData.forEach { visibleRows.add(RowItem.Clip(it)) }
-            Filter.Pinned -> pinnedData.forEach { visibleRows.add(RowItem.Clip(it)) }
-            Filter.QuickData -> quickDataItems.forEach { visibleRows.add(RowItem.Quick(it)) }
+        searchRow.visibility = VISIBLE
+        val trimmedQuery = searchQuery.trim()
+        if (trimmedQuery.isNotEmpty() && activeFilter != Filter.QuickData) {
+            val matches = searchProvider?.invoke(trimmedQuery)
+                ?: run {
+                    val combined = ArrayList<ClipboardEntry>(pinnedData.size + recentsData.size)
+                    combined.addAll(pinnedData)
+                    combined.addAll(recentsData)
+                    combined.filter { it.text.contains(trimmedQuery, ignoreCase = true) }
+                }
+            matches.forEach { visibleRows.add(RowItem.Clip(it)) }
+        } else {
+            when (activeFilter) {
+                Filter.Recents -> recentsData.forEach { visibleRows.add(RowItem.Clip(it)) }
+                Filter.Pinned -> pinnedData.forEach { visibleRows.add(RowItem.Clip(it)) }
+                Filter.QuickData -> {
+                    val items = if (trimmedQuery.isEmpty()) quickDataItems else quickDataItems.filter {
+                        it.label.contains(trimmedQuery, ignoreCase = true) ||
+                            it.value.contains(trimmedQuery, ignoreCase = true)
+                    }
+                    items.forEach { visibleRows.add(RowItem.Quick(it)) }
+                }
+            }
         }
 
         clearButton.visibility =
-            if (activeFilter == Filter.Recents && recentsData.isNotEmpty()) VISIBLE else GONE
+            if (trimmedQuery.isEmpty() && activeFilter == Filter.Recents && recentsData.isNotEmpty()) VISIBLE else GONE
 
         if (visibleRows.isEmpty()) {
             recycler.visibility = GONE
@@ -278,10 +385,14 @@ internal class ClipboardListView(
     private inner class ClipAdapter : RecyclerView.Adapter<ClipAdapter.Holder>() {
         inner class Holder(
             val card: LinearLayout,
+            val cardBg: GradientDrawable,
             val metaRow: LinearLayout,
             val metaLabel: TextView,
             val otpBadge: TextView,
+            val otpBg: GradientDrawable,
             val preview: TextView,
+            val expandBtn: TextView,
+            val snippetBtn: TextView,
             val pinBtn: ImageView,
             val deleteBtn: ImageView,
         ) : RecyclerView.ViewHolder(card)
@@ -289,9 +400,12 @@ internal class ClipboardListView(
         override fun getItemCount(): Int = visibleRows.size
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+            val cardBg = GradientDrawable().apply { cornerRadius = dp(10).toFloat() }
+            val otpBg = GradientDrawable().apply { cornerRadius = dp(6).toFloat() }
             val card = LinearLayout(parent.context).apply {
                 orientation = HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                background = cardBg
                 setPadding(dp(12), dp(8), dp(6), dp(8))
                 layoutParams = RecyclerView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -319,6 +433,7 @@ internal class ClipboardListView(
                 useInter(600)
                 includeFontPadding = false
                 maxLines = 1
+                background = otpBg
                 setPadding(dp(6), dp(2), dp(6), dp(2))
                 visibility = GONE
             }
@@ -334,7 +449,7 @@ internal class ClipboardListView(
                 textSize = 13.5f * fit.glyph
                 useInter(450)
                 includeFontPadding = false
-                maxLines = 2
+                maxLines = COLLAPSED_MAX_LINES
                 ellipsize = TextUtils.TruncateAt.END
             }
             textCol.addView(metaRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
@@ -343,6 +458,24 @@ internal class ClipboardListView(
             textCol.addView(preview, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             card.addView(textCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
+            val expandBtn = TextView(parent.context).apply {
+                textSize = 14f * fit.glyph
+                useInter(600)
+                includeFontPadding = false
+                gravity = Gravity.CENTER
+                isFocusable = true
+                visibility = GONE
+            }
+            val snippetBtn = TextView(parent.context).apply {
+                text = ";+"
+                textSize = 11.5f * fit.glyph
+                useInter(600)
+                includeFontPadding = false
+                gravity = Gravity.CENTER
+                contentDescription = context.getString(R.string.flagship_snippets_add)
+                isFocusable = true
+                visibility = GONE
+            }
             val pinBtn = ImageView(parent.context).apply {
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 setPadding(dp(8), dp(8), dp(8), dp(8))
@@ -355,19 +488,18 @@ internal class ClipboardListView(
                 contentDescription = context.getString(R.string.clipboard_delete)
                 isFocusable = true
             }
+            card.addView(expandBtn, LayoutParams(dp(30), dp(34)))
+            card.addView(snippetBtn, LayoutParams(dp(30), dp(34)))
             card.addView(pinBtn, LayoutParams(dp(34), dp(34)))
             card.addView(deleteBtn, LayoutParams(dp(34), dp(34)))
 
-            return Holder(card, metaRow, metaLabel, otpBadge, preview, pinBtn, deleteBtn)
+            return Holder(card, cardBg, metaRow, metaLabel, otpBadge, otpBg, preview, expandBtn, snippetBtn, pinBtn, deleteBtn)
         }
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val item = visibleRows[position]
-            holder.card.background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(look.panel)
-                setStroke(maxOf(1, dp(1)), look.panelEdge)
-            }
+            holder.cardBg.setColor(look.panel)
+            holder.cardBg.setStroke(maxOf(1, dp(1)), look.panelEdge)
             holder.preview.setTextColor(look.panelInk)
 
             when (item) {
@@ -380,26 +512,73 @@ internal class ClipboardListView(
                     if (entry.otpCode != null) {
                         holder.otpBadge.text = context.getString(R.string.clipboard_otp_badge, entry.otpCode)
                         holder.otpBadge.setTextColor(look.active)
-                        holder.otpBadge.background = GradientDrawable().apply {
-                            cornerRadius = dp(6).toFloat()
-                            setColor(look.highlight)
-                        }
+                        holder.otpBg.setColor(look.highlight)
                         holder.otpBadge.visibility = VISIBLE
                     } else {
                         holder.otpBadge.visibility = GONE
                     }
 
-                    holder.preview.text = entry.text.trim()
+                    val trimmed = entry.text.trim()
+                    val expandable = trimmed.length > EXPAND_CHAR_THRESHOLD || '\n' in trimmed
+                    val expanded = expandable && entry.id in expandedIds
+                    holder.preview.text = trimmed
+                    holder.preview.maxLines = if (expanded) EXPANDED_MAX_LINES else COLLAPSED_MAX_LINES
 
-                    val pinColor = if (entry.pinned) look.accent else look.quiet
-                    holder.pinBtn.visibility = VISIBLE
-                    holder.pinBtn.setImageDrawable(PinDrawable(pinColor, filled = entry.pinned))
-                    holder.pinBtn.contentDescription = context.getString(
-                        if (entry.pinned) R.string.clipboard_unpin else R.string.clipboard_pin,
-                    )
-                    holder.pinBtn.setOnClickListener {
-                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        onPinToggle(entry)
+                    val toggleExpand = {
+                        val pos = holder.bindingAdapterPosition
+                        if (pos != RecyclerView.NO_POSITION) {
+                            if (!expandedIds.add(entry.id)) expandedIds.remove(entry.id)
+                            notifyItemChanged(pos)
+                        }
+                    }
+                    if (expandable) {
+                        holder.expandBtn.visibility = VISIBLE
+                        holder.expandBtn.text = if (expanded) "▴" else "▾"
+                        holder.expandBtn.setTextColor(look.quiet)
+                        holder.expandBtn.setOnClickListener {
+                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            toggleExpand()
+                        }
+                        holder.preview.setOnClickListener {
+                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            toggleExpand()
+                        }
+                    } else {
+                        holder.expandBtn.visibility = GONE
+                        holder.expandBtn.setOnClickListener(null)
+                        holder.preview.setOnClickListener {
+                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            onPick(entry.text)
+                        }
+                    }
+
+                    val saveSnippet = onSaveAsSnippet
+                    if (saveSnippet != null && entry.otpCode == null) {
+                        holder.snippetBtn.visibility = VISIBLE
+                        holder.snippetBtn.setTextColor(look.accent)
+                        holder.snippetBtn.setOnClickListener {
+                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            saveSnippet(entry.text)
+                        }
+                    } else {
+                        holder.snippetBtn.visibility = GONE
+                        holder.snippetBtn.setOnClickListener(null)
+                    }
+
+                    if (entry.otpCode != null) {
+                        holder.pinBtn.visibility = GONE
+                        holder.pinBtn.setOnClickListener(null)
+                    } else {
+                        val pinColor = if (entry.pinned) look.accent else look.quiet
+                        holder.pinBtn.visibility = VISIBLE
+                        holder.pinBtn.setImageDrawable(PinDrawable(pinColor, filled = entry.pinned))
+                        holder.pinBtn.contentDescription = context.getString(
+                            if (entry.pinned) R.string.clipboard_unpin else R.string.clipboard_pin,
+                        )
+                        holder.pinBtn.setOnClickListener {
+                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            onPinToggle(entry)
+                        }
                     }
 
                     holder.deleteBtn.visibility = VISIBLE
@@ -420,6 +599,12 @@ internal class ClipboardListView(
                     holder.metaLabel.setTextColor(look.accent)
                     holder.otpBadge.visibility = GONE
                     holder.preview.text = quick.value
+                    holder.preview.maxLines = COLLAPSED_MAX_LINES
+                    holder.preview.setOnClickListener(null)
+                    holder.expandBtn.visibility = GONE
+                    holder.expandBtn.setOnClickListener(null)
+                    holder.snippetBtn.visibility = GONE
+                    holder.snippetBtn.setOnClickListener(null)
                     holder.pinBtn.visibility = GONE
                     holder.deleteBtn.visibility = GONE
                     holder.card.setOnClickListener {
@@ -429,6 +614,12 @@ internal class ClipboardListView(
                 }
             }
         }
+    }
+
+    private companion object {
+        const val COLLAPSED_MAX_LINES = 2
+        const val EXPANDED_MAX_LINES = 12
+        const val EXPAND_CHAR_THRESHOLD = 60
     }
 
     private class PinDrawable(

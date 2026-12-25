@@ -156,6 +156,32 @@ internal class SearchBufferTarget(
         when (code) {
             KeyEvent.KEYCODE_DEL -> deleteCodePointsBefore(1)
             KeyEvent.KEYCODE_ENTER -> defaultEditorAction()
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                val caret = when {
+                    selStart != selEnd -> minOf(selStart, selEnd)
+                    selStart > 0 -> selStart - Character.charCount(Character.codePointBefore(buffer, selStart))
+                    else -> 0
+                }
+                selStart = caret
+                selEnd = caret
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                val caret = when {
+                    selStart != selEnd -> maxOf(selStart, selEnd)
+                    selEnd < buffer.length -> selEnd + Character.charCount(Character.codePointAt(buffer, selEnd))
+                    else -> buffer.length
+                }
+                selStart = caret
+                selEnd = caret
+            }
+            KeyEvent.KEYCODE_MOVE_HOME -> {
+                selStart = 0
+                selEnd = 0
+            }
+            KeyEvent.KEYCODE_MOVE_END -> {
+                selStart = buffer.length
+                selEnd = buffer.length
+            }
         }
     }
 

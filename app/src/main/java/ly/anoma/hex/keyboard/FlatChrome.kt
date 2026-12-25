@@ -25,9 +25,12 @@ internal object FlatChrome {
         else -> ShiftVisualState.OFF
     }
 
-    /** Shift glyph tint: uses accent when active on flat themes so it stays distinct even in high contrast. */
+    /** Shift glyph tint: uses accent when active across all themes (flat and keycap) so it stays distinct even in high contrast. */
     fun shiftTint(flat: Boolean, state: ShiftVisualState, letterColor: Int, accentColor: Int): Int =
-        if (flat && state != ShiftVisualState.OFF) accentColor else letterColor
+        if (state != ShiftVisualState.OFF) accentColor else letterColor
+
+    /** Whether the bottom caps-lock indicator bar should be shown across every theme. */
+    fun capsLockBarVisible(state: ShiftVisualState): Boolean = state == ShiftVisualState.CAPS_LOCK
 
     /** Distance in dp below a key's centre for the press underline, clearing lowercase descenders (g, j, p, q, y). */
     fun letterUnderlineDrop(textSizeSp: Float, glyphScale: Float): Float =

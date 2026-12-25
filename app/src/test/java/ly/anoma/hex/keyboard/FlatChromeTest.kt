@@ -60,8 +60,17 @@ class FlatChromeTest {
                 assertEquals(palette.accent, capsTint)
                 assertTrue("Shift OFF and SHIFTED must differ in $theme (highContrast=$highContrast)", offTint != shiftedTint)
                 assertTrue("Shift OFF and CAPS_LOCK must differ in $theme (highContrast=$highContrast)", offTint != capsTint)
+
+                // Keycap themes (flat = false) also distinguish active shift with accent
+                assertEquals(palette.letter, FlatChrome.shiftTint(flat = false, state = FlatChrome.ShiftVisualState.OFF, letterColor = palette.letter, accentColor = palette.accent))
+                assertEquals(palette.accent, FlatChrome.shiftTint(flat = false, state = FlatChrome.ShiftVisualState.SHIFTED, letterColor = palette.letter, accentColor = palette.accent))
+                assertEquals(palette.accent, FlatChrome.shiftTint(flat = false, state = FlatChrome.ShiftVisualState.CAPS_LOCK, letterColor = palette.letter, accentColor = palette.accent))
             }
         }
+
+        assertFalse(FlatChrome.capsLockBarVisible(FlatChrome.ShiftVisualState.OFF))
+        assertFalse(FlatChrome.capsLockBarVisible(FlatChrome.ShiftVisualState.SHIFTED))
+        assertTrue(FlatChrome.capsLockBarVisible(FlatChrome.ShiftVisualState.CAPS_LOCK))
     }
 
     @Test fun letterUnderlineClearsLowercaseDescenders() {

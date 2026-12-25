@@ -135,7 +135,7 @@ internal class LetterFeedback(private val host: ViewGroup, private val look: Key
             val lower = c.lowercaseChar()
             val raw = when (language) {
                 "es" -> when (lower) {
-                    'a' -> "aáàäâãåąæāª"; 'e' -> "eéèëêęėē"; 'i' -> "iíïìîįī"; 'o' -> "oóòöôõøœōº"; 'u' -> "uúüùûū"; else -> accents[lower]
+                    'a' -> "aáàäâãåąæāª"; 'e' -> "eéèëêęėē"; 'i' -> "iíïìîįī"; 'o' -> "oóòöôõøœōº"; 'u' -> "uúüùûū"; 'n' -> "nńñ"; else -> accents[lower]
                 }
                 "nb" -> when (lower) {
                     'a' -> "aàáâäãā"; 'o' -> "oôöòóœōõ"; 'æ' -> "æä"; 'ø' -> "øö"; else -> accents[lower]
@@ -177,6 +177,17 @@ internal class LetterFeedback(private val host: ViewGroup, private val look: Key
          * first), with the comma under the finger. */
         val periodHolds = listOf(listOf("(", ")", "#", "!", ",", "?"), listOf("-", ":", "@", "'", "/", ";"),
             listOf("·", "_", "&", "%", "\"", "+"))
+        /** Spanish adds inverted ¿ and ¡ on the first row while keeping the comma at [PERIOD_DEFAULT]. */
+        val spanishPeriodHolds = listOf(listOf("(", ")", "¡", "!", ",", "?", "¿"), listOf("-", ":", "@", "'", "/", ";"),
+            listOf("·", "_", "&", "%", "\"", "+", "#"))
+        /** Domain suffixes offered on long-pressing period in URL and email fields. */
+        val urlEmailPeriodHolds = listOf(listOf(".com", ".es", ".org", ".net", ".io"))
         const val PERIOD_DEFAULT = 4
+
+        fun periodHoldsFor(language: String, fieldKind: FieldKind = FieldKind.Text): List<List<String>> = when {
+            fieldKind == FieldKind.Url || fieldKind == FieldKind.Email -> urlEmailPeriodHolds
+            language == "es" -> spanishPeriodHolds
+            else -> periodHolds
+        }
     }
 }

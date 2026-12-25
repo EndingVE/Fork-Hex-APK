@@ -90,6 +90,7 @@ internal class MediaPanelView(
     private var lastGifKeyFingerprint: String? = null
     private var activeTab = Tab.Emojis
     private var searchOpen = false
+    private var lookDirty = false
     private var currentQuery = ""
     private var pendingGifSearch: Runnable? = null
 
@@ -460,7 +461,23 @@ internal class MediaPanelView(
         scrollTabIntoView(tab)
         updateLayoutHeight()
         visibility = VISIBLE
+        flushLookIfDirty()
         scrollTabIntoView(tab)
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (changedView === this && visibility == VISIBLE) {
+            flushLookIfDirty()
+        }
+    }
+
+    private fun flushLookIfDirty() {
+        if (!lookDirty) return
+        lookDirty = false
+        kitchenAdapter.notifyDataSetChanged()
+        emojiAdapter.notifyDataSetChanged()
+        gifAdapter.notifyDataSetChanged()
     }
 
     fun close() {
@@ -567,6 +584,11 @@ internal class MediaPanelView(
         paintTabs()
         paintCategoryBar()
         paintSearchPill()
+        if (visibility != VISIBLE) {
+            lookDirty = true
+            return
+        }
+        lookDirty = false
         kitchenAdapter.notifyDataSetChanged()
         emojiAdapter.notifyDataSetChanged()
         gifAdapter.notifyDataSetChanged()
@@ -1346,14 +1368,18 @@ internal class MediaPanelView(
         private val container: FrameLayout,
         private val image: ImageView,
     ) : RecyclerView.ViewHolder(container) {
+        private val bgDrawable = GradientDrawable().apply {
+            cornerRadius = dp(10).toFloat()
+        }
         private var boundUrl: String? = null
 
+        init {
+            container.background = bgDrawable
+        }
+
         fun bind(mashup: KitchenMashup) {
-            container.background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(look.panel)
-                setStroke(maxOf(1, dp(1)), look.panelEdge)
-            }
+            bgDrawable.setColor(look.panel)
+            bgDrawable.setStroke(maxOf(1, dp(1)), look.panelEdge)
             container.contentDescription = mashup.description
             container.setOnClickListener { shareKitchenMashup(mashup) }
 
@@ -1575,14 +1601,18 @@ internal class MediaPanelView(
         private val container: FrameLayout,
         private val image: ImageView,
     ) : RecyclerView.ViewHolder(container) {
+        private val bgDrawable = GradientDrawable().apply {
+            cornerRadius = KeyboardMetrics.MEDIA_GIF_RADIUS * density
+        }
         private var boundUrl: String? = null
+
+        init {
+            container.background = bgDrawable
+        }
 
         fun bind(item: GifItem) {
             stopAnimation()
-            container.background = GradientDrawable().apply {
-                cornerRadius = KeyboardMetrics.MEDIA_GIF_RADIUS * density
-                setColor(look.panel)
-            }
+            bgDrawable.setColor(look.panel)
             val preview = item.previewWebp ?: item.previewGif ?: item.shareWebp ?: item.shareGif
             val colWidth = maxOf(dp(120), (gifRecycler.width - dp(24)) / 2)
             val maxH = if (searchOpen) dp(92) else dp(136)

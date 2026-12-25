@@ -8,6 +8,10 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.os.SystemClock
 import android.view.View
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Lightweight overlay over the letter rows that draws a smooth, tapered glide trail
@@ -28,6 +32,16 @@ internal class FlowTrailView(context: Context, private val look: KeyboardLook) :
         strokeJoin = Paint.Join.ROUND
     }
     private var active = false
+    // Zero-allocation dirty-rect tracking for 120 Hz partial invalidation.
+    private var prevDirtyLeft = 0
+    private var prevDirtyTop = 0
+    private var prevDirtyRight = 0
+    private var prevDirtyBottom = 0
+    private var hasPrevDirty = false
+    private var lastUnionLeft = 0
+    private var lastUnionTop = 0
+    private var lastUnionRight = 0
+    private var lastUnionBottom = 0
 
     init {
         isClickable = false
@@ -72,7 +86,7 @@ internal class FlowTrailView(context: Context, private val look: KeyboardLook) :
         clearPoints()
         pushPoint(x, y, timeMs)
         active = true
-        invalidate()
+        invalidateTrail(postNext = false)
     }
 
     fun addPoint(x: Float, y: Float, timeMs: Long = SystemClock.uptimeMillis()) {
@@ -84,7 +98,7 @@ internal class FlowTrailView(context: Context, private val look: KeyboardLook) :
             if (dx * dx + dy * dy < 4f) return
         }
         pushPoint(x, y, timeMs)
-        invalidate()
+        invalidateTrail(postNext = false)
     }
 
     fun endStroke() {
@@ -92,13 +106,76 @@ internal class FlowTrailView(context: Context, private val look: KeyboardLook) :
         if (!ValueAnimator.areAnimatorsEnabled()) {
             clearPoints()
         }
-        invalidate()
+        invalidateTrail(postNext = false)
     }
 
     fun clear() {
         active = false
         clearPoints()
-        invalidate()
+        invalidateTrail(postNext = false)
+    }
+
+    private fun computeUnionBounds(): Boolean {
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0) return false
+        val hasCurrent = count > 0
+        var curL = 0
+        var curT = 0
+        var curR = 0
+        var curB = 0
+        if (hasCurrent) {
+            var minX = xs[head]
+            var maxX = minX
+            var minY = ys[head]
+            var maxY = minY
+            for (i in 1 until count) {
+                val idx = indexAt(i)
+                val x = xs[idx]
+                val y = ys[idx]
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+            }
+            val pad = MAX_STROKE_DP * density + 2f
+            curL = floor(minX - pad).toInt().coerceIn(0, w)
+            curT = floor(minY - pad).toInt().coerceIn(0, h)
+            curR = ceil(maxX + pad).toInt().coerceIn(0, w)
+            curB = ceil(maxY + pad).toInt().coerceIn(0, h)
+        }
+        if (hasCurrent && hasPrevDirty) {
+            lastUnionLeft = min(curL, prevDirtyLeft)
+            lastUnionTop = min(curT, prevDirtyTop)
+            lastUnionRight = max(curR, prevDirtyRight)
+            lastUnionBottom = max(curB, prevDirtyBottom)
+        } else if (hasCurrent) {
+            lastUnionLeft = curL; lastUnionTop = curT; lastUnionRight = curR; lastUnionBottom = curB
+        } else if (hasPrevDirty) {
+            lastUnionLeft = prevDirtyLeft; lastUnionTop = prevDirtyTop; lastUnionRight = prevDirtyRight; lastUnionBottom = prevDirtyBottom
+        } else {
+            return false
+        }
+        if (hasCurrent && curR > curL && curB > curT) {
+            prevDirtyLeft = curL
+            prevDirtyTop = curT
+            prevDirtyRight = curR
+            prevDirtyBottom = curB
+            hasPrevDirty = true
+        } else {
+            hasPrevDirty = false
+        }
+        return lastUnionRight > lastUnionLeft && lastUnionBottom > lastUnionTop
+    }
+
+    private fun invalidateTrail(postNext: Boolean) {
+        if (!computeUnionBounds()) return
+        if (postNext) {
+            postInvalidateOnAnimation(lastUnionLeft, lastUnionTop, lastUnionRight, lastUnionBottom)
+        } else {
+            @Suppress("DEPRECATION")
+            invalidate(lastUnionLeft, lastUnionTop, lastUnionRight, lastUnionBottom)
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -118,7 +195,7 @@ internal class FlowTrailView(context: Context, private val look: KeyboardLook) :
             }
         }
         if (count < 2) {
-            if (!reduced && count > 0 && (!active || expiredAny)) postInvalidateOnAnimation()
+            if (!reduced && count > 0 && (!active || expiredAny)) invalidateTrail(postNext = true)
             return
         }
 
@@ -128,53 +205,72 @@ internal class FlowTrailView(context: Context, private val look: KeyboardLook) :
         val b = Color.blue(accent)
         val baseAlpha = (Color.alpha(accent).coerceAtLeast(180))
 
-        // Draw segmented quadratic curves so width & alpha taper smoothly from tail to finger.
-        val denom = (count - 1).coerceAtLeast(1).toFloat()
+        // Batch contiguous quadratic curve segments into at most 6 alpha/width buckets (reusing one Path).
+        val segCount = count - 1
+        val buckets = minOf(MAX_BUCKETS, segCount)
+        val denom = segCount.coerceAtLeast(1).toFloat()
         var prevX = 0f
         var prevY = 0f
         var hasPrev = false
-        val first = head
-        var p0x = xs[first]
-        var p0y = ys[first]
-        for (i in 1 until count) {
-            val idx = indexAt(i)
-            val p1x = xs[idx]
-            val p1y = ys[idx]
-            val p1t = ts[idx]
-            val frac = i.toFloat() / denom
-            val ageAlpha = if (reduced) 1f else (1f - (now - p1t).coerceAtLeast(0L).toFloat() / TRAIL_LIFE_MS).coerceIn(0f, 1f)
+        var p0x = xs[head]
+        var p0y = ys[head]
+        var segIndex = 1
+        for (bucket in 0 until buckets) {
+            val bucketEnd = ((bucket + 1) * segCount) / buckets
+            if (bucketEnd < segIndex) continue
+            path.reset()
+            var moved = false
+            val midSeg = (segIndex + bucketEnd) * 0.5f
+            val frac = (midSeg / denom).coerceIn(0f, 1f)
+            val repIdx = indexAt(bucketEnd)
+            val ageAlpha = if (reduced) 1f else {
+                (1f - (now - ts[repIdx]).coerceAtLeast(0L).toFloat() / TRAIL_LIFE_MS).coerceIn(0f, 1f)
+            }
             val alpha = (baseAlpha * frac * ageAlpha).toInt().coerceIn(0, 255)
-            if (alpha > 2) {
-                paint.color = Color.argb(alpha, r, g, b)
-                paint.strokeWidth = (1.5f + 5.0f * frac) * density
-                path.reset()
-                if (i == 1 || !hasPrev) {
-                    path.moveTo(p0x, p0y)
+            while (segIndex <= bucketEnd) {
+                val idx = indexAt(segIndex)
+                val p1x = xs[idx]
+                val p1y = ys[idx]
+                if (segIndex == 1 || !hasPrev) {
+                    if (!moved) {
+                        path.moveTo(p0x, p0y)
+                        moved = true
+                    }
                     path.lineTo((p0x + p1x) * 0.5f, (p0y + p1y) * 0.5f)
                 } else {
                     val mx0 = (prevX + p0x) * 0.5f
                     val my0 = (prevY + p0y) * 0.5f
                     val mx1 = (p0x + p1x) * 0.5f
                     val my1 = (p0y + p1y) * 0.5f
-                    path.moveTo(mx0, my0)
+                    if (!moved) {
+                        path.moveTo(mx0, my0)
+                        moved = true
+                    }
                     path.quadTo(p0x, p0y, mx1, my1)
                 }
+                prevX = p0x
+                prevY = p0y
+                hasPrev = true
+                p0x = p1x
+                p0y = p1y
+                segIndex++
+            }
+            if (moved && alpha > 2) {
+                paint.color = Color.argb(alpha, r, g, b)
+                paint.strokeWidth = (1.5f + 5.0f * frac) * density
                 canvas.drawPath(path, paint)
             }
-            prevX = p0x
-            prevY = p0y
-            hasPrev = true
-            p0x = p1x
-            p0y = p1y
         }
 
         if (!reduced && count > 0 && (!active || expiredAny)) {
-            postInvalidateOnAnimation()
+            invalidateTrail(postNext = true)
         }
     }
 
     private companion object {
         const val TRAIL_LIFE_MS = 280L
         const val MAX_POINTS = 64
+        const val MAX_BUCKETS = 6
+        const val MAX_STROKE_DP = 6.5f
     }
 }
