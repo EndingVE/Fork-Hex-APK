@@ -47,8 +47,6 @@ internal object LearningConsolidator {
     private const val SIX_HOURS_MS = 6L * 3_600_000L
     private const val THIRTY_MINUTES_MS = 30L * 60_000L
 
-    private val thinkBlock = Regex("(?is)<think>.*?</think>")
-    private val unclosedThink = Regex("(?is)<think>.*$")
     private val codeFenceStart = Regex("^```[^\\n]*\\n?")
     private val codeFenceEnd = Regex("\\n?```\\s*$")
     private val whitespace = Regex("\\s+")
@@ -129,7 +127,7 @@ internal object LearningConsolidator {
                         asrModel = it.asrModel,
                     )
                 },
-                existingStyle = learned.styleProfile(),
+                existingStyle = if (shareContext) learned.styleProfile() else "",
                 existingAliases = learned.asrAliasMap(),
                 existingVocabulary = preferences.vocabularyTerms,
                 shareEditorContext = shareContext,
@@ -287,7 +285,7 @@ internal object LearningConsolidator {
         }
         val body = StringBuilder()
         body.append(openTag).append('\n')
-        val existingStyle = EditorContextSanitizer.sanitizeStyleProfile(input.existingStyle)
+        val existingStyle = if (input.shareEditorContext) EditorContextSanitizer.sanitizeStyleProfile(input.existingStyle) else ""
         if (existingStyle.isNotEmpty()) body.append("style: ").append(cleanField(existingStyle, 320)).append('\n')
         if (input.existingVocabulary.isNotEmpty()) {
             body.append("vocab: ").append(input.existingVocabulary.take(30).joinToString(", ") { cleanField(it, 32) }).append('\n')
@@ -334,14 +332,31 @@ internal object LearningConsolidator {
         processedThroughTs = input.samples.maxOfOrNull { it.timestamp } ?: 0L,
     ).output
 
+    private fun stripThinkBlocks(raw: String): String {
+        if (!raw.contains("<think>", ignoreCase = true)) return raw
+        val out = StringBuilder(raw.length)
+        var pos = 0
+        while (pos < raw.length) {
+            val start = raw.indexOf("<think>", startIndex = pos, ignoreCase = true)
+            if (start < 0) {
+                out.append(raw, pos, raw.length)
+                break
+            }
+            out.append(raw, pos, start)
+            val end = raw.indexOf("</think>", startIndex = start + 7, ignoreCase = true)
+            if (end < 0) break
+            pos = end + 8
+        }
+        return out.toString()
+    }
+
     private fun parseAndValidateInternal(
         rawResponse: String,
         input: ConsolidationInput,
         isCommonWord: ((String) -> Boolean)? = null,
         processedThroughTs: Long,
     ): ParsedConsolidation {
-        var text = thinkBlock.replace(rawResponse, "")
-        text = unclosedThink.replace(text, "").trim()
+        var text = stripThinkBlocks(rawResponse).trim()
         text = codeFenceStart.replace(text, "")
         text = codeFenceEnd.replace(text, "").trim()
 
@@ -400,7 +415,9 @@ internal object LearningConsolidator {
         val vocabulary = VocabularySpelling.sanitize(rawVocab)
         val asrAliases = VocabularySpelling.sanitizeAliases(rawAsrAliases, vocabulary, isCommonWord)
         val typingPairs = VocabularySpelling.sanitizeAliases(rawTypingPairs, vocabulary, isCommonWord)
-        val styleProfile = rawStyle.ifEmpty { EditorContextSanitizer.sanitizeStyleProfile(input.existingStyle) }
+        val styleProfile = rawStyle.ifEmpty {
+            if (input.shareEditorContext) EditorContextSanitizer.sanitizeStyleProfile(input.existingStyle) else ""
+        }
         return ParsedConsolidation(
             ConsolidationOutput(asrAliases, typingPairs, vocabulary, styleProfile, processedThroughTs),
             recognizedLines,

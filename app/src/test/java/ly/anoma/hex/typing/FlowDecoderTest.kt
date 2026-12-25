@@ -167,4 +167,38 @@ class FlowDecoderTest {
         val cands = decoder.decode(g, pts)
         assertTrue("Expected 'good' in ${cands.map { it.text }}", cands.any { it.text.equals("good", ignoreCase = true) })
     }
+
+    @Test fun bilingualDecodeUpdatesLangPriorAndConfirmLanguageRespectsBounds() {
+        val es = model("es")
+        val en = model("en")
+        val g = grid("es", 1.0)
+        val flow = FlowDecoder(es, secondaryModel = en)
+        assertEquals(0.0, flow.langPrior, 1e-9)
+
+        val esCands = flow.decode(g, swipePath(g, "hola"))
+        assertEquals("es", esCands.first().language)
+        assertEquals("es", flow.lastWinningLanguage)
+        assertTrue("Expected langPrior > 0 after Spanish win, was ${flow.langPrior}", flow.langPrior > 0.0)
+
+        flow.langPrior = 0.0
+        val enCands = flow.decode(g, swipePath(g, "meeting"))
+        assertEquals("en", enCands.first().language)
+        assertEquals("en", flow.lastWinningLanguage)
+        assertTrue("Expected langPrior < 0 after English win, was ${flow.langPrior}", flow.langPrior < 0.0)
+
+        flow.langPrior = 2.4
+        flow.confirmLanguage("es")
+        assertEquals(2.5, flow.langPrior, 1e-9)
+        flow.langPrior = -2.4
+        flow.confirmLanguage("en")
+        assertEquals(-2.5, flow.langPrior, 1e-9)
+
+        flow.resetSentence()
+        assertEquals(-1.25, flow.langPrior, 1e-9)
+
+        // Same-language secondary must not shift langPrior.
+        val single = FlowDecoder(es, secondaryModel = es)
+        single.confirmLanguage("es")
+        assertEquals(0.0, single.langPrior, 1e-9)
+    }
 }

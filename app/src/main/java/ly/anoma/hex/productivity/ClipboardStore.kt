@@ -14,6 +14,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import ly.anoma.hex.speech.EditorContextSanitizer
 
 internal data class ClipboardEntry(
     val id: String,
@@ -78,7 +79,9 @@ internal class ClipboardStore(
         for (i in 0 until clip.itemCount) {
             val item = clip.getItemAt(i) ?: continue
             val itemText = item.text?.toString()
-                ?: if (context != null) item.coerceToText(context)?.toString() else null
+                ?: if (shouldCoerceItemToText(context != null, item.htmlText != null, item.uri != null)) {
+                    item.coerceToText(context)?.toString()
+                } else null
             if (itemText.isNullOrBlank()) continue
             if (isSensitiveClip(desc, itemText)) return
             if (primaryText == null) primaryText = itemText
@@ -153,7 +156,10 @@ internal class ClipboardStore(
             val idx = recentsList.indexOfFirst { it.id == id }
             if (idx < 0) return
             val candidate = recentsList[idx]
-            if (candidate.otpCode != null || OtpDetector.detectAlphanumericOtp(candidate.text) != null) return
+            if (candidate.otpCode != null ||
+                OtpDetector.detectAlphanumericOtp(candidate.text) != null ||
+                isSensitiveClip(null, candidate.text)
+            ) return
             val entry = recentsList.removeAt(idx).copy(pinned = true)
             pinnedList.removeAll { it.id == id || it.text == entry.text }
             pinnedList.add(0, entry)
@@ -298,7 +304,7 @@ internal class ClipboardStore(
                             val ts = parts[1].toLongOrNull() ?: continue
                             val otp = parts[2].takeIf { it.isNotEmpty() }
                             val text = unescapeTsv(parts[3])
-                            if (id.isEmpty() || text.isBlank()) continue
+                            if (id.isEmpty() || text.isBlank() || isSensitiveClip(null, text)) continue
                             diskEntries.add(
                                 ClipboardEntry(
                                     id = id,
@@ -413,7 +419,11 @@ internal class ClipboardStore(
             """^(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?::\d{1,5})?(?:/\S*)?$"""
         )
         private val EMAIL_REGEX = Regex("""^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$""")
-        private val TOKEN_DELIMITERS = charArrayOf(' ', '\t', '\n', '\r', '=', ':', '"', '\'', '(', ')', '<', '>', ',')
+        private val URL_USERINFO_REGEX = Regex("""(?i)\b[a-z][a-z0-9+.-]*://[^\s/@]+:[^\s/@]*@[^\s/]+""")
+        private val TOKEN_DELIMITERS = charArrayOf(
+            ' ', '\t', '\n', '\r', '=', ':', '"', '\'', '(', ')', '<', '>', ',',
+            ';', '[', ']', '{', '}', '?', '&', '/',
+        )
         private val SECRET_PREFIXES = arrayOf(
             "sk-",
             "sk_live_",
@@ -443,6 +453,9 @@ internal class ClipboardStore(
                 ).also { sharedStore = it }
             }
 
+        internal fun shouldCoerceItemToText(hasContext: Boolean, hasHtmlText: Boolean, hasUri: Boolean): Boolean =
+            hasContext && (hasHtmlText || !hasUri)
+
         fun isSensitiveClip(description: ClipDescription?, text: String): Boolean {
             if (description != null) {
                 val extras = description.extras
@@ -456,6 +469,8 @@ internal class ClipboardStore(
                 }
             }
             if (text.isBlank() || text.length > MAX_CLIP_CHARS) return true
+            if (EditorContextSanitizer.containsSensitive(text)) return true
+            if (URL_USERINFO_REGEX.containsMatchIn(text)) return true
             if ("-----BEGIN" in text) return true
             if (BEARER_TOKEN_REGEX.containsMatchIn(text)) return true
             if (CVV_LABEL_REGEX.containsMatchIn(text)) return true
@@ -485,8 +500,9 @@ internal class ClipboardStore(
         }
 
         private fun looksLikePasswordToken(trimmed: String): Boolean {
-            if (trimmed.length !in 10..64) return false
+            if (trimmed.length !in 8..64) return false
             if (trimmed.any { it.isWhitespace() }) return false
+            if (OtpDetector.extractOtp(trimmed) != null) return false
             if (trimmed.startsWith("http://", ignoreCase = true) ||
                 trimmed.startsWith("https://", ignoreCase = true) ||
                 trimmed.startsWith("www.", ignoreCase = true)
@@ -509,7 +525,9 @@ internal class ClipboardStore(
                     else -> return false
                 }
             }
-            return hasLower && hasUpper && hasDigit && hasSymbol
+            val classes = (if (hasLower) 1 else 0) + (if (hasUpper) 1 else 0) +
+                (if (hasDigit) 1 else 0) + (if (hasSymbol) 1 else 0)
+            return classes >= 3 && hasDigit
         }
 
         private fun luhnValid(digits: String): Boolean {

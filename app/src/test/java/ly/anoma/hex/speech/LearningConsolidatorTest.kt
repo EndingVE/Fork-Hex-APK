@@ -571,4 +571,59 @@ class LearningConsolidatorTest {
         val safe = LearningConsolidator.parseAndValidate("S\tDirecto, claro y sin rodeos", input)
         assertEquals("Directo, claro y sin rodeos", safe.styleProfile)
     }
+
+    @Test fun consolidateOmitsStyleProfileWhenShareEditorContextIsFalseAndPreservesLocalStyle() {
+        val learned = LearnedModel(File(temp.root, "learned_no_style.dat"))
+        val prefs = testPreferences()
+        prefs.language = DictationLanguage.Spanish
+        prefs.aiShareEditorContext = false
+        learned.setStyleProfile("Tono directo privado")
+        learned.recordCorrectionEvent(
+            LearnedModel.CorrectionEvent(1_000L, "typing", "es", "zorbexx", "zorbex")
+        )
+
+        val built = LearningConsolidator.buildUserPrompt(
+            ConsolidationInput(
+                samples = listOf(ConsolidationSample(1_000L, "typing", "es", "zorbexx", "zorbex")),
+                existingStyle = "Tono directo privado",
+                shareEditorContext = false,
+            ),
+            "batch_nostyle",
+        )
+        assertFalse(built.text.contains("Tono directo privado"))
+
+        LoopbackChatServer("""{"choices":[{"message":{"content":"T\tzorbexx\tzorbex"}}]}""").use { server ->
+            val rewriter = OpenCodeGoRewriter({ "sk-test-key" }, server.baseUrl, allowLoopbackHttp = true)
+            val status = LearningConsolidator.consolidateLearnedModel(
+                learned = learned,
+                preferences = prefs,
+                rewriter = rewriter,
+                force = true,
+                nowMs = 10_000L,
+            )
+            assertTrue(status is ConsolidationStatus.Ok)
+            val reqJson = JsonLite.parse(server.requests[0]) as Map<*, *>
+            val userContent = ((reqJson["messages"] as List<*>)[1] as Map<*, *>)["content"] as String
+            assertFalse(userContent.contains("Tono directo privado"))
+            assertEquals("Tono directo privado", learned.styleProfile())
+        }
+    }
+
+    @Test fun parseAndValidateStripsNestedAndUnclosedThinkBlocksLinearly() {
+        val input = ConsolidationInput(
+            samples = listOf(ConsolidationSample(1_000L, "typing", "es", "bocalia", "Vocalia")),
+        )
+        val unclosedMany = "<think>".repeat(400) + "secret\nV\tVocalia"
+        val outUnclosed = LearningConsolidator.parseAndValidate(unclosedMany, input)
+        assertTrue(outUnclosed.vocabulary.isEmpty())
+
+        val nestedClosed = "<think>".repeat(400) + "secret</think>\nV\tVocalia"
+        val outNested = LearningConsolidator.parseAndValidate(nestedClosed, input)
+        assertEquals(listOf("Vocalia"), outNested.vocabulary)
+
+        val closed = "<THINK>primero</THINK>\nV\tVocalia\n<think>segundo</think>\nA\tbocalia\tVocalia"
+        val outClosed = LearningConsolidator.parseAndValidate(closed, input)
+        assertEquals(listOf("Vocalia"), outClosed.vocabulary)
+        assertEquals(mapOf("bocalia" to "Vocalia"), outClosed.asrAliases)
+    }
 }

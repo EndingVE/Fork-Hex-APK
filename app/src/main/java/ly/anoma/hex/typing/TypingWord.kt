@@ -403,6 +403,21 @@ internal class TypingWord(
             val sCost = wordLmCost(sec, lower, secondaryPrevious, previousText)
             val pEff = pCost - langPrior * 0.5
             val sEff = sCost + langPrior * 0.5
+            if (model.language == "es" && lower in spanishFixes) {
+                val sUnigramCost = sec.model.index(lower).takeIf { it >= 0 }
+                    ?.let { sec.model.languageCost(-1, it) }
+                    ?: sec.model.validCost(lower)
+                val esFix = spanishFixes[lower]
+                val esFixCost = esFix?.let {
+                    wordLmCost(decoder, it.lowercase(), previous, previousText) - langPrior * 0.5
+                } ?: Double.POSITIVE_INFINITY
+                if (sUnigramCost == null || sUnigramCost >= 14.5 || esFixCost < sEff) {
+                    applyStaticFix("es", lower, allCaps)?.let {
+                        lastWinningLanguage = "es"
+                        return it
+                    }
+                }
+            }
             if (!sKnown && pKnown && pEff <= sEff) {
                 lastWinningLanguage = model.language
             } else if (sKnown && (!pKnown || sEff < pEff)) {
@@ -479,6 +494,7 @@ internal class TypingWord(
         finished = null; pending = null
         if (token.isEmpty() || (ending == '.' && token.lowercase() in abbreviations)) return null
         var result: Correction? = null
+        var priorWordLower = token.lowercase()
         if (word?.taps != null && word.space != null && spatial && !literalOnly && taps.size == token.length &&
             listOf(word.typed, token).none { it.lowercase() in shorthand || decoder.personal?.owns(it) == true }) {
             val prev = previousWord(before.dropLast(word.text.length + 1)).takeIf { it.isNotEmpty() }
@@ -489,6 +505,7 @@ internal class TypingWord(
         }
         if (result == null) {
             val fix = replacement(ending = ending)
+            if (fix != null && ' ' !in fix) priorWordLower = fix.lowercase()
             val now = fix ?: token
             val revised = if (word != null && '\'' !in word.typed) revision(word.text, now) else null
             if (fix != null || revised != null)
@@ -498,7 +515,7 @@ internal class TypingWord(
                     lastWinningLanguage,
                 )
         }
-        updateLangPrior(token.lowercase())
+        updateLangPrior(priorWordLower)
         if (ending == ' ') remember(result, space, grid)
         return result
     }
