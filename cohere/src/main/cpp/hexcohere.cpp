@@ -194,13 +194,20 @@ Java_ly_anoma_hex_speech_CohereNative_decode(JNIEnv *env, jobject, jstring file,
     int64_t ticket_generation = static_cast<int64_t>(generation);
     if (generation_is_cancelled(ticket_generation)) return nullptr;
 
-    std::vector<float> pcm(input_count, 0.0f);
+    thread_local std::vector<float> g_pcm_scratch;
+    if (static_cast<int>(g_pcm_scratch.size()) < input_count) {
+        g_pcm_scratch.resize(input_count);
+    }
+    float *pcm_data = g_pcm_scratch.data();
+    if (input_count > count) {
+        std::fill(pcm_data + count, pcm_data + input_count, 0.0f);
+    }
     jshort page[2048];
     for (int i = 0; i < count; i += 2048) {
         const int n = std::min(2048, count - i);
         env->GetShortArrayRegion(samples, offset + i, n, page);
         if (env->ExceptionCheck()) return nullptr;
-        for (int j = 0; j < n; ++j) pcm[i + j] = page[j] * (1.0f / 32768.0f);
+        for (int j = 0; j < n; ++j) pcm_data[i + j] = page[j] * (1.0f / 32768.0f);
     }
     if (generation_is_cancelled(ticket_generation)) return nullptr;
 
@@ -225,18 +232,31 @@ Java_ly_anoma_hex_speech_CohereNative_decode(JNIEnv *env, jobject, jstring file,
     transcribe_run_params_init(&params);
     params.task = TRANSCRIBE_TASK_TRANSCRIBE;
     params.timestamps = TRANSCRIBE_TIMESTAMPS_NONE;
-    params.language = lang.empty() ? nullptr : lang.c_str();
+    params.language = (lang.empty() || lang == "auto") ? nullptr : lang.c_str();
     params.transcript_style = TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN;
 
-    const transcribe_status st = transcribe_run(session, pcm.data(), input_count, &params);
-    if (st != TRANSCRIBE_OK || generation_is_cancelled(ticket_generation)) return nullptr;
-
-#ifndef NDEBUG
-    __android_log_print(ANDROID_LOG_DEBUG, "HexCohere", "cohere nano transcribe complete");
-#endif
+    const transcribe_status st = transcribe_run(session, pcm_data, input_count, &params);
+    if (generation_is_cancelled(ticket_generation)) return nullptr;
+    const bool partial_result =
+        st == TRANSCRIBE_ERR_OUTPUT_TRUNCATED || st == TRANSCRIBE_ERR_OUTPUT_REPETITION;
+    if (st != TRANSCRIBE_OK && !partial_result) return nullptr;
 
     const char *raw = transcribe_full_text(session);
     const std::string text = raw ? raw : "";
+    if (partial_result) {
+        const bool has_content = std::any_of(text.begin(), text.end(),
+            [](unsigned char ch) { return ch > ' '; });
+        if (!has_content) return nullptr;
+#ifndef NDEBUG
+        __android_log_print(ANDROID_LOG_DEBUG, "HexCohere",
+                            "cohere nano returning partial transcript (status=%d)",
+                            static_cast<int>(st));
+#endif
+    } else {
+#ifndef NDEBUG
+        __android_log_print(ANDROID_LOG_DEBUG, "HexCohere", "cohere nano transcribe complete");
+#endif
+    }
     auto result = env->NewByteArray(static_cast<jsize>(text.size()));
     if (result && !text.empty()) {
         env->SetByteArrayRegion(result, 0, static_cast<jsize>(text.size()),

@@ -19,11 +19,23 @@ internal enum class SpeechModel(
 internal object SpeechMemoryPolicy {
     const val COMFORTABLE_MEMORY_BYTES = 2_200L * 1024 * 1024
     const val RETAIN_ORUKEET_MEMORY_BYTES = 2_500L * 1024 * 1024
+    const val ORUKEET_PREWARM_MIN_AVAIL_BYTES = COMFORTABLE_MEMORY_BYTES
+    const val COHERE_NANO_PREWARM_MIN_AVAIL_BYTES = COMFORTABLE_MEMORY_BYTES
+    const val WHISPER_PREWARM_MIN_AVAIL_BYTES = 512L * 1024 * 1024
 
     fun idleUnloadMs(availMem: Long, lowMemory: Boolean): Long =
         if (!lowMemory && availMem > COMFORTABLE_MEMORY_BYTES) MicCapture.IDLE_UNLOAD_MS else MicCapture.ORUKEET_IDLE_UNLOAD_MS
 
     fun retainOrukeetForWhisper(availMem: Long): Boolean = availMem > RETAIN_ORUKEET_MEMORY_BYTES
+
+    fun prewarmMinAvailBytes(model: SpeechModel): Long = when (model) {
+        SpeechModel.Orukeet -> ORUKEET_PREWARM_MIN_AVAIL_BYTES
+        SpeechModel.CohereNano -> COHERE_NANO_PREWARM_MIN_AVAIL_BYTES
+        SpeechModel.WhisperSmall, SpeechModel.WhisperTiny -> WHISPER_PREWARM_MIN_AVAIL_BYTES
+    }
+
+    fun canPrewarm(model: SpeechModel, availMem: Long, lowMemory: Boolean): Boolean =
+        !lowMemory && availMem > prewarmMinAvailBytes(model)
 }
 
 internal object SpeechModelRouter {

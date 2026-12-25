@@ -14,6 +14,7 @@ class CaptureModelLifecycleTest {
     private class FakeRecognizer : Recognizer {
         var prewarmCalls = 0
         val prewarmed = mutableListOf<Long>()
+        val prewarmedModels = mutableListOf<SpeechModel?>()
         var releaseCalls = 0
         val cancelled = mutableListOf<Long>()
 
@@ -21,6 +22,12 @@ class CaptureModelLifecycleTest {
         override fun prewarm(generation: Long): Boolean {
             prewarmCalls++
             prewarmed += generation
+            return true
+        }
+        override fun prewarmWithModel(generation: Long, speechModel: SpeechModel?): Boolean {
+            prewarmCalls++
+            prewarmed += generation
+            prewarmedModels += speechModel
             return true
         }
         override fun cancel(generation: Long) {
@@ -130,11 +137,26 @@ class CaptureModelLifecycleTest {
         val recognizer = LegacyRecognizer()
         assertTrue(recognizer.prewarm())
         assertTrue(recognizer.prewarm(1))
+        assertTrue(recognizer.prewarmWithModel(1, SpeechModel.Orukeet))
         recognizer.cancel(1)
         recognizer.release()
         assertEquals(180_000L, recognizer.idleUnloadMs())
         assertEquals(45_000L, MicCapture.ORUKEET_IDLE_UNLOAD_MS)
         assertEquals("ok", recognizer.decode(ShortArray(1), 1, "en", false, null, 99L))
+        assertEquals(
+            DecodeResult("ok", SpeechModel.WhisperTiny),
+            recognizer.decodeDetailed(ShortArray(1), 0, 1, 1, "en", false, null, 99L, SpeechModel.Orukeet),
+        )
+    }
+
+    @Test fun startWithFrozenModelPassesSnapshotToPrewarm() {
+        val recognizer = FakeRecognizer()
+        val tasks = mutableListOf<() -> Unit>()
+        val lifecycle = CaptureModelLifecycle(recognizer, { tasks += it }, { true })
+        val generation = lifecycle.start(SpeechModel.CohereNano)
+        tasks.removeAt(0)()
+        assertEquals(listOf(generation), recognizer.prewarmed)
+        assertEquals(listOf<SpeechModel?>(SpeechModel.CohereNano), recognizer.prewarmedModels)
     }
 
     @Test fun theOffsetDecodeFallbackCopiesOnlyOnceAndPadsToTheMinimumLength() {

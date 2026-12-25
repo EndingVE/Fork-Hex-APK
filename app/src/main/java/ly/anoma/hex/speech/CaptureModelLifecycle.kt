@@ -38,11 +38,15 @@ internal class CaptureModelLifecycle(
     private val modelRunner: (() -> Unit) -> Unit,
     private val isIdle: () -> Boolean,
 ) {
-    fun start(): Long {
+    fun start(speechModel: SpeechModel? = null): Long {
         val generation = nextGeneration()
         modelRunner {
             try {
-                recognizer.prewarm(generation)
+                if (speechModel != null) {
+                    recognizer.prewarmWithModel(generation, speechModel)
+                } else {
+                    recognizer.prewarm(generation)
+                }
             } catch (_: UnsatisfiedLinkError) {
             } catch (_: Exception) {
             }

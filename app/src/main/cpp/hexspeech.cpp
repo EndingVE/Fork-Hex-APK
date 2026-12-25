@@ -198,13 +198,20 @@ Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jobject assets, js
     (void)quiet;
 #endif
 
-    std::vector<float> pcm(input_count, 0.0f);
+    thread_local std::vector<float> g_pcm_scratch;
+    if (static_cast<int>(g_pcm_scratch.size()) < input_count) {
+        g_pcm_scratch.resize(input_count);
+    }
+    float *pcm_data = g_pcm_scratch.data();
+    if (input_count > count) {
+        std::fill(pcm_data + count, pcm_data + input_count, 0.0f);
+    }
     jshort page[2048];
     for (int i = 0; i < count; i += 2048) {
         const int n = std::min(2048, count - i);
         env->GetShortArrayRegion(samples, offset + i, n, page);
         if (env->ExceptionCheck()) return nullptr;
-        for (int j = 0; j < n; ++j) pcm[i + j] = page[j] * (1.0f / 32768.0f);
+        for (int j = 0; j < n; ++j) pcm_data[i + j] = page[j] * (1.0f / 32768.0f);
     }
     if (generation_is_cancelled(ticket_generation)) return nullptr;
 
@@ -216,11 +223,16 @@ Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jobject assets, js
     apply_performance_core_affinity();
     auto params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     params.n_threads = std::clamp<int>(threads, 1, 4);
-    const char *code = env->GetStringUTFChars(language, nullptr);
-    if (!code) return nullptr;
-    std::string lang(code);
-    env->ReleaseStringUTFChars(language, code);
-    params.language = lang.c_str();
+    std::string lang;
+    if (language) {
+        const char *code = env->GetStringUTFChars(language, nullptr);
+        if (!code) return nullptr;
+        lang = code;
+        env->ReleaseStringUTFChars(language, code);
+    }
+    const bool auto_language = lang.empty() || lang == "auto";
+    params.language = auto_language ? nullptr : lang.c_str();
+    params.detect_language = false;
     params.translate = translate;
     // Custom vocabulary as Whisper's initial prompt biases its spelling of those names.
     std::string hint;
@@ -241,11 +253,11 @@ Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jobject assets, js
     params.greedy.best_of = 1;
     params.abort_callback = abort_generation;
     params.abort_callback_user_data = &ticket_generation;
-    params.no_context = true;
+    params.no_context = (input_count <= 30 * 16000);
     params.no_timestamps = true;
     params.print_progress = params.print_realtime = params.print_timestamps = params.print_special = false;
     params.suppress_nst = true;
-    if (whisper_full(ctx, params, pcm.data(), input_count) != 0) return nullptr;
+    if (whisper_full(ctx, params, pcm_data, input_count) != 0) return nullptr;
 #ifndef NDEBUG
     // Diagnostics identify the engine and task only; no audio or recognized text is logged.
     __android_log_print(ANDROID_LOG_DEBUG, "HexSpeech", "%s %s complete",
