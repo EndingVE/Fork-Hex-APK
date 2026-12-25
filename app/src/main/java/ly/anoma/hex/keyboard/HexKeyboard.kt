@@ -34,11 +34,13 @@ import ly.anoma.hex.speech.AndroidApiKeyStore
 import ly.anoma.hex.speech.LearningConsolidator
 import ly.anoma.hex.speech.LocalSpeech
 import ly.anoma.hex.speech.MicCapture
+import ly.anoma.hex.speech.ModelStore
 import ly.anoma.hex.speech.OpenCodeGoRewriter
 import ly.anoma.hex.speech.PersonalPromptContext
 import ly.anoma.hex.speech.RewriteResult
 import ly.anoma.hex.speech.SpeechMemoryPolicy
 import ly.anoma.hex.speech.SpeechModel
+import ly.anoma.hex.speech.SpeechModelRouter
 import ly.anoma.hex.speech.SpeechOptions
 import ly.anoma.hex.speech.SpeechPhase
 import ly.anoma.hex.speech.SpeechPreferences
@@ -230,6 +232,7 @@ class HexKeyboard : InputMethodService() {
             onNearLimit = { view?.showRecordingWarning(getString(R.string.keyboard_dictation_near_limit)) },
         )
         words.execute {
+            runCatching { ModelStore.refresh(applicationContext) }
             runCatching { TypingModel.asset(assets, layoutLanguage.layoutCode) }
             runCatching {
                 val lexicon = assets.open("emoji/emoji_kw.tsv").use(EmojiLexicon::load)
@@ -417,7 +420,12 @@ class HexKeyboard : InputMethodService() {
     }
 
     private fun shouldPrewarmSpeech(): Boolean {
-        val model = preferences.effectiveSpeechModel(applicationContext)
+        val model = SpeechModelRouter.defaultSelected(
+            preferences.speechModel,
+            ModelStore.isInstalledCached(SpeechModel.WhisperSmall),
+            ModelStore.isInstalledCached(SpeechModel.Orukeet),
+            ModelStore.isInstalledCached(SpeechModel.CohereNano),
+        )
         val am = getSystemService(ActivityManager::class.java) ?: return (model != SpeechModel.Orukeet && model != SpeechModel.CohereNano)
         val info = ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)

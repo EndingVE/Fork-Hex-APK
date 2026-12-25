@@ -33,14 +33,13 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import java.net.URI
 import java.nio.ByteBuffer
-import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicLong
+import ly.anoma.hex.BuildConfig
 import ly.anoma.hex.R
 import ly.anoma.hex.emoji.EmojiFontStore
 import ly.anoma.hex.emoji.KitchenMashup
@@ -49,6 +48,7 @@ import ly.anoma.hex.media.GifItem
 import ly.anoma.hex.media.GifPreferences
 import ly.anoma.hex.media.GifProviderRouter
 import ly.anoma.hex.media.GifSearchResult
+import ly.anoma.hex.media.GifUrlValidator
 import ly.anoma.hex.media.GifVariant
 import ly.anoma.hex.productivity.ClipboardListView
 import ly.anoma.hex.sensory.KeyRole
@@ -1181,16 +1181,13 @@ internal class MediaPanelView(
 
     private data class GifKeySnapshot(val fingerprint: String, val hasKeys: Boolean)
 
-    private fun readGifKeySnapshot(): GifKeySnapshot {
-        val klipy = gifPreferences.effectiveKlipyKey
-        val giphy = gifPreferences.effectiveGiphyKey
-        val raw = "${klipy.orEmpty()}\u0000${giphy.orEmpty()}"
-        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
-        return GifKeySnapshot(
-            fingerprint = digest.joinToString("") { "%02x".format(Locale.ROOT, it) },
-            hasKeys = klipy != null || giphy != null,
-        )
-    }
+    private fun readGifKeySnapshot(): GifKeySnapshot = GifKeySnapshot(
+        fingerprint = gifPreferences.customKeyFingerprint(),
+        hasKeys = gifPreferences.hasCustomKlipyKey() ||
+            gifPreferences.hasCustomGiphyKey() ||
+            BuildConfig.KLIPY_API_KEY.isNotBlank() ||
+            BuildConfig.GIPHY_API_KEY.isNotBlank(),
+    )
 
     // ---- GIF logic ----
 
@@ -1849,16 +1846,11 @@ internal class MediaPanelView(
         private const val MAGNIFIER_HEIGHT_DP = 64
         private const val MAGNIFIER_TEXT_SP = 44f
 
-        internal fun isSafeGifShareUrl(rawUrl: String?): Boolean {
-            if (rawUrl.isNullOrBlank()) return false
-            val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false
-            if (!"https".equals(uri.scheme, ignoreCase = true)) return false
-            if (uri.rawUserInfo != null) return false
-            if (uri.port != -1 && uri.port != 443) return false
-            val host = uri.host?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return false
-            return host == "giphy.com" || host.endsWith(".giphy.com") ||
-                host == "klipy.com" || host.endsWith(".klipy.com")
-        }
+        private val TRUSTED_GIF_SHARE_HOSTS = setOf("giphy.com", "klipy.com")
+
+        internal fun isSafeGifShareUrl(rawUrl: String?): Boolean =
+            !rawUrl.isNullOrBlank() &&
+                GifUrlValidator.isTrustedShareUrl(rawUrl.trim(), TRUSTED_GIF_SHARE_HOSTS)
 
         internal fun selectShareVariant(item: GifItem, acceptedMimeTypes: List<String>): GifVariant? {
             if (acceptedMimeTypes.isEmpty()) return null

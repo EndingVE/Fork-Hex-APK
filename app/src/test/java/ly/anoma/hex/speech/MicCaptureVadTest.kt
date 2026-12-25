@@ -19,28 +19,35 @@ class MicCaptureVadTest {
     @Test
     fun calibratesNoiseFloorFromFirstTenFramesAndIgnoresSteadyCafeNoise() {
         val tracker = VoiceActivityTracker(rate)
-        // 10 frames (200 ms) of steady ambient cafe hum (amp 500 -> power 250,000)
-        feedFrames(tracker, VoiceActivityTracker.CALIBRATION_WINDOW_COUNT, 500)
+        // 10 frames (200 ms) of steady ambient cafe hum below MAX_NOISE_FLOOR_POWER (amp 200 -> power 40,000)
+        feedFrames(tracker, VoiceActivityTracker.CALIBRATION_WINDOW_COUNT, 200)
         assertTrue(tracker.isCalibrated)
-        assertEquals(250_000.0, tracker.noiseFloorPower, 1.0)
-        assertEquals(1_000_000.0, tracker.voiceThresholdPower, 1.0)
+        assertEquals(40_000.0, tracker.noiseFloorPower, 1.0)
+        assertEquals(160_000.0, tracker.voiceThresholdPower, 1.0)
         assertFalse("Cafe hum must not trigger voice active", tracker.heardVoice)
         assertEquals(0, tracker.voicedSamples)
 
         // Continue steady cafe hum for 1 second -> still silent
-        feedFrames(tracker, 50, 500)
+        feedFrames(tracker, 50, 200)
         assertFalse(tracker.heardVoice)
         assertEquals(0L, tracker.silenceAfterVoiceMs)
 
-        // Speech at amp 2000 (power 4,000,000) exceeds calibrated threshold
-        feedFrames(tracker, 15, 2_000)
+        // Speech at amp 1000 (power 1,000,000) exceeds calibrated threshold
+        feedFrames(tracker, 15, 1_000)
         assertTrue(tracker.heardVoice)
         assertEquals(0L, tracker.silenceAfterVoiceMs)
         assertEquals(15 * windowSamples, tracker.voicedSamples)
 
         // Returning to cafe hum advances silence duration cleanly
-        feedFrames(tracker, 50, 500) // 1000 ms
+        feedFrames(tracker, 50, 200) // 1000 ms
         assertEquals(1_000L, tracker.silenceAfterVoiceMs)
+
+        // Louder startup (amp 500 -> power 250,000) caps cleanly at MAX_NOISE_FLOOR_POWER (90,000)
+        val capped = VoiceActivityTracker(rate)
+        feedFrames(capped, VoiceActivityTracker.CALIBRATION_WINDOW_COUNT, 500)
+        assertTrue(capped.isCalibrated)
+        assertEquals(VoiceActivityTracker.MAX_NOISE_FLOOR_POWER, capped.noiseFloorPower, 1.0)
+        assertEquals(VoiceActivityTracker.MAX_NOISE_FLOOR_POWER * 4.0, capped.voiceThresholdPower, 1.0)
     }
 
     @Test

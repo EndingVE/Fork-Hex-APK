@@ -782,7 +782,7 @@ internal class KeyboardEngine(
                 it.langPrior = w.langPrior
             }
         val cands = fd.decode(grid, points, prevIdx, prevText, feedback.suggestSwearWords,
-            capitalize = shift.uppercase, allCaps = shift.locked, limit = 3)
+            capitalize = shift.uppercase, allCaps = shift.locked, limit = 3, updateLangPrior = false)
         if (cands.isEmpty()) return
         val best = cands[0].text
         val winningLang = fd.lastWinningLanguage.ifEmpty { lang }
@@ -794,6 +794,7 @@ internal class KeyboardEngine(
             try { activeTarget.commit(commitText) } finally { activeTarget.endBatch() }
         }
         if (!committed) return
+        if (cands[0].languageMargin >= 1.0) fd.confirmLanguage(winningLang)
         if (savedSelStart >= 0 && savedSelEnd >= 0) {
             val newCaret = minOf(savedSelStart, savedSelEnd) + commitText.length
             selStart = newCaret
