@@ -133,4 +133,39 @@ class JsonLiteTest {
         assertNull(JsonLite.extractDelta(""))
         assertNull(JsonLite.extractDelta("{broken"))
     }
+
+    @Test fun enforcesMaxNodesLimit() {
+        val ok = JsonLite.parse("""{"a":[1,2,3]}""", maxNodes = 5) as Map<*, *>
+        assertEquals(3, (ok["a"] as List<*>).size)
+
+        var threw = false
+        try {
+            JsonLite.parse("""{"a":[1,2,3,4,5]}""", maxNodes = 5)
+        } catch (e: IllegalArgumentException) {
+            threw = e.message?.contains("node count") == true
+        }
+        assertTrue("Expected node count limit error", threw)
+    }
+
+    @Test fun validatesUtf16SurrogatePairs() {
+        // Valid surrogate pair for U+1F600 (😀)
+        assertEquals("\uD83D\uDE00", JsonLite.parse(""""\uD83D\uDE00""""))
+
+        val badSurrogates = listOf(
+            """"\uD83D"""",
+            """"\uD83Da"""",
+            """"\uD83D\u0041"""",
+            """"\uDE00"""",
+            """"\uDE00\uD83D"""",
+        )
+        for (bad in badSurrogates) {
+            var threw = false
+            try {
+                JsonLite.parse(bad)
+            } catch (_: IllegalArgumentException) {
+                threw = true
+            }
+            assertTrue("Expected surrogate rejection for: $bad", threw)
+        }
+    }
 }

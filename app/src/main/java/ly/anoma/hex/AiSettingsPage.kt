@@ -63,8 +63,8 @@ internal fun aiPreviewModeSummaryRes(mode: String): Int = when (normalizeAiPrevi
 @StringRes
 internal fun FallbackReason.errorLabelRes(): Int = when (this) {
     FallbackReason.MissingKey -> R.string.ai_err_missing_key
-    FallbackReason.KeystoreLocked -> R.string.ai_err_server_error
-    FallbackReason.KeystoreInvalidated -> R.string.ai_err_missing_key
+    FallbackReason.KeystoreLocked -> R.string.ai_bar_err_keystore_locked
+    FallbackReason.KeystoreInvalidated -> R.string.ai_bar_err_keystore_invalidated
     FallbackReason.AuthRejected -> R.string.ai_err_auth_rejected
     FallbackReason.Forbidden -> R.string.ai_err_forbidden
     FallbackReason.ModelNotFound -> R.string.ai_err_model_not_found
@@ -142,7 +142,12 @@ internal fun AiStructuringPage(
     DisposableEffect(Unit) {
         onDispose {
             flushAiInstructionsDraft()
-            activeTestCancel?.cancel()
+            val pendingTest = activeTestCancel
+            activeTestCancel = null
+            if (pendingTest != null) {
+                pendingTest.cancel()
+                onAiTestingChange(false)
+            }
             testJob?.cancel()
             sandboxCancel?.cancel()
         }
@@ -336,25 +341,36 @@ internal fun AiStructuringPage(
                 activeTestCancel = testCancel
                 testJob?.cancel()
                 testJob = scope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        val key = draftSnap.ifEmpty { speech.readApiKey().orEmpty() }
-                        OpenCodeGoRewriter.shared(context).testConnection(key, modelSnap, isSavedKey = isSavedKey)
-                    }
-                    if (!isActive || testCancel.cancelled) return@launch
-                    when (result) {
-                        is OpenCodeGoRewriter.ConnectionTestResult.Ok -> {
-                            if (isSavedKey) {
-                                speech.aiCachedModels = result.models
-                            }
-                            onAiTestStatusChange(
-                                context.getString(R.string.ai_test_connected, result.latencyMs, result.model),
+                    try {
+                        val result = withContext(Dispatchers.IO) {
+                            val key = draftSnap.ifEmpty { speech.readApiKey().orEmpty() }
+                            OpenCodeGoRewriter.shared(context).testConnection(
+                                key,
+                                modelSnap,
+                                isSavedKey = isSavedKey,
+                                cancel = testCancel,
                             )
                         }
-                        is OpenCodeGoRewriter.ConnectionTestResult.Failure -> {
-                            onAiTestStatusChange(result.message)
+                        if (!isActive || testCancel.cancelled || activeTestCancel !== testCancel) return@launch
+                        when (result) {
+                            is OpenCodeGoRewriter.ConnectionTestResult.Ok -> {
+                                if (isSavedKey) {
+                                    speech.aiCachedModels = result.models
+                                }
+                                onAiTestStatusChange(
+                                    context.getString(R.string.ai_test_connected, result.latencyMs, result.model),
+                                )
+                            }
+                            is OpenCodeGoRewriter.ConnectionTestResult.Failure -> {
+                                onAiTestStatusChange(result.message)
+                            }
+                        }
+                    } finally {
+                        if (activeTestCancel === testCancel) {
+                            activeTestCancel = null
+                            onAiTestingChange(false)
                         }
                     }
-                    onAiTestingChange(false)
                 }
             }
             aiTestStatus?.let { status ->

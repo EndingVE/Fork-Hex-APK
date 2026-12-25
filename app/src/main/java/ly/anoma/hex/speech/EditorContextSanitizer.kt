@@ -5,50 +5,53 @@ import java.util.Locale
 
 /** Privacy and prompt-injection guardrails for editor context. Pure JVM so every rule is unit-testable. */
 internal object EditorContextSanitizer {
-    private val invisibleAndBidi = Regex("""[\u00AD\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u2800\u3164\uFE00-\uFE0F\uFEFF]""")
     private val controlCharsKeepNewlineTab = Regex("""[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]""")
     private val controlCharsAll = Regex("""[\u0000-\u001F\u007F-\u009F]""")
     private val tokenPatterns = listOf(
         Regex("sk-[A-Za-z0-9_-]{12,}"),
         Regex("sk_(?:live|test)_[A-Za-z0-9]{12,}"),
-        Regex("ghp_[A-Za-z0-9]{20,}"),
+        Regex("gh[psur]_[A-Za-z0-9]{20,}"),
         Regex("(?:gho|github_pat)_[A-Za-z0-9_]{20,}"),
         Regex("glpat-[A-Za-z0-9_-]{12,}"),
         Regex("npm_[A-Za-z0-9]{20,}"),
         Regex("hf_[A-Za-z0-9]{20,}"),
         Regex("AIza[0-9A-Za-z_-]{30,}"),
-        Regex("AKIA[0-9A-Z]{16}"),
+        Regex("(?:AKIA|ASIA)[0-9A-Z]{16}"),
         Regex("xox[baprsedc]-[A-Za-z0-9-]{10,}"),
+        Regex("xapp-[A-Za-z0-9-]{10,}"),
+        Regex("whsec_[A-Za-z0-9_-]{12,}"),
+        Regex("""(?i)\b[a-z][a-z0-9+.-]*://[^\s/@]+@[^\s/]+"""),
+        Regex("""(?i)\bdata:[a-z0-9.+/-]+;base64,[A-Za-z0-9+/=]{12,}"""),
         // JWE (5 dot-separated parts) before JWT (2-3 parts).
         Regex("""eyJ[A-Za-z0-9_=-]{8,}\.[A-Za-z0-9_=-]*\.[A-Za-z0-9_=-]+\.[A-Za-z0-9_=-]+\.[A-Za-z0-9_=-]+"""),
         Regex("""eyJ[A-Za-z0-9_=-]{10,}\.[A-Za-z0-9_=-]{10,}(?:\.[A-Za-z0-9_=-]+)?"""),
-        Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"),
-        Regex("""(?i)Bearer\s+\S{8,}"""),
-        Regex("""(?i)Basic\s+[A-Za-z0-9+/=]{8,}"""),
-        Regex("""(?i)(?:Set-)?Cookie:[^\r\n]*"""),
-        Regex("""(?i)Authorization:[^\r\n]*"""),
-        Regex("""(?i)x-api-key:[^\r\n]*"""),
+        Regex("(?is)-----BEGIN [A-Z0-9 -]*PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?(?:-----END [A-Z0-9 -]*PRIVATE KEY(?: BLOCK)?-----|$)"),
+        Regex("""(?i)\b(?:Set-)?Cookie\s*:\s*[^=\r\n;,\s]+\s*=[^\r\n]*"""),
+        Regex("""(?i)\bAuthorization\s*:\s*(?:(?:Bearer|Basic|Token|Digest|ApiKey|API-Key|AWS4-HMAC-SHA256)\b[^\r\n]*|(?=\S*(?:\d|[._\-+/=]))\S{8,}[^\r\n]*)"""),
+        Regex("""(?i)\bx-api-key\s*:[^\r\n]*"""),
+        Regex("""(?i)\bBearer\s+(?=[A-Za-z0-9\-._~+/=]{8,}(?![A-Za-z0-9\-._~+/=]))(?=\S*(?:\d|[._\-+/=]|(?-i:[A-Z][a-z]|[a-z][A-Z])))[A-Za-z0-9\-._~+/=]{8,}"""),
+        Regex("""(?i)\bBasic\s+(?=[A-Za-z0-9+/=]{8,}(?![A-Za-z0-9+/=]))(?=[A-Za-z0-9+/=]*(?:[0-9+/=]|(?-i:[A-Z][a-z]|[a-z][A-Z])))[A-Za-z0-9+/=]{8,}"""),
     )
     private val ibanCandidate = Regex(
-        """\b[A-Za-z]{2}\d{2}(?:[ \u00A0-](?=[A-Za-z0-9]*\d)[A-Za-z0-9]{4}){2,7}(?:[ \u00A0-](?=[A-Za-z0-9]*\d)[A-Za-z0-9]{1,4})?\b|\b[A-Za-z]{2}\d{2}[A-Za-z0-9]{11,30}\b"""
+        """\b[A-Za-z]{2}\d{2}[ \u00A0\-\u2013][A-Za-z0-9]{4}(?:[ \u00A0\-\u2013](?=[A-Za-z0-9]*\d)[A-Za-z0-9]{4}){1,6}(?:[ \u00A0\-\u2013](?=[A-Za-z0-9]*\d)[A-Za-z0-9]{1,4})?\b|\b[A-Za-z]{2}\d{2}[A-Za-z0-9]{11,30}\b"""
     )
     private val ssnPattern = Regex("""\b\d{3}-\d{2}-\d{4}\b""")
     private val dniNieCandidate = Regex("""(?i)\b(?:[XYZ]\.?(?:\d\.?){6}\d|\d{1,2}\.?\d{3}\.?\d{3})[-\s]?[TRWAGMYFPDXBNJZSQVHLCKE]\b""")
     private val rutCandidate = Regex("""(?i)\b(?:\d{1,2}\.?\d{3}\.?\d{3}|\d{7,8})-[\dK]\b""")
     private val sensitiveRecoveryLine = Regex(
-        """(?iu)\b(?:seed|mnemonic|passphrase|recovery)\b[^\r\n]*"""
+        """(?iu)(?:\b(?:seed|mnemonic|passphrase|recovery)(?:[ \t\u00A0]+(?:phrase|words?|key|codes?))?[ \t\u00A0]*[:=][ \t\u00A0]*\S[^\r\n]*|\b(?:seed[ \t\u00A0]+phrase|recovery[ \t\u00A0]+(?:(?:backup[ \t\u00A0]+)?(?:phrase|codes?|key|words?))|frase[ \t\u00A0]+semilla|c[oó]digo[ \t\u00A0]+de[ \t\u00A0]+recuperaci[oó]n)\b(?:[ \t\u00A0]+(?:is|es))?[ \t\u00A0]+\S[^\r\n]*|\brecovery[ \t\u00A0]+code[A-Za-z0-9_-]*\d[^\r\n]*|\b(?:seed|mnemonic|passphrase)\b(?:[ \t\u00A0]+(?:is|es))?[ \t\u00A0]+[a-z]{3,}(?:[ \t\u00A0]+[a-z]{3,}){2,}[^\r\n]*)"""
     )
     private val sensitiveBankingValue = Regex(
-        """(?iu)\b(?:iban|ssn|routing|swift)\b\s*(?::|=|-|\bes\b|\bis\b)?\s*(?:[A-Z0-9]{2,}(?:[ \u00A0-]+[0-9][A-Z0-9]*)+|\S+)"""
+        """(?iu)(?:\biban\b\s*(?:[:=]\s*\S+|(?:\s+(?:es|is))?\s+[A-Za-z]{2}\d{2}(?:(?:[ \u00A0\-\u2013]+[A-Za-z0-9]{4}(?=[ \u00A0\-\u2013]+[A-Za-z0-9]*\d))?(?:[ \u00A0\-\u2013]+(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{1,4})+|[A-Za-z0-9]{4,}))|\bssn\b\s*(?:[:=]\s*\S+|(?:\s+(?:es|is))?\s+\d[\d-]{3,}\b)|\brouting\b(?:\s+(?:number|no\.?|#))?\s*[:=\-]?\s*\d{4,}\b|\bswift\b(?:(?:/bic|\s+code)?\s*[:=]\s*[A-Za-z0-9]{6,11}\b|\s+(?-i:[A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?)\b))"""
     )
     private val sensitiveValue = Regex(
-        """(?iu)\b(?:otp|pin|nip|totp|2fa|mfa|seed|mnemonic|passphrase|recovery|cvv|cvc|ccv|one[- ]time|bearer|api[- ]key|password|contrase[nñ]a|secret|passcode)\b\s*(?::|=|-|\bes\b|\bis\b)?\s*(?:\d(?:[\s-]?\d){5,7}|\S+)"""
+        """(?iu)(?:\b(?:otp|pin|nip|totp|2fa|mfa|cvv|cvc|ccv|one[- ]time(?:\s+(?:code|password|pin))?|api[- ]?key|password|contrase[nñ]a|secret(?:\s+key)?|passcode)\b\s*[:=]\s*(?:\d(?:[\s-]?\d){3,7}|\S+)|\b(?:otp|pin|nip|totp|2fa|mfa|cvv|cvc|ccv|one[- ]time(?:\s+(?:code|password|pin))?|api[- ]?key|password|contrase[nñ]a|secret(?:\s+key)?|passcode)\b(?:\s+(?:es|is))?\s+(?:\d(?:[\s-]?\d){2,7}\b|(?=\S*\d)[A-Za-z0-9_.\-+/=!@#$%^&*]{4,})|\b(?:password|contrase[nñ]a|passcode|api[- ]?key)\b(?:\s+(?:es|is))?\s+(?:(?-i:[A-Z][a-z]+[A-Z][A-Za-z0-9]*|[a-z]+[A-Z][A-Za-z0-9]*)|(?=\S*[!@#$%^&*_+=])\S{6,}))"""
     )
     private val sensitiveAmbiguousEs = Regex(
-        """(?iu)(?:\b(?:clave|c[oó]digo|token)\b(?!\s+postal\b)\s*[:=]\s*(?:\d(?:[\s-]?\d){3,7}|\S+)|(?<!\b(?:punto|tema|factor|paso|parte|dato|pregunta|aspecto|elemento|rol|papel)\s)\bclave\s+(?:(?:es|is)\s+)?(?!(?:de|del|en|para|por|y|o|que|al|la|el|un|una|no|sin|con)\b)(?:\d(?:[\s-]?\d){3,7}|[A-Za-z0-9_.\-+/=]+)|\bc[oó]digo\b(?!\s+postal\b)\s+(?:(?:es|is)\s+)?(?:\d(?:[\s-]?\d){3,7}|\S*\d\S*)|\btoken\b\s*(?:-|\s+(?:(?:es|is)\s+)?)(?:\d(?:[\s-]?\d){3,7}|\S+))"""
+        """(?iu)(?:\bclave\b\s*[:=]\s*(?:\d(?:[\s-]?\d){3,7}|(?=\S*(?:\d|[._\-+/=!@#$%^&*]))\S+|(?!\b(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|alta|baja|media|libre|p[uú]blica|privada|principal|final|inicial|nueva|vieja)\b)[A-Za-zÀ-ÿ]{6,})|\bclave\s+(?:es|is)\s+(?:\d(?:[\s-]?\d){3,7}\b|(?=\S*\d)[A-Za-z0-9_.\-+/=]{4,})|\b(?:mi|tu|su)\s+clave\s+(?:es|is)\s+(?!(?:el|la|un|una|los|las|de|del|en|para|por|que|no|si|sí|muy|más|tan|ser|estar|tener|hacer|ir|poder|dar|ver|saber)\b)[A-Za-z0-9_.\-+/=]{6,}|\bc[oó]digo\b(?!\s+postal\b)\s*[:=]\s*(?:\d(?:[\s-]?\d){3,7}|(?=\S*\d)[A-Za-z0-9_-]{4,})|\bc[oó]digo\b(?!\s+postal\b)(?:\s+(?:es|is))?\s+\d(?:[\s-]?\d){3,7}\b|\bc[oó]digo\b(?!\s+postal\b)\s+(?:es|is)\s+(?=\S*\d)[A-Za-z0-9_-]{4,}|\btoken\b\s*[:=]\s*(?=\S*(?:\d|[._\-+/=]))\S{6,}|\btoken\b(?:\s+(?:es|is))?\s+(?:\d(?:[\s-]?\d){3,7}\b|(?=\S*\d)(?!\d+[kKmMgG]\b)[A-Za-z0-9_.\-+/=]{8,}))"""
     )
     private val sensitiveFieldMeta = Regex(
-        """(?iu)(?:\b(?:password|passcode|pin|nip|otp|totp|2fa|mfa|iban|seed|mnemonic|passphrase|recovery|cvv|cvc|ccv|one[- ]time|bearer|api[- ]key|ssn|routing|swift|auth|backup|respaldo|token|clave|c[oó]digo|secret|tarjeta|card)\b|\bverif\w*)"""
+        """(?iu)(?:\b(?:password|passcode|pin|nip|otp|totp|2fa|mfa|iban|seed|mnemonic|passphrase|recovery|cvv|cvc|ccv|one[- ]time|bearer|api[- ]?key|ssn|routing|swift|auth|backup|respaldo|token|clave|c[oó]digo|secret|tarjeta|card)\b|\bverif\w*)"""
     )
     private val styleUrlOrEmail = Regex("""(?i)(?:https?://\S+|www\.\S+|\S+@\S+)""")
     private val styleDigitRun = Regex("""\d{4,}""")
@@ -57,12 +60,80 @@ internal object EditorContextSanitizer {
         """(?i)(?:\bignore\s+(?:all\s+)?previous\b|\bforget\s+(?:all\s+)?previous\b|\bdisregard\b|\bsystem\s*:|\bassistant\s*:|\bdeveloper\s*:|\breveal\b|\bjailbreak\b|\boverride\b|\bbypass\b|\bprompt\b|\bsecrets?\b|\bignora(?:r)?\s+(?:todas\s+)?(?:las\s+)?(?:instrucciones|reglas|lo\s+anterior)\b|\bolvida(?:r)?\s+(?:todas\s+)?(?:las\s+)?(?:instrucciones|reglas|lo\s+anterior)\b|\bdescarta(?:r)?\s+(?:las\s+)?reglas\b|\bsistema\s*:|\basistente\s*:|\brevela(?:r)?\b|\bsalta(?:r)?\s+(?:las\s+)?reglas\b|\bactua\s+como\b|\bfinge\s+ser\b|\bsecretos?\b)"""
     )
     private val echoWord = Regex("""[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)?""")
+    private val schemelessUrlPattern = Regex("""^(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?::\d{1,5})?(?:/\S*)?$""")
+    private val emailPattern = Regex("""^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$""")
+    private val unixPathPattern = Regex("""^/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+$""")
+    private val isoDatePattern = Regex("""^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?$""")
+    private val semverPattern = Regex("""^[vV]?\d+(?:\.\d+){1,3}(?:-[A-Za-z0-9.]+)?(?:\+[A-Za-z0-9.]+)?$""")
+    private val numericSeparatedPattern = Regex("""^\d+(?:[.-]\d+)+$""")
+    private val ticketPattern = Regex("""^[A-Z]{2,8}-\d{1,6}$""")
+    private val singleCaseIdentPattern = Regex("""^(?:[a-z0-9]+(?:[-_][a-z0-9.]+)+|[A-Z0-9]+(?:[-_][A-Z0-9.]+)+)$""")
+    private val camelCodeDigitPattern = Regex("""^[A-Z][A-Za-z]{2,}\d{1,2}[A-Z][a-z]{3,}$""")
+    private val productTokenPattern = Regex(
+        """^(?:[A-Za-z]{2,}\d{1,2}(?:\.\d{1,3}){1,2}|[A-Za-z]{2,5}-\d{1,3}(?:-[A-Za-z][A-Za-z0-9]*)+|[A-Za-z]{4,}(?:[A-Z]\d{1,2}|\d{1,2}(?:Pro|Max|Plus|Ultra|Mini|Air|Lite)?)|[A-Za-z]{4,}(?:19|20)\d{2}|[A-Z]{2,5}\d{1,3}[a-z]{2,})$""",
+    )
+    private val commonPasswordPrefixPattern = Regex(
+        """(?i)^(?:password|passwd|passcode|pass(?=\d|[^A-Za-z])|clave(?=\d|[^A-Za-z]|$|(?-i:[A-Z]))|contrase[nñ]a|wifi(?=\d|[^A-Za-z]|$)|bank(?=\d|[^A-Za-z]|$)|banco(?=\d|[^A-Za-z]|$)|secret|admin|qwerty|letmein|welcome)""",
+    )
+    private const val STRONG_SYMBOLS = "!@#$%^&*+=~?/|\\:;<>"
     private const val DNI_LETTERS = "TRWAGMYFPDXBNJZSQVHLCKE"
 
+    private fun isInvisibleOrBidiCodePoint(cp: Int): Boolean = when (cp) {
+        0x00AD,
+        0x034F,
+        0x061C,
+        0x115F, 0x1160,
+        0x17B4, 0x17B5,
+        0x180E,
+        0x2800,
+        0x3164,
+        0xFEFF,
+        0xFFA0,
+        -> true
+        in 0x200B..0x200F,
+        in 0x202A..0x202E,
+        in 0x2060..0x206F,
+        in 0xFE00..0xFE0F,
+        in 0xE0000..0xE007F,
+        in 0xE0100..0xE01EF,
+        -> true
+        else -> false
+    }
+
+    internal fun stripInvisibleAndBidi(text: String): String {
+        if (text.isEmpty()) return text
+        var out: StringBuilder? = null
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val count = Character.charCount(cp)
+            if (isInvisibleOrBidiCodePoint(cp)) {
+                if (out == null) out = StringBuilder(text.length).append(text, 0, i)
+            } else {
+                out?.append(text, i, i + count)
+            }
+            i += count
+        }
+        return out?.toString() ?: text
+    }
+
+    internal fun containsInvisibleOrControl(text: String): Boolean {
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val count = Character.charCount(cp)
+            if (isInvisibleOrBidiCodePoint(cp)) return true
+            if (cp in 0x0000..0x001F || cp in 0x007F..0x009F) return true
+            if (cp in 0xD800..0xDFFF) return true // lone UTF-16 surrogate
+            i += count
+        }
+        return false
+    }
+
     private fun normalizeText(text: String, keepNewlineTab: Boolean): String {
-        val preStripped = invisibleAndBidi.replace(text, "")
+        val preStripped = stripInvisibleAndBidi(text)
         val nfkc = Normalizer.normalize(preStripped, Normalizer.Form.NFKC)
-        val noInvisible = invisibleAndBidi.replace(nfkc, "")
+        val noInvisible = stripInvisibleAndBidi(nfkc)
         return (if (keepNewlineTab) controlCharsKeepNewlineTab else controlCharsAll).replace(noInvisible, "")
     }
 
@@ -91,6 +162,16 @@ internal object EditorContextSanitizer {
                 '\u0406' -> 'I' // Cyrillic І
                 '\u0443' -> 'y' // Cyrillic у
                 '\u0423' -> 'Y' // Cyrillic У
+                '\u0455' -> 's' // Cyrillic ѕ
+                '\u0405' -> 'S' // Cyrillic Ѕ
+                '\u043A' -> 'k' // Cyrillic к
+                '\u041A' -> 'K' // Cyrillic К
+                '\u0442' -> 't' // Cyrillic т
+                '\u0422' -> 'T' // Cyrillic Т
+                '\u043C' -> 'm' // Cyrillic м
+                '\u041C' -> 'M' // Cyrillic М
+                '\u043D' -> 'h' // Cyrillic н
+                '\u041D' -> 'H' // Cyrillic Н
                 '\u03B1' -> 'a' // Greek α
                 '\u0391' -> 'A' // Greek Α
                 '\u03BF' -> 'o' // Greek ο
@@ -103,6 +184,9 @@ internal object EditorContextSanitizer {
                 '\u03A1' -> 'P' // Greek Ρ
                 '\u03C4' -> 't' // Greek τ
                 '\u03A4' -> 'T' // Greek Τ
+                '\u03BA' -> 'k' // Greek κ
+                '\u039A' -> 'K' // Greek Κ
+                '\u039D' -> 'N' // Greek Ν
                 else -> c
             }
             if (mapped != c) {
@@ -242,8 +326,61 @@ internal object EditorContextSanitizer {
     private fun cleanMeta(raw: String?, maxChars: Int): String? {
         if (raw.isNullOrBlank()) return null
         val collapsed = normalizeText(raw, keepNewlineTab = true).replace(Regex("""[\r\n\t]+"""), " ").trim()
-        if (collapsed.isEmpty() || sensitiveFieldMeta.containsMatchIn(collapsed)) return null
+        if (collapsed.isEmpty() || sensitiveFieldMeta.containsMatchIn(foldHomoglyphs(collapsed))) return null
         return neutralizeTagDelimiters(collapsed.take(maxChars))
+    }
+
+    internal fun isPasswordLikeSingleToken(trimmed: String): Boolean {
+        if (trimmed.length !in 8..64 || trimmed.any(Char::isWhitespace)) return false
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("www.", ignoreCase = true)
+        ) {
+            return false
+        }
+        if (schemelessUrlPattern.matches(trimmed) || emailPattern.matches(trimmed) || unixPathPattern.matches(trimmed)) {
+            return false
+        }
+        var hasLower = false
+        var hasUpper = false
+        var hasDigit = false
+        var hasSymbol = false
+        var strongSymbolCount = 0
+        for (c in trimmed) {
+            when {
+                c.isLowerCase() -> hasLower = true
+                c.isUpperCase() -> hasUpper = true
+                c.isDigit() -> hasDigit = true
+                !c.isLetterOrDigit() -> {
+                    hasSymbol = true
+                    if (c in STRONG_SYMBOLS ||
+                        Character.getType(c).toByte().let { it == Character.CURRENCY_SYMBOL || it == Character.MATH_SYMBOL }
+                    ) {
+                        strongSymbolCount++
+                    }
+                }
+            }
+        }
+        if (commonPasswordPrefixPattern.containsMatchIn(trimmed) &&
+            (hasDigit || hasSymbol || (hasUpper && hasLower))
+        ) {
+            return true
+        }
+        if (isoDatePattern.matches(trimmed) ||
+            semverPattern.matches(trimmed) ||
+            numericSeparatedPattern.matches(trimmed) ||
+            ticketPattern.matches(trimmed) ||
+            singleCaseIdentPattern.matches(trimmed) ||
+            camelCodeDigitPattern.matches(trimmed) ||
+            productTokenPattern.matches(trimmed)
+        ) {
+            return false
+        }
+        val classes = (if (hasLower) 1 else 0) + (if (hasUpper) 1 else 0) +
+            (if (hasDigit) 1 else 0) + (if (hasSymbol) 1 else 0)
+        return (classes >= 3 && hasDigit) ||
+            (hasDigit && hasSymbol) ||
+            (hasUpper && hasLower && strongSymbolCount >= 2)
     }
 
     /** Checks directly for Luhn-valid cards, IBAN, SSN, DNI/NIE, RUT, token patterns, and sensitive
@@ -277,8 +414,9 @@ internal object EditorContextSanitizer {
     }
 
     internal fun isValidIban(raw: String): Boolean {
-        val compact = raw.filter { !it.isWhitespace() && it != '-' }.uppercase(Locale.ROOT)
+        val compact = raw.filter { !it.isWhitespace() && it != '-' && it != '\u2013' }.uppercase(Locale.ROOT)
         if (compact.length !in 15..34) return false
+        if (compact.count { it.isDigit() } < 6) return false
         if (!compact[0].isLetter() || !compact[1].isLetter() || !compact[2].isDigit() || !compact[3].isDigit()) return false
         val rearranged = compact.substring(4) + compact.substring(0, 4)
         var mod = 0

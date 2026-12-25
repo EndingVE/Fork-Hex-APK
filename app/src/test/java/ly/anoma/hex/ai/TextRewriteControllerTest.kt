@@ -848,4 +848,59 @@ class TextRewriteControllerTest {
 
         assertEquals("", TextAiOutputCleaner.stripThinking("<think>".repeat(20_000) + "tail"))
     }
+
+    @Test fun h06LanguageParameterPreservesEnglishOnceInPolishAndClearsOnTranslate() {
+        val controller = TextRewriteController(
+            completeFn = { _, _, _, _ -> CompletionOutcome.Ok("Call me when you finish.") },
+            executor = immediateExecutor,
+            mainPost = immediateMain,
+        )
+
+        // English "once" must NOT be treated as Spanish 11 when language="en".
+        controller.rewrite(
+            target = sampleTarget("Call me once you finish."),
+            action = TextAiAction.Polish,
+            allowCloud = true,
+            secure = false,
+            language = "en",
+            previewMode = AiPreviewMode.Direct,
+        ) { _, _ -> true }
+        assertTrue(controller.state is TextRewriteController.UiState.ReadyUndo)
+
+        // Translate clears language override so cross-language "once" stays ambiguous (not 11).
+        controller.rewrite(
+            target = sampleTarget("Call me once you finish."),
+            action = TextAiAction.TranslateToSpanish,
+            allowCloud = true,
+            secure = false,
+            language = "es",
+            previewMode = AiPreviewMode.Direct,
+        ) { _, _ -> true }
+        assertTrue(controller.state is TextRewriteController.UiState.ReadyUndo)
+
+        // Also verify reroll preserves language="en".
+        assertTrue(controller.reroll { _, _ -> true })
+        assertTrue(controller.state is TextRewriteController.UiState.ReadyUndo)
+    }
+
+    @Test fun fp2SharedPasswordTokenPolicyBlocksUnicodeAndAllowsTechTokens() {
+        val controller = TextRewriteController(
+            completeFn = { _, userPrompt, _, _ ->
+                val echoed = userPrompt
+                    .substringAfter("<source_text>\n")
+                    .substringBefore("\n</source_text>")
+                CompletionOutcome.Ok(echoed)
+            },
+            executor = immediateExecutor,
+            mainPost = immediateMain,
+        )
+        for (pw in listOf("Claveñ2025!", "€Abc12345", "ClaveSecreta!", "Password!")) {
+            controller.rewrite(sampleTarget(pw), TextAiAction.Polish, allowCloud = true, secure = false) { _, _ -> true }
+            assertEquals("Expected Sensitive for $pw", RewriteErrorKind.Sensitive, (controller.state as TextRewriteController.UiState.Error).kind)
+        }
+        for (tech in listOf("iOS18.2.1", "JDK21.0.2", "JIRA-456", "release-2026.12", "Http2Client", "OAuth2Token", "MacBookM4", "Mr.Smith")) {
+            controller.rewrite(sampleTarget(tech), TextAiAction.Polish, allowCloud = true, secure = false) { _, _ -> true }
+            assertTrue("Expected ReadyUndo for $tech", controller.state is TextRewriteController.UiState.ReadyUndo)
+        }
+    }
 }

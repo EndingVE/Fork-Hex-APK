@@ -4,12 +4,12 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import java.security.InvalidKeyException
 import java.security.KeyStore
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -149,29 +149,28 @@ internal class AndroidGifSecretStore(context: Context) : GifSecretStore {
         }
     }
 
-    override fun write(key: String, value: String?) = synchronized(storeLock) {
-        cachedByKey.remove(key)
-        val clean = value?.trim().orEmpty()
-        if (clean.isEmpty()) {
-            prefs.edit().remove(key).remove(encKey(key)).apply()
-            return
-        }
-        val plain = clean.toByteArray(Charsets.UTF_8)
-        var saved = false
-        try {
-            encryptAndSave(key, plain, regenerate = false)
-            saved = true
-        } catch (_: InvalidKeyException) {
-            resetAlias()
-            saved = runCatching {
-                encryptAndSave(key, plain, regenerate = true)
-            }.isSuccess
-        } catch (_: Exception) {
-            // Never fall back to plaintext storage.
-        } finally {
-            plain.fill(0)
-            if (!saved) {
+    override fun write(key: String, value: String?) {
+        synchronized(storeLock) {
+            cachedByKey.remove(key)
+            val clean = value?.trim().orEmpty()
+            if (clean.isEmpty()) {
                 prefs.edit().remove(key).remove(encKey(key)).apply()
+                return
+            }
+            val plain = clean.toByteArray(Charsets.UTF_8)
+            try {
+                encryptAndSave(key, plain, regenerate = false)
+            } catch (_: KeyPermanentlyInvalidatedException) {
+                // Only regenerate the alias on permanent invalidation; keep the existing ciphertext
+                // intact on transient keystore failures.
+                runCatching {
+                    encryptAndSave(key, plain, regenerate = true)
+                }
+            } catch (_: Exception) {
+                // Preserve the previously saved encrypted secret on transient keystore errors.
+                // Never fall back to plaintext storage.
+            } finally {
+                plain.fill(0)
             }
         }
     }

@@ -79,6 +79,7 @@ internal class ClipboardStore(
         for (i in 0 until clip.itemCount) {
             val item = clip.getItemAt(i) ?: continue
             val itemText = item.text?.toString()
+                ?: item.htmlText?.let(::stripHtmlToText)?.takeIf { it.isNotBlank() }
                 ?: if (shouldCoerceItemToText(context != null, item.htmlText != null, item.uri != null)) {
                     item.coerceToText(context)?.toString()
                 } else null
@@ -304,7 +305,10 @@ internal class ClipboardStore(
                             val ts = parts[1].toLongOrNull() ?: continue
                             val otp = parts[2].takeIf { it.isNotEmpty() }
                             val text = unescapeTsv(parts[3])
-                            if (id.isEmpty() || text.isBlank() || isSensitiveClip(null, text)) continue
+                            if (id.isEmpty() || text.isBlank() ||
+                                OtpDetector.detectAlphanumericOtp(text) != null ||
+                                isSensitiveClip(null, text)
+                            ) continue
                             diskEntries.add(
                                 ClipboardEntry(
                                     id = id,
@@ -415,14 +419,10 @@ internal class ClipboardStore(
             """\b(?:contrase[nñ]a|clave|pin|nip|cvv|cvc|ccv|token|password|passcode|secret|api[- ]?key)\s*[:=]\s*\S+""",
             RegexOption.IGNORE_CASE,
         )
-        private val SCHEMELESS_URL_REGEX = Regex(
-            """^(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?::\d{1,5})?(?:/\S*)?$"""
-        )
-        private val EMAIL_REGEX = Regex("""^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$""")
-        private val URL_USERINFO_REGEX = Regex("""(?i)\b[a-z][a-z0-9+.-]*://[^\s/@]+:[^\s/@]*@[^\s/]+""")
+        private val URL_USERINFO_REGEX = Regex("""(?i)\b[a-z][a-z0-9+.-]*://[^\s/@]+@[^\s/]+""")
         private val TOKEN_DELIMITERS = charArrayOf(
             ' ', '\t', '\n', '\r', '=', ':', '"', '\'', '(', ')', '<', '>', ',',
-            ';', '[', ']', '{', '}', '?', '&', '/',
+            ';', '[', ']', '{', '}', '?', '&', '/', '|', '\\',
         )
         private val SECRET_PREFIXES = arrayOf(
             "sk-",
@@ -430,9 +430,16 @@ internal class ClipboardStore(
             "sk_test_",
             "ghp_",
             "gho_",
+            "ghs_",
+            "ghu_",
+            "ghr_",
             "github_pat_",
+            "glpat-",
+            "npm_",
+            "hf_",
             "AIza",
             "AKIA",
+            "ASIA",
             "xoxb-",
             "xoxa-",
             "xoxp-",
@@ -441,7 +448,12 @@ internal class ClipboardStore(
             "xoxc-",
             "xoxe-",
             "xoxd-",
+            "xapp-",
+            "whsec_",
         )
+        private val HTML_BLOCK_BREAK_REGEX = Regex("""(?i)<\s*(?:br\s*/?|/\s*(?:p|div|li|tr|h[1-6]))\s*>""")
+        private val HTML_TAG_REGEX = Regex("""<[^>]*>""")
+        private val HTML_ENTITY_REGEX = Regex("""&(?:#x([0-9A-Fa-f]+)|#(\d+)|(nbsp|amp|lt|gt|quot|apos));""")
 
         private val sharedLock = Any()
         @Volatile private var sharedStore: ClipboardStore? = null
@@ -454,7 +466,35 @@ internal class ClipboardStore(
             }
 
         internal fun shouldCoerceItemToText(hasContext: Boolean, hasHtmlText: Boolean, hasUri: Boolean): Boolean =
-            hasContext && (hasHtmlText || !hasUri)
+            hasContext && !hasUri
+
+        internal fun stripHtmlToText(html: String): String {
+            var cleaned = EditorContextSanitizer.stripTagBlocks(html, "<script", "</script>", dropUnclosed = true)
+            cleaned = EditorContextSanitizer.stripTagBlocks(cleaned, "<style", "</style>", dropUnclosed = true)
+            cleaned = HTML_BLOCK_BREAK_REGEX.replace(cleaned, "\n")
+            cleaned = HTML_TAG_REGEX.replace(cleaned, "")
+            cleaned = HTML_ENTITY_REGEX.replace(cleaned) { match ->
+                val hex = match.groupValues[1]
+                val dec = match.groupValues[2]
+                val named = match.groupValues[3]
+                when {
+                    hex.isNotEmpty() -> hex.toIntOrNull(16)?.let { cp ->
+                        if (cp in 0..Character.MAX_CODE_POINT) String(Character.toChars(cp)) else match.value
+                    } ?: match.value
+                    dec.isNotEmpty() -> dec.toIntOrNull()?.let { cp ->
+                        if (cp in 0..Character.MAX_CODE_POINT) String(Character.toChars(cp)) else match.value
+                    } ?: match.value
+                    named.equals("nbsp", ignoreCase = true) -> " "
+                    named.equals("amp", ignoreCase = true) -> "&"
+                    named.equals("lt", ignoreCase = true) -> "<"
+                    named.equals("gt", ignoreCase = true) -> ">"
+                    named.equals("quot", ignoreCase = true) -> "\""
+                    named.equals("apos", ignoreCase = true) -> "'"
+                    else -> match.value
+                }
+            }
+            return cleaned.trim()
+        }
 
         fun isSensitiveClip(description: ClipDescription?, text: String): Boolean {
             if (description != null) {
@@ -500,34 +540,8 @@ internal class ClipboardStore(
         }
 
         private fun looksLikePasswordToken(trimmed: String): Boolean {
-            if (trimmed.length !in 8..64) return false
-            if (trimmed.any { it.isWhitespace() }) return false
             if (OtpDetector.extractOtp(trimmed) != null) return false
-            if (trimmed.startsWith("http://", ignoreCase = true) ||
-                trimmed.startsWith("https://", ignoreCase = true) ||
-                trimmed.startsWith("www.", ignoreCase = true)
-            ) {
-                return false
-            }
-            if (SCHEMELESS_URL_REGEX.matches(trimmed)) return false
-            if (trimmed.count { it == '/' } >= 2) return false
-            if (EMAIL_REGEX.matches(trimmed)) return false
-            var hasLower = false
-            var hasUpper = false
-            var hasDigit = false
-            var hasSymbol = false
-            for (c in trimmed) {
-                when {
-                    c in 'a'..'z' -> hasLower = true
-                    c in 'A'..'Z' -> hasUpper = true
-                    c in '0'..'9' -> hasDigit = true
-                    c in '!'..'~' -> hasSymbol = true
-                    else -> return false
-                }
-            }
-            val classes = (if (hasLower) 1 else 0) + (if (hasUpper) 1 else 0) +
-                (if (hasDigit) 1 else 0) + (if (hasSymbol) 1 else 0)
-            return classes >= 3 && hasDigit
+            return EditorContextSanitizer.isPasswordLikeSingleToken(trimmed)
         }
 
         private fun luhnValid(digits: String): Boolean {

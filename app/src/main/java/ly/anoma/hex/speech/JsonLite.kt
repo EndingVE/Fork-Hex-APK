@@ -59,8 +59,8 @@ internal object JsonLite {
         }
     }
 
-    fun parse(input: String): Any? {
-        val parser = Parser(input)
+    fun parse(input: String, maxNodes: Int = Int.MAX_VALUE): Any? {
+        val parser = Parser(input, maxNodes)
         val value = parser.readValue(0)
         parser.skipWhitespace()
         if (!parser.eof()) {
@@ -156,8 +156,16 @@ internal object JsonLite {
 
     private const val HEX = "0123456789abcdef"
 
-    private class Parser(private val s: String) {
+    private class Parser(private val s: String, private val maxNodes: Int) {
         var pos = 0
+        private var nodes = 0
+
+        private fun countNode() {
+            nodes++
+            if (nodes > maxNodes) {
+                throw IllegalArgumentException("JSON node count exceeds $maxNodes")
+            }
+        }
 
         fun eof(): Boolean = pos >= s.length
 
@@ -174,6 +182,7 @@ internal object JsonLite {
             if (depth > MAX_DEPTH) throw IllegalArgumentException("JSON nesting exceeds $MAX_DEPTH")
             skipWhitespace()
             if (eof()) throw IllegalArgumentException("Unexpected end of JSON at index $pos")
+            countNode()
             return when (val c = s[pos]) {
                 '{' -> readObject(depth)
                 '[' -> readArray(depth)
@@ -262,15 +271,26 @@ internal object JsonLite {
                             'r' -> sb.append('\r')
                             't' -> sb.append('\t')
                             'u' -> {
-                                if (pos + 4 > s.length) throw IllegalArgumentException("Incomplete \\u escape at index $pos")
-                                var code = 0
-                                for (i in 0 until 4) {
-                                    val digit = Character.digit(s[pos + i], 16)
-                                    if (digit < 0) throw IllegalArgumentException("Invalid hex escape at index ${pos + i}")
-                                    code = (code shl 4) or digit
+                                val unit = readUnicodeEscape()
+                                val ch = unit.toChar()
+                                when {
+                                    Character.isHighSurrogate(ch) -> {
+                                        if (pos + 2 > s.length || s[pos] != '\\' || s[pos + 1] != 'u') {
+                                            throw IllegalArgumentException("Unpaired high surrogate at index $pos")
+                                        }
+                                        pos += 2
+                                        val low = readUnicodeEscape().toChar()
+                                        if (!Character.isLowSurrogate(low)) {
+                                            throw IllegalArgumentException("Invalid low surrogate after high surrogate at index $pos")
+                                        }
+                                        sb.append(ch)
+                                        sb.append(low)
+                                    }
+                                    Character.isLowSurrogate(ch) -> {
+                                        throw IllegalArgumentException("Unpaired low surrogate at index $pos")
+                                    }
+                                    else -> sb.append(ch)
                                 }
-                                pos += 4
-                                sb.append(code.toChar())
                             }
                             else -> throw IllegalArgumentException("Invalid escape '\\$esc' at index ${pos - 1}")
                         }
@@ -280,6 +300,18 @@ internal object JsonLite {
                 }
             }
             throw IllegalArgumentException("Unterminated JSON string")
+        }
+
+        private fun readUnicodeEscape(): Int {
+            if (pos + 4 > s.length) throw IllegalArgumentException("Incomplete \\u escape at index $pos")
+            var code = 0
+            for (i in 0 until 4) {
+                val digit = Character.digit(s[pos + i], 16)
+                if (digit < 0) throw IllegalArgumentException("Invalid hex escape at index ${pos + i}")
+                code = (code shl 4) or digit
+            }
+            pos += 4
+            return code
         }
 
         private fun <T> readLiteral(literal: String, value: T): T {

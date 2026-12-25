@@ -48,13 +48,12 @@ class ClipboardStoreTest {
         assertTrue(store.recents().isEmpty())
         assertNull(store.activeOtp())
 
-        // Regular text, emails, URLs, and 20-digit bank account numbers are NOT rejected.
-        // Note: "Bearer of good news" is rejected by EditorContextSanitizer.containsSensitive.
+        // Regular text, emails, URLs, 20-digit bank account numbers, and benign Bearer prose are NOT rejected.
         store.recordText("0102-0123-45-1234567890")
         store.recordText("John.Doe12@example.com")
         store.recordText("https://example.com/Path123?a=1")
         store.recordText("Bearer of good news")
-        assertEquals(3, store.recents().size)
+        assertEquals(4, store.recents().size)
         assertTrue(store.recents().any { it.text == "0102-0123-45-1234567890" })
     }
 
@@ -316,10 +315,64 @@ class ClipboardStoreTest {
         store.pin("c_injected")
         assertFalse(store.pinned().any { it.id == "c_injected" })
 
-        // URI-only ClipData items must not trigger coerceToText (no content URI reads on main thread).
+        // URI-only or HTML+URI ClipData items must not trigger coerceToText (no content URI reads on main thread).
         assertFalse(ClipboardStore.shouldCoerceItemToText(hasContext = true, hasHtmlText = false, hasUri = true))
-        assertTrue(ClipboardStore.shouldCoerceItemToText(hasContext = true, hasHtmlText = true, hasUri = true))
+        assertFalse(ClipboardStore.shouldCoerceItemToText(hasContext = true, hasHtmlText = true, hasUri = true))
         assertTrue(ClipboardStore.shouldCoerceItemToText(hasContext = true, hasHtmlText = false, hasUri = false))
         assertFalse(ClipboardStore.shouldCoerceItemToText(hasContext = false, hasHtmlText = true, hasUri = false))
+    }
+
+    @Test
+    fun h02H04Fp2PrefixesDelimitersUserinfoHtmlStripAndPinnedAlphanumericOtp() {
+        val sensitive = listOf(
+            "foo|glpat-1234567890abcdef",
+            "foo\\npm_12345678901234567890",
+            "hf_12345678901234567890",
+            "ASIAIOSFODNN7EXAMPLE",
+            "ghs_1234567890abcdefghij1234",
+            "ghu_1234567890abcdefghij1234",
+            "ghr_1234567890abcdefghij1234",
+            "xapp-1-A123456789-abcdef",
+            "whsec_1234567890abcdef",
+            "https://token@example.com/resource",
+            "Claveñ2025!",
+            "€Abc12345",
+        )
+        for (sample in sensitive) {
+            assertTrue("Expected sensitive clip: $sample", ClipboardStore.isSensitiveClip(null, sample))
+        }
+
+        val allowed = listOf(
+            "iOS18.2.1",
+            "JDK21.0.2",
+            "JIRA-456",
+            "release-2026.12",
+            "Http2Client",
+            "OAuth2Token",
+            "MacBookM4",
+            "Mr.Smith",
+            "State.Idle",
+        )
+        for (sample in allowed) {
+            assertFalse("Unexpected sensitive FP: $sample", ClipboardStore.isSensitiveClip(null, sample))
+        }
+
+        // stripHtmlToText extracts plaintext without coerceToText.
+        assertEquals(
+            "Hola mundo & café\nSegunda línea",
+            ClipboardStore.stripHtmlToText("<p>Hola <b>mundo</b> &amp; caf&eacute;".replace("&eacute;", "&#233;") + "</p><script>evil()</script><div>Segunda l&#237;nea</div>"),
+        )
+
+        // loadPinned() rejects persisted alphanumeric OTP lines.
+        val file = File(temp.root, "pinned_alpha_otp.tsv")
+        file.writeText(
+            "HXCLIP\t1\n" +
+                "c_otp_1\t1000\t\tTu código de verificación es A7K9M2\n" +
+                "c_ok_1\t1001\t\tDirección oficina\n",
+            Charsets.UTF_8,
+        )
+        val store = ClipboardStore(file) { 2_000L }
+        assertTrue(store.awaitLoaded())
+        assertEquals(listOf("Dirección oficina"), store.pinned().map { it.text })
     }
 }
