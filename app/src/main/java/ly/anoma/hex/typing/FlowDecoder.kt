@@ -14,8 +14,9 @@ internal class FlowDecoder(
     val model: TypingModel,
     @Volatile var personal: PersonalWords? = null,
     @Volatile var learned: LearnedModel? = null,
+    @Volatile var secondaryModel: TypingModel? = null,
 ) {
-    data class Candidate(val text: String, val cost: Double)
+    data class Candidate(val text: String, val cost: Double, val language: String = "")
 
     private data class NormPt(val x: Double, val y: Double)
     private data class BeamState(
@@ -36,6 +37,30 @@ internal class FlowDecoder(
     private var learnedIndexOwner: LearnedModel? = null
     private var learnedIndexRevision = -1
     private var learnedIndex: EndpointIndex? = null
+    private var secondaryOwner: TypingModel? = null
+    private var secondaryDecoder: FlowDecoder? = null
+
+    /** Log-odds inertia in [-2.5, +2.5] nats: positive favors primary, negative favors secondary. */
+    @Volatile var langPrior: Double = 0.0
+        set(value) { field = value.coerceIn(-2.5, 2.5) }
+
+    /** Language of the winning candidate from the most recent [decode] call. */
+    @Volatile var lastWinningLanguage: String = model.language
+        private set
+
+    fun setSecondary(secondary: TypingModel?) {
+        secondaryModel = secondary
+    }
+
+    fun confirmLanguage(language: String) {
+        if (secondaryModel == null) return
+        val delta = if (language == model.language) 0.5 else -0.5
+        langPrior = (langPrior + delta).coerceIn(-2.5, 2.5)
+    }
+
+    fun resetSentence() {
+        langPrior = (langPrior * 0.5).let { if (abs(it) < 0.05) 0.0 else it }
+    }
 
     fun decode(
         grid: KeyGrid,
@@ -47,6 +72,51 @@ internal class FlowDecoder(
         allCaps: Boolean = false,
         limit: Int = 3,
     ): List<Candidate> {
+        val secModel = secondaryModel
+        if (secModel == null || secModel.language == model.language) {
+            val res = decodeSingle(grid, path, previous, previousText, swears, capitalize, allCaps, limit)
+            lastWinningLanguage = res.firstOrNull()?.language?.ifEmpty { model.language } ?: model.language
+            return res
+        }
+        val sec = synchronized(endpointCacheLock) {
+            if (secondaryOwner !== secModel) {
+                secondaryOwner = secModel
+                secondaryDecoder = FlowDecoder(secModel, personal = personal, learned = learned)
+            }
+            secondaryDecoder!!.also {
+                it.personal = personal
+                it.learned = learned
+            }
+        }
+        val primaryCands = decodeSingle(grid, path, previous, previousText, swears, capitalize, allCaps, maxOf(limit, 5))
+        val secPrev = if (previousText.isNullOrEmpty()) -1 else secModel.context(previousText)
+        val secondaryCands = sec.decodeSingle(grid, path, secPrev, previousText, swears, capitalize, allCaps, maxOf(limit, 5))
+        val prior = langPrior.coerceIn(-2.5, 2.5)
+        val merged = ArrayList<Candidate>(primaryCands.size + secondaryCands.size)
+        for (c in primaryCands) merged.add(c.copy(cost = c.cost - prior * 0.5, language = model.language))
+        for (c in secondaryCands) merged.add(c.copy(cost = c.cost + prior * 0.5, language = secModel.language))
+        merged.sortBy { it.cost }
+        val out = ArrayList<Candidate>(limit)
+        for (c in merged) {
+            if (out.none { it.text.equals(c.text, ignoreCase = true) }) {
+                out.add(c)
+                if (out.size >= limit) break
+            }
+        }
+        lastWinningLanguage = out.firstOrNull()?.language ?: model.language
+        return out
+    }
+
+    private fun decodeSingle(
+        grid: KeyGrid,
+        path: List<KeyPoint>,
+        previous: Int,
+        previousText: String?,
+        swears: Boolean,
+        capitalize: Boolean,
+        allCaps: Boolean,
+        limit: Int,
+    ): List<Candidate> {
         if (path.size < 2 || grid.pitchX <= 0.0 || grid.pitchY <= 0.0) return emptyList()
 
         // 1. Normalize key centres and resample user path into normalized (pitchX, pitchY) units
@@ -55,13 +125,20 @@ internal class FlowDecoder(
         val baseCodes = ArrayList<Int>(grid.centres.size)
         val keyCodes = HashSet<Int>(grid.centres.size * 2)
         for ((ch, pt) in grid.centres) {
-            val code = model.code(ch)
-            if (code != 0) {
-                if (keyNorm[code] == null) {
-                    baseCodes.add(code)
-                    keyCodes.add(code)
+            val direct = model.code(ch)
+            if (direct != 0) {
+                if (keyNorm[direct] == null) {
+                    baseCodes.add(direct)
+                    keyCodes.add(direct)
                 }
-                keyNorm[code] = NormPt(pt.x / grid.pitchX, pt.y / grid.pitchY)
+                keyNorm[direct] = NormPt(pt.x / grid.pitchX, pt.y / grid.pitchY)
+            } else {
+                val base = model.code(TypingModel.foldBaseChar(ch))
+                if (base != 0 && keyNorm[base] == null && grid.centres.keys.none { model.code(it) == base }) {
+                    baseCodes.add(base)
+                    keyCodes.add(base)
+                    keyNorm[base] = NormPt(pt.x / grid.pitchX, pt.y / grid.pitchY)
+                }
             }
         }
         if (baseCodes.isEmpty()) return emptyList()
@@ -76,7 +153,8 @@ internal class FlowDecoder(
         val keyVariants = arrayOfNulls<IntArray>(alphaSize)
         for (base in baseCodes) keyVariants[base] = variantLists[base]!!.toIntArray()
 
-        val normPath = resample(path.map { NormPt(it.x / grid.pitchX, it.y / grid.pitchY) }, RESAMPLE_N)
+        val rawNorm = path.map { NormPt(it.x / grid.pitchX, it.y / grid.pitchY) }
+        val normPath = resample(rawNorm, RESAMPLE_N)
         if (normPath.size < 2) return emptyList()
         val m = normPath.size
         val startPt = normPath.first()
@@ -210,7 +288,9 @@ internal class FlowDecoder(
         learned?.let { lm ->
             val index = learnedEndpointIndex(lm, keyNorm, keyCodes)
             for (word in matchingEndpointWords(index, startKeyList, endKeyList)) {
-                val bonus = lm.unigramBonus(model.language, word.text)
+                val bonus = lm.unigramBonus(model.language, word.text) +
+                    lm.bigramBonus(model.language, previousText, word.text) -
+                    lm.demotionPenalty(model.language, word.text)
                 val lmCost = (USER_LM_COST - bonus).coerceAtLeast(1.5)
                 val existing = rawFound[word.text]
                 if (existing == null || lmCost < existing.lmCost) {
@@ -241,10 +321,13 @@ internal class FlowDecoder(
             rawFound.values
         }
 
-        // 3. Exact DTW / shape rescoring on candidates
+        // 3. Exact DTW / shape rescoring on candidates with tangent penalty & double-letter dwell cues
+        val pathTangents = computeTangents(normPath)
         val scored = ArrayList<Candidate>(dtwCandidates.size)
+        val avgDensity = rawNorm.size.toDouble() / maxOf(1, baseCodes.size)
         for (cand in dtwCandidates) {
             val idealPts = ArrayList<NormPt>(cand.text.length)
+            val doubleKeys = ArrayList<NormPt>(2)
             var ok = true
             for (ch in cand.text) {
                 if (ch == '\'' || ch == '\u2019') continue
@@ -252,16 +335,19 @@ internal class FlowDecoder(
                 val kp = keyNorm[b]
                 if (kp == null) { ok = false; break }
                 if (idealPts.isEmpty() || idealPts.last() != kp) idealPts.add(kp)
+                else doubleKeys.add(kp)
             }
             if (!ok || idealPts.isEmpty()) continue
             val ideal = if (idealPts.size == 1) List(m) { idealPts[0] } else resample(idealPts, m)
-            val shapeDist = dtw(normPath, ideal)
+            val idealTangents = computeTangents(ideal)
+            val shapeDist = dtw(normPath, ideal, pathTangents, idealTangents)
             val startDist = dist(startPt, idealPts.first())
             val endDist = dist(endPt, idealPts.last())
             val cornerPenalty = if (corners > idealPts.size + 1) (corners - idealPts.size - 1) * 0.6 else 0.0
-            val totalCost = shapeDist * SHAPE_WEIGHT + (startDist + endDist) * ENDPOINT_WEIGHT + cornerPenalty + lmWeight * cand.lmCost
+            val doubleAdj = doubleLetterAdjustment(rawNorm, doubleKeys, avgDensity)
+            val totalCost = shapeDist * SHAPE_WEIGHT + (startDist + endDist) * ENDPOINT_WEIGHT + cornerPenalty + doubleAdj + lmWeight * cand.lmCost
             val cased = applyCase(cand.text, cand.isUser, capitalize, allCaps)
-            scored.add(Candidate(cased, totalCost))
+            scored.add(Candidate(cased, totalCost, model.language))
         }
 
         scored.sortBy { it.cost }
@@ -276,7 +362,7 @@ internal class FlowDecoder(
     }
 
     private fun baseOfChar(ch: Char, keyNorm: Array<NormPt?>): Int {
-        val c = model.code(ch.lowercaseChar())
+        val c = model.code(ch.lowercaseChar()).takeIf { it != 0 } ?: model.code(TypingModel.foldBaseChar(ch))
         return if (c == 0) 0 else if (keyNorm[c] != null) c else model.bases[c]
     }
 
@@ -338,11 +424,19 @@ internal class FlowDecoder(
 
     private fun applyCase(word: String, isUser: Boolean, capitalize: Boolean, allCaps: Boolean): String {
         if (allCaps) return word.uppercase()
+        val learnedDisplay = learned?.takeUnless { it.isDemoted(model.language, word) }
+            ?.display(model.language, word.lowercase())
+            ?.takeIf { it.equals(word, ignoreCase = true) }
         if (isUser) {
-            val base = if (isSimpleTitleCase(word) && ordinary(word)) word.lowercase() else word
+            val chosen = learnedDisplay ?: word
+            val base = if (isSimpleTitleCase(chosen) && ordinary(chosen)) chosen.lowercase() else chosen
             return if (capitalize && base.firstOrNull()?.isLowerCase() == true) base.replaceFirstChar { it.uppercase() } else base
         }
-        var res = word
+        var res = if (learnedDisplay != null && (learnedDisplay.drop(1).any { it.isUpperCase() } || !ordinary(learnedDisplay))) {
+            learnedDisplay
+        } else {
+            word
+        }
         if (model.language == "en" && (res == "i" || res.startsWith("i'"))) res = "I" + res.drop(1)
         else if (res.length >= 2 && res == res.lowercase() && (model.capitals?.percent(res) ?: -1) >= 95) {
             res = res.replaceFirstChar { it.uppercase() }
@@ -412,7 +506,59 @@ internal class FlowDecoder(
         return count
     }
 
-    private fun dtw(a: List<NormPt>, b: List<NormPt>): Double {
+    private fun computeTangents(pts: List<NormPt>): Array<NormPt> {
+        val n = pts.size
+        return Array(n) { i ->
+            val dx: Double
+            val dy: Double
+            when {
+                n < 2 -> { dx = 0.0; dy = 0.0 }
+                i == 0 -> { dx = pts[1].x - pts[0].x; dy = pts[1].y - pts[0].y }
+                i == n - 1 -> { dx = pts[n - 1].x - pts[n - 2].x; dy = pts[n - 1].y - pts[n - 2].y }
+                else -> { dx = pts[i + 1].x - pts[i - 1].x; dy = pts[i + 1].y - pts[i - 1].y }
+            }
+            val len = hypot(dx, dy)
+            if (len > 1e-6) NormPt(dx / len, dy / len) else NormPt(0.0, 0.0)
+        }
+    }
+
+    // Differentiates double-letter candidates ("good"/"god", "too"/"to", "tallo"/"talo") using
+    // local dwell density and corner curvature near each repeated key in the raw trace.
+    private fun doubleLetterAdjustment(rawNorm: List<NormPt>, doubleKeys: List<NormPt>, avgDensity: Double): Double {
+        if (doubleKeys.isEmpty()) return 0.0
+        val radius = 0.55
+        var adj = 0.0
+        for (kp in doubleKeys) {
+            var nearCount = 0
+            var minCos = 1.0
+            for (i in rawNorm.indices) {
+                if (dist(rawNorm[i], kp) <= radius) {
+                    nearCount++
+                    if (i in 1 until rawNorm.lastIndex) {
+                        val ax = rawNorm[i].x - rawNorm[i - 1].x
+                        val ay = rawNorm[i].y - rawNorm[i - 1].y
+                        val bx = rawNorm[i + 1].x - rawNorm[i].x
+                        val by = rawNorm[i + 1].y - rawNorm[i].y
+                        val la = hypot(ax, ay)
+                        val lb = hypot(bx, by)
+                        if (la > 0.01 && lb > 0.01) {
+                            val cos = (ax * bx + ay * by) / (la * lb)
+                            if (cos < minCos) minCos = cos
+                        }
+                    }
+                }
+            }
+            val densityRatio = if (avgDensity > 0.0) nearCount / avgDensity else 0.0
+            adj += when {
+                densityRatio >= 2.2 || minCos < 0.25 -> -0.65
+                densityRatio >= 1.5 || minCos < 0.55 -> -0.25
+                else -> 0.20
+            }
+        }
+        return adj
+    }
+
+    private fun dtw(a: List<NormPt>, b: List<NormPt>, tanA: Array<NormPt>, tanB: Array<NormPt>): Double {
         val n = a.size
         val band = 6
         var prev = DoubleArray(n + 1) { Double.POSITIVE_INFINITY }
@@ -422,8 +568,13 @@ internal class FlowDecoder(
             curr.fill(Double.POSITIVE_INFINITY)
             val jStart = maxOf(1, i - band)
             val jEnd = minOf(n, i + band)
+            val ta = tanA[i - 1]
             for (j in jStart..jEnd) {
-                val d = dist(a[i - 1], b[j - 1])
+                val tb = tanB[j - 1]
+                val dot = ta.x * tb.x + ta.y * tb.y
+                val anglePen = if (ta.x == 0.0 && ta.y == 0.0 || tb.x == 0.0 && tb.y == 0.0) 0.0
+                else TANGENT_WEIGHT * (1.0 - dot)
+                val d = dist(a[i - 1], b[j - 1]) + anglePen
                 curr[j] = d + minOf(prev[j], curr[j - 1], prev[j - 1])
             }
             val tmp = prev; prev = curr; curr = tmp
@@ -440,7 +591,8 @@ internal class FlowDecoder(
         const val MAX_WORD_LEN = 20
         const val MAX_START_DIST = 1.35
         const val MAX_END_DIST = 1.35
-        const val MAX_STEP_DIST = 1.35
+        const val MAX_STEP_DIST = 0.95
+        const val TANGENT_WEIGHT = 0.08
         const val DOUBLE_LETTER_COST = 0.40
         const val ACCENT_STEP_PENALTY = 0.12
         const val START_WEIGHT = 1.6

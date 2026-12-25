@@ -118,4 +118,28 @@ class EmojiPredictorTest {
         val reloaded = EmojiFrequencyStore(file)
         assertEquals(5, reloaded.count("🔥"))
     }
+
+    @Test fun spanishStoplistFiltersCommonWordsLocalNormalizationAndPrefixFlag() {
+        val file = File("src/main/assets/emoji/emoji_kw.tsv")
+        val assetLexicon = file.inputStream().use(EmojiLexicon::load)
+        val p = EmojiPredictor(assetLexicon)
+        for (stop in listOf("son", "si", "sal", "no", "red", "pan", "fin")) {
+            assertNull("Spanish stoplist must skip '$stop'", p.predict(stop, null, afterSpace = false, canLearn = true, language = "es"))
+        }
+        assertNotNull("English default keeps 'no'", p.predict("no", null, afterSpace = false, canLearn = true, language = "en"))
+
+        // Local normalization: unrelated emoji with count 1000 must NOT suppress 👍 beating ☕
+        val localStore = EmojiFrequencyStore()
+        repeat(1000) { localStore.increment("🚀") }
+        repeat(2) { localStore.increment("👍") }
+        val custom = EmojiPredictor(lexicon("cafe\t☕,👍\npizza\t🍕\n"), localStore)
+        val exact = custom.predict("cafe", null, afterSpace = false, canLearn = true, language = "es")
+        assertNotNull(exact)
+        assertEquals("👍", exact!!.emoji)
+        assertFalse("Exact keyword match must have matchedByPrefix = false", exact.matchedByPrefix)
+
+        val prefix = custom.predict("pizz", null, afterSpace = false, canLearn = true, language = "es")
+        assertNotNull(prefix)
+        assertTrue("Prefix match must have matchedByPrefix = true", prefix!!.matchedByPrefix)
+    }
 }

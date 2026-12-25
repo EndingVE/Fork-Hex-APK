@@ -441,4 +441,17 @@ class TypingFixesRegressionTest {
             assertTrue("Expected blocked personal token: $tok", lm.personalTokenSuggestions(tok.take(3), null).isEmpty())
         }
     }
+
+    @Test fun spatialDecoderAllowsOneEditDamerauLevenshteinAgainstLearnedWords() {
+        val m = model("en")
+        val g = grid("en")
+        val lm = LearnedModel(File(temp.root, "spatial_dl1.dat"))
+        repeat(4) { lm.recordWord("en", "Zorbex") }
+        val decoder = SpatialDecoder(m).apply { learned = lm }
+
+        val omitted = "zorbx".map { c -> g.centres.getValue(c).let { decoder.score(g, it.x, it.y) } }
+        val dec = decoder.decide("zorbx", omitted, previous = -1, swears = false)
+        assertTrue("Expected Zorbex for 1-edit 'zorbx' in ${dec.readings.map { it.text }} / ${dec.replace}",
+            dec.replace.equals("Zorbex", ignoreCase = true) || dec.readings.any { it.text.equals("Zorbex", ignoreCase = true) })
+    }
 }

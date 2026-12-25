@@ -126,4 +126,45 @@ class FlowDecoderTest {
         val avgMs = nanos / 5_000_000.0
         assertTrue("Expected average latency < 30 ms, was ${"%.2f".format(avgMs)} ms", avgMs < 30.0)
     }
+
+    @Test fun appliesLearnedBigramBonusAndDisplayCasing() {
+        val m = model("en")
+        val tmp = java.io.File.createTempFile("flow_learned", ".dat").apply { deleteOnExit() }
+        val lm = LearnedModel(tmp)
+        repeat(5) { lm.recordWord("en", "ZorBex", previousWord = "hello") }
+        val decoder = FlowDecoder(m, learned = lm)
+        val g = grid("en", 1.0)
+        val cands = decoder.decode(g, swipePath(g, "zorbex"), previous = m.index("hello"), previousText = "hello")
+        assertTrue("Expected ZorBex display casing in ${cands.map { it.text }}", cands.any { it.text == "ZorBex" })
+        assertEquals("en", cands.first().language)
+    }
+
+    @Test fun differentiatesDoubleLettersWithDwellPoints() {
+        val m = model("en")
+        val decoder = FlowDecoder(m)
+        val g = grid("en", 1.0)
+        val pts = ArrayList<KeyPoint>()
+        val letters = listOf('g', 'o', 'd')
+        pts.add(g.centres.getValue('g'))
+        for (i in 1..6) {
+            val t = i / 6.0
+            val a = g.centres.getValue('g')
+            val b = g.centres.getValue('o')
+            pts.add(KeyPoint(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t))
+        }
+        // Dwell tightly on 'o' to signal double 'oo' ("good")
+        val oPt = g.centres.getValue('o')
+        repeat(16) { idx ->
+            val dx = if (idx % 2 == 0) 2.0 else -2.0
+            pts.add(KeyPoint(oPt.x + dx, oPt.y))
+        }
+        for (i in 1..6) {
+            val t = i / 6.0
+            val a = g.centres.getValue('o')
+            val b = g.centres.getValue('d')
+            pts.add(KeyPoint(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t))
+        }
+        val cands = decoder.decode(g, pts)
+        assertTrue("Expected 'good' in ${cands.map { it.text }}", cands.any { it.text.equals("good", ignoreCase = true) })
+    }
 }

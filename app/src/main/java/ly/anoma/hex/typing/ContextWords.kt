@@ -20,7 +20,10 @@ internal object ContextWords {
         "es" to listOf(
             listOf("si", "sí"), listOf("tu", "tú"), listOf("el", "él"), listOf("mi", "mí"),
             listOf("se", "sé"), listOf("te", "té"), listOf("mas", "más"), listOf("esta", "está"),
-            listOf("como", "cómo"),
+            listOf("como", "cómo"), listOf("que", "qué"), listOf("quien", "quién"),
+            listOf("cual", "cuál"), listOf("donde", "dónde"), listOf("cuando", "cuándo"),
+            listOf("cuanto", "cuánto"), listOf("aun", "aún"), listOf("de", "dé"),
+            listOf("este", "esté"), listOf("ano", "año"),
         ),
     )
     private val groupOf = groups.mapValues { (_, list) -> list.flatMap { group -> group.map { it.lowercase() to group } }.toMap() }
@@ -72,43 +75,101 @@ internal object ContextWords {
     // falls through to the pair-cost choice below.
     private val spanishSecondPerson = setOf("vienes", "tienes", "estas", "estás", "eres", "vas", "haces", "puedes",
         "quieres", "sabes", "dices", "hablas", "llegas", "entras", "miras", "comes", "bebes", "escribes")
-    private val spanishThirdPersonVerbs = setOf("viene", "está", "esta", "es", "va", "tiene", "hace", "dijo", "dice",
-        "habla", "puede", "quiere", "sabe", "llega", "entra", "mira", "come", "bebe", "escribe", "vive", "trabaja")
+    private val spanishThirdPersonVerbs = setOf(
+        "viene", "vino", "está", "esta", "es", "va", "fue", "era", "estaba", "tiene", "tuvo",
+        "hace", "hizo", "dijo", "dice", "habla", "habló", "puede", "pudo", "quiere", "quiso",
+        "sabe", "supo", "llega", "llegó", "entra", "entró", "mira", "miró", "come", "comió",
+        "bebe", "bebió", "escribe", "escribió", "vive", "vivió", "trabaja", "trabajó",
+        "cree", "piensa", "siente", "busca", "necesita", "toma", "da", "dio", "ve", "vio",
+        "oye", "oyó", "pone", "puso", "sale", "salió", "vuelve", "volvió", "queda", "quedó",
+        "llama", "llamó", "lleva", "llevó", "deja", "dejó", "sigue", "siguió", "empieza",
+        "termina", "ayuda", "usa", "manda", "envía", "compra", "vende", "abre", "cierra",
+        "corre", "camina", "duerme", "espera", "recuerda", "olvida", "explica", "pregunta",
+        "responde", "no", "también", "tampoco", "ya", "nunca", "siempre", "todavía",
+    )
+    private val spanishPrepositions = setOf("a", "de", "para", "por", "con", "sin", "sobre", "según", "hacia", "entre", "contra")
     private val spanishAffirmationVerbs = setOf("dijo", "dice", "dijeron", "dicen", "afirmó", "afirma", "respondió",
         "responde", "contestó", "contesta", "asintió", "confirmó", "confirma")
     private val spanishPredicateWords = setOf("bien", "mal", "mejor", "peor", "aquí", "ahí", "alli", "allí", "lista", "listo",
         "cansada", "cansado", "contenta", "contento", "en", "con", "sin", "muy", "tan", "ya", "todavia", "todavía")
+    private val spanishEstaNounFollowers = setOf(
+        "casa", "noche", "mañana", "semana", "vez", "ciudad", "mujer", "persona", "hora", "tarde",
+        "parte", "forma", "cosa", "vida", "idea", "mesa", "calle", "puerta", "gente", "foto",
+    )
+    private val spanishEstaStrongPrev = setOf("cómo", "dónde", "quién", "qué", "aquí", "ahí", "allí")
+    private val spanishEstaClausePrev = setOf("no", "ya", "todavía", "siempre")
     private val spanishMiNonNominalFollowers = setOf(
         "y", "o", "u", "e", "ni", "pero", "sino", "porque", "aunque", "que", "cuando", "donde", "como", "si",
         "a", "de", "del", "al", "en", "con", "sin", "por", "para", "sobre", "hacia", "hasta", "desde",
         "no", "sí", "me", "te", "se", "le", "lo", "la", "es", "son", "fue", "era", "está", "estaba", "va", "voy",
         "también", "tampoco", "ya", "aún", "solo", "sólo", "mismo", "misma",
     )
-    private val spanishInterrogativeContext = setOf("preguntó", "pregunta", "preguntas", "sé", "¿")
-    private fun spanishChoice(lower: String, previous: String?, next: String?): String? = when (lower) {
-        "si" -> if (previous in spanishAffirmationVerbs) "sí" else null
-        "tu" -> if (next in spanishSecondPerson) "tú" else null
-        "el" -> if (next in spanishThirdPersonVerbs) "él" else null
-        "mi" -> if (previous in setOf("a", "de", "para", "por", "con", "sin", "sobre", "según", "hacia") &&
-            next != null && (next.firstOrNull()?.let { it in ".,;:!?)\"" } == true || next in spanishMiNonNominalFollowers)
-        ) "mí" else null
-        "se" -> if (previous == "yo") "sé" else null
-        "te" -> if (previous in setOf("un", "el", "este", "ese", "mi", "tu", "su") || next in setOf("caliente", "verde", "negro", "rojo")) "té" else null
-        "mas" -> if (next != null) "más" else null
-        "esta" -> if (previous == "cómo" || next in spanishPredicateWords ||
-            (previous in setOf("él", "ella", "usted") && next !in setOf("casa", "noche", "mañana", "semana", "vez", "ciudad", "mujer", "persona"))
-        ) "está" else null
-        "como" -> if (previous in spanishInterrogativeContext || previous?.startsWith("¿") == true) "cómo" else null
-        else -> null
+    private val spanishInterrogativeContext = setOf("preguntó", "pregunta", "preguntas", "sé", "¿", "¡")
+    private fun isClosingPunct(c: Char?) = c != null && c != ' ' && c in ".,;:!?)\"\u201D\u2019]}\u2026"
+    private fun spanishChoice(lower: String, previous: String?, next: String?, ending: Char? = null): String? {
+        val punctEnd = isClosingPunct(ending)
+        val inInterrogative = previous in spanishInterrogativeContext ||
+            previous?.startsWith("¿") == true || previous?.startsWith("¡") == true
+        return when (lower) {
+            "si" -> when {
+                previous in spanishAffirmationVerbs -> "sí"
+                ending == ',' -> "sí"
+                previous == "que" && (punctEnd || next in setOf("o", "pero", "claro", "por", "también", "tampoco")) -> "sí"
+                previous == "por" && next in setOf("mismo", "misma", "mismos", "mismas", "solo", "sola", "solos", "solas") -> "sí"
+                punctEnd && previous != "por" && previous != "y" && ending != null && ending in ".!?" -> "sí"
+                else -> null
+            }
+            "tu" -> if (next in spanishSecondPerson) "tú" else null
+            "el" -> when {
+                next in spanishThirdPersonVerbs -> "él"
+                previous in spanishPrepositions && (punctEnd ||
+                    (next != null && (next.firstOrNull()?.let { it in ".,;:!?)\"" } == true || next in spanishMiNonNominalFollowers))) -> "él"
+                else -> null
+            }
+            "mi" -> if (previous in spanishPrepositions && (punctEnd ||
+                (next != null && (next.firstOrNull()?.let { it in ".,;:!?)\"" } == true || next in spanishMiNonNominalFollowers)))
+            ) "mí" else null
+            "se" -> if (previous == "yo") "sé" else null
+            "te" -> if (previous in setOf("un", "el", "este", "ese", "mi", "tu", "su") || next in setOf("caliente", "verde", "negro", "rojo")) "té" else null
+            "mas" -> if (next != null || ending != null) "más" else null
+            "esta" -> when {
+                previous in spanishEstaStrongPrev -> "está"
+                next in spanishPredicateWords -> "está"
+                previous in spanishEstaClausePrev && (punctEnd || (next != null && next !in spanishEstaNounFollowers)) -> "está"
+                previous in setOf("él", "ella", "usted") && next !in spanishEstaNounFollowers -> "está"
+                else -> null
+            }
+            "este" -> if (previous in setOf("que", "cuando", "aunque", "ojalá", "mientras", "donde") &&
+                (punctEnd || next in spanishPredicateWords)
+            ) "esté" else null
+            "aun" -> if (previous in setOf("no", "y") ||
+                next in setOf("no", "está", "esta", "es", "son", "hay", "tiene", "más", "mas", "mejor")
+            ) "aún" else null
+            "como" -> if (inInterrogative) "cómo" else null
+            "que" -> if (previous == "¿" || previous == "¡" || previous?.startsWith("¿") == true || previous?.startsWith("¡") == true) "qué" else null
+            "quien" -> if (inInterrogative && (previous == "¿" || previous == "¡" || previous in setOf("preguntó", "pregunta", "preguntas", "sé"))) "quién" else null
+            "cual" -> if (inInterrogative && (previous == "¿" || previous == "¡" || previous in setOf("preguntó", "pregunta", "preguntas", "sé"))) "cuál" else null
+            "donde" -> if (inInterrogative && (previous == "¿" || previous == "¡" || previous in setOf("preguntó", "pregunta", "preguntas", "sé"))) "dónde" else null
+            "cuando" -> if (inInterrogative && (previous == "¿" || previous == "¡" || previous in setOf("preguntó", "pregunta", "preguntas", "sé"))) "cuándo" else null
+            "cuanto" -> if (inInterrogative && (previous == "¿" || previous == "¡" || previous in setOf("preguntó", "pregunta", "preguntas", "sé"))) "cuánto" else null
+            else -> null
+        }
     }
 
     /** The word of `word`'s group the words around it make clearly likelier, cased as `word`, or
      * null to keep it. `previous` and `next` are lowercase, null when unknown. */
-    fun choice(model: TypingModel, word: String, previous: String?, next: String?, startsSentence: Boolean): String? {
+    fun choice(
+        model: TypingModel,
+        word: String,
+        previous: String?,
+        next: String?,
+        startsSentence: Boolean,
+        ending: Char? = null,
+    ): String? {
         val lower = word.lowercase()
         val group = groupOf[model.language]?.get(lower) ?: return null
         if (model.language == "es") {
-            spanishChoice(lower, previous?.lowercase(), next?.lowercase())?.let { chosen ->
+            spanishChoice(lower, previous?.lowercase(), next?.lowercase(), ending)?.let { chosen ->
                 return if (word.first().isUpperCase()) chosen.replaceFirstChar { it.uppercase() } else chosen
             }
         }

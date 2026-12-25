@@ -41,6 +41,15 @@ internal class TypingPreferences(context: Context) : TypingConfig {
     override var learnFromTyping: Boolean
         get() = prefs.getBoolean(LEARN_FROM_TYPING, true)
         set(value) { prefs.edit().putBoolean(LEARN_FROM_TYPING, value).apply() }
+    var secondaryLanguage: String
+        get() = prefs.getString(SECONDARY_LANGUAGE, SECONDARY_AUTO) ?: SECONDARY_AUTO
+        set(value) { prefs.edit().putString(SECONDARY_LANGUAGE, value).apply() }
+    var autoExpandSnippets: Boolean
+        get() = prefs.getBoolean(AUTO_EXPAND_SNIPPETS, true)
+        set(value) { prefs.edit().putBoolean(AUTO_EXPAND_SNIPPETS, value).apply() }
+    var showKeyHints: Boolean
+        get() = prefs.getBoolean(SHOW_KEY_HINTS, true)
+        set(value) { prefs.edit().putBoolean(SHOW_KEY_HINTS, value).apply() }
     var popups: Boolean
         get() = prefs.getBoolean("popups", true)
         set(value) { prefs.edit().putBoolean("popups", value).apply() }
@@ -74,7 +83,24 @@ internal class TypingPreferences(context: Context) : TypingConfig {
         const val SUGGEST_SWEAR_WORDS = "suggestSwearWords"
         const val GLIDE_TYPING = "glideTyping"
         const val LEARN_FROM_TYPING = "learnFromTyping"
+        const val SECONDARY_LANGUAGE = "secondaryLanguage"
+        const val AUTO_EXPAND_SNIPPETS = "autoExpandSnippets"
+        const val SHOW_KEY_HINTS = "showKeyHints"
+        const val SECONDARY_AUTO = "auto"
+        const val SECONDARY_NONE = "none"
         const val LEARNED_CLEARED_AT = "learnedClearedAt"
         const val QUICK_DATA_CHANGED_AT = "quickDataChangedAt"
+
+        /** Resolves the effective secondary typing language for [primaryCode] and user [preference]. */
+        fun resolveSecondaryLanguage(primaryCode: String, preference: String): String? {
+            val primary = primaryCode.trim().lowercase()
+            val pref = preference.trim().lowercase()
+            return when {
+                pref.isEmpty() || pref == SECONDARY_NONE -> null
+                pref == SECONDARY_AUTO -> if (primary == "es") "en" else null
+                pref == primary -> null
+                else -> pref
+            }
+        }
     }
 }
