@@ -625,7 +625,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
             targetLanguage = targetLang,
             previewMode = previewMode,
             clipboardHint = clipboardHint,
-            language = ime.layoutLanguage.layoutCode,
+            language = if (ime.engine.activeBilingualPair != null) null else ime.layoutLanguage.layoutCode,
             onApply = { replacement, extracted ->
                 ime.engine.applyAiTextReplacement(extracted, replacement).also { applied ->
                     if (!applied) showNotice(context.getString(R.string.keyboard_ai_modified_cancelled))

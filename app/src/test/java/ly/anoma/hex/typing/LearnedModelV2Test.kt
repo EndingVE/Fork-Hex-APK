@@ -476,14 +476,15 @@ class LearnedModelV2Test {
         val sensitiveFields = listOf(
             "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA...",
             "Cookie: session=abc123def456",
+            "Cookie: PHPSESSID abcdef123456",
             "Set-Cookie: sid=xyz123",
             "Authorization: Bearer abcdef1234567890",
             "x-api-key: supersecretvalue",
-            "my seed phrase alpha beta gamma",
+            "my seed words alpha beta gamma",
             "frase semilla uno dos tres",
-            "mnemonic: one two three",
-            "passphrase= correct horse battery",
-            "recovery code backup words",
+            "mnemonic phrase one two three",
+            "passphrase correct horse battery",
+            "recovery backup codes 11 22 33",
         )
         sensitiveFields.forEachIndexed { idx, payload ->
             lm.recordCorrectionEvent(
@@ -505,6 +506,15 @@ class LearnedModelV2Test {
             assertEquals("[REDACTED]", ev.hexOutput)
             assertEquals("[REDACTED]", ev.userFinal)
         }
+
+        val fullRedactRegex = LearnedModel::class.java.getDeclaredField("FULL_REDACT_FIELD_REGEX").apply {
+            isAccessible = true
+        }.get(null) as Regex
+        for (payload in sensitiveFields) {
+            assertTrue("Expected FULL_REDACT_FIELD_REGEX match for: $payload", fullRedactRegex.containsMatchIn(payload))
+        }
+        assertFalse(fullRedactRegex.containsMatchIn("seed funding"))
+        assertFalse(fullRedactRegex.containsMatchIn("recovery plan"))
     }
 
     @Test fun sensitiveEditorWordBoundariesAvoidFalsePositives() {
@@ -518,7 +528,8 @@ class LearnedModelV2Test {
             "Respaldo de notas",
         )
         for (label in nonSensitive) {
-            assertFalse("Expected non-sensitive: $label", LearnedModel.isSensitiveEditor(EditorInfo().apply { hintText = label }))
+            assertFalse("Expected non-sensitive editor: $label", LearnedModel.isSensitiveEditor(EditorInfo().apply { hintText = label }))
+            assertFalse("Expected non-sensitive autofill hint: $label", LearnedModel.hasSensitiveAutofillHints(arrayOf(label)))
         }
         val sensitive = listOf(
             "PIN",
@@ -532,9 +543,37 @@ class LearnedModelV2Test {
             "Backup code",
             "Auth token",
             "Verificación",
+            "otpCode",
+            "userPassword",
+            "apiKey",
+            "creditCardNumber",
+            "cardCvv",
+            "cvv2",
+            "pin4",
+            "otp6",
+            "backup_codes",
+            "backupCodes",
+            "recoveryPhrase",
+            "seedPhrase",
+            "seedWords",
+            "authToken",
+            "accessToken",
+            "claveAcceso",
+            "codigoSeguridad",
+            "contrasenaActual",
+            "miContraseña",
+            "numeroTarjeta",
+            "swiftCode",
+            "ccv2",
+            "com.example.otpInput",
+            "emailVerificationCode",
+            "passphraseInput",
+            "token1",
+            "2faCode",
         )
         for (label in sensitive) {
-            assertTrue("Expected sensitive: $label", LearnedModel.isSensitiveEditor(EditorInfo().apply { hintText = label }))
+            assertTrue("Expected sensitive editor: $label", LearnedModel.isSensitiveEditor(EditorInfo().apply { hintText = label }))
+            assertTrue("Expected sensitive autofill hint: $label", LearnedModel.hasSensitiveAutofillHints(arrayOf(label)))
         }
     }
 
