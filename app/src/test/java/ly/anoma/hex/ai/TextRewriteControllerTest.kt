@@ -867,6 +867,10 @@ class TextRewriteControllerTest {
         ) { _, _ -> true }
         assertTrue(controller.state is TextRewriteController.UiState.ReadyUndo)
 
+        // Verify reroll immediately after Polish preserves language="en".
+        assertTrue(controller.reroll { _, _ -> true })
+        assertTrue(controller.state is TextRewriteController.UiState.ReadyUndo)
+
         // Translate clears language override so cross-language "once" stays ambiguous (not 11).
         controller.rewrite(
             target = sampleTarget("Call me once you finish."),
@@ -876,10 +880,6 @@ class TextRewriteControllerTest {
             language = "es",
             previewMode = AiPreviewMode.Direct,
         ) { _, _ -> true }
-        assertTrue(controller.state is TextRewriteController.UiState.ReadyUndo)
-
-        // Also verify reroll preserves language="en".
-        assertTrue(controller.reroll { _, _ -> true })
         assertTrue(controller.state is TextRewriteController.UiState.ReadyUndo)
     }
 
