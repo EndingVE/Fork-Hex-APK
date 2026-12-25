@@ -10,6 +10,7 @@ import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
 import android.os.MessageQueue
+import android.os.SystemClock
 import android.provider.UserDictionary
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -92,13 +93,20 @@ class HexKeyboard : InputMethodService() {
     internal data class PendingDictation(
         val result: RewriteResult,
         val options: SpeechOptions?,
-        val createdAtMs: Long,
+        val packageName: String,
+        val fieldId: Int,
+        val savedAtElapsedMs: Long = SystemClock.elapsedRealtime(),
     )
 
     private var clipboardManager: ClipboardManager? = null
     private var lastObservedClipSignature: String? = null
     private var inputSessionSeq = 0L
-    private var editorIncognito = false
+    internal var editorIncognito = false
+        private set
+    internal val isClipboardRestricted: Boolean
+        get() = engine.secure || editorIncognito || engine.isSensitiveEditor
+    private var currentEditorPackage = ""
+    private var currentEditorFieldId = 0
     internal var pendingDictation: PendingDictation? = null
         private set
     internal var lastDictation: LastDictation? = null
@@ -142,13 +150,16 @@ class HexKeyboard : InputMethodService() {
             },
             autoExpandSnippets = { feedback.autoExpandSnippets },
             clipboardText = {
-                if (engine.secure) null else clipboardStore.recents().firstOrNull()?.text
+                if (isClipboardRestricted) null else clipboardStore.recents().firstOrNull()?.text
             },
         )
     }
     private val typingChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == TypingPreferences.SUGGEST_SWEAR_WORDS) mainHandler.post { engine.swearWordsChanged() }
-        if (key == TypingPreferences.SECONDARY_LANGUAGE) mainHandler.post { engine.configureTyping(keepWord = true) }
+        if (key == TypingPreferences.SECONDARY_LANGUAGE) {
+            mainHandler.post { engine.configureTyping(keepWord = true) }
+            view?.post { view?.refreshSpace() }
+        }
         if (key == TypingPreferences.SHOW_KEY_HINTS) view?.post { view?.refreshKeyHints() }
         if (key == TypingPreferences.LEARNED_CLEARED_AT) words.execute { learned.clear() }
         if (key == TypingPreferences.QUICK_DATA_CHANGED_AT) view?.post { view?.refreshClipboard() }
@@ -161,7 +172,7 @@ class HexKeyboard : InputMethodService() {
         if (key in SensoryPreferences.KEYS) view?.post { refreshSensory() }
     }
     private val primaryClipListener = ClipboardManager.OnPrimaryClipChangedListener {
-        if (engine.secure) return@OnPrimaryClipChangedListener
+        if (isClipboardRestricted) return@OnPrimaryClipChangedListener
         observePrimaryClipDeduped()
     }
     private fun observePrimaryClipDeduped() {
@@ -205,7 +216,7 @@ class HexKeyboard : InputMethodService() {
                 }
             },
             vadAutoStopMs = { preferences.vadAutoStopSec * 1000L },
-            onNearLimit = { view?.showNotice(getString(R.string.keyboard_dictation_near_limit)) },
+            onNearLimit = { view?.showRecordingWarning(getString(R.string.keyboard_dictation_near_limit)) },
         )
         words.execute {
             runCatching { TypingModel.asset(assets, layoutLanguage.layoutCode) }
@@ -274,6 +285,8 @@ class HexKeyboard : InputMethodService() {
         super.onStartInput(attribute, restarting)
         editorActive = true
         inputSessionSeq++
+        currentEditorPackage = attribute.packageName.orEmpty()
+        currentEditorFieldId = attribute.fieldId
         editorIncognito = (attribute.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
         lastDictation = null
         nextEnglish = null
@@ -281,15 +294,18 @@ class HexKeyboard : InputMethodService() {
         view?.closeAiBar()
         textRewriteController.onEditorChanged()
         engine.startInput(attribute)
+        if (isClipboardRestricted) pendingDictation = null
     }
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         editorActive = true
+        currentEditorPackage = info.packageName.orEmpty()
+        currentEditorFieldId = info.fieldId
         editorIncognito = (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
         refreshTheme()
         refreshSensory()
-        if (!engine.secure) observePrimaryClipDeduped()
+        if (isClipboardRestricted) pendingDictation = null else observePrimaryClipDeduped()
         view?.refreshClipboard()
         view?.cancelGestures()
         engine.configureTyping()
@@ -347,9 +363,15 @@ class HexKeyboard : InputMethodService() {
 
     internal fun pendingDictationForRescue(): PendingDictation? {
         val p = pendingDictation ?: return null
-        if (engine.secure || editorIncognito) return null
-        if (System.currentTimeMillis() - p.createdAtMs >= PENDING_DICTATION_TTL_MS) {
+        if (isClipboardRestricted) {
             pendingDictation = null
+            return null
+        }
+        if (SystemClock.elapsedRealtime() - p.savedAtElapsedMs > PENDING_DICTATION_TTL_MS) {
+            pendingDictation = null
+            return null
+        }
+        if (p.packageName != currentEditorPackage || p.fieldId != currentEditorFieldId) {
             return null
         }
         return p
@@ -357,7 +379,7 @@ class HexKeyboard : InputMethodService() {
 
     internal fun rescuePendingDictation() {
         val p = pendingDictationForRescue() ?: return
-        if (currentInputConnection == null || engine.secure || !isInputViewShown) return
+        if (currentInputConnection == null || isClipboardRestricted || !isInputViewShown) return
         pendingDictation = null
         commitSpeechInternal(p.result, p.options, allowRescue = false)
     }
@@ -380,24 +402,9 @@ class HexKeyboard : InputMethodService() {
 
     internal fun replaceLastDictation(newText: String): Boolean {
         val d = activeLastDictation() ?: return false
-        val conn = currentInputConnection ?: return false
         val old = d.insertedText
         if (old.isEmpty() || newText.isEmpty()) return false
-        val before = conn.getTextBeforeCursor(old.length + 4, 0)?.toString().orEmpty()
-        if (!before.endsWith(old)) return false
-        val replaced = run {
-            conn.beginBatchEdit()
-            try {
-                val deleted = if (old.any(Char::isSurrogate)) {
-                    conn.deleteSurroundingTextInCodePoints(old.codePointCount(0, old.length), 0)
-                } else {
-                    conn.deleteSurroundingText(old.length, 0)
-                }
-                deleted && conn.commitText(newText, 1)
-            } finally {
-                conn.endBatchEdit()
-            }
-        }
+        val replaced = engine.replaceLastDictation(old, newText)
         if (replaced) {
             lastDictation = d.copy(insertedText = newText)
             view?.refreshStrip()
@@ -407,20 +414,9 @@ class HexKeyboard : InputMethodService() {
 
     internal fun undoLastDictation(): Boolean {
         val d = activeLastDictation() ?: return false
-        val conn = currentInputConnection ?: return false
         val old = d.insertedText
         if (old.isEmpty()) return false
-        val before = conn.getTextBeforeCursor(old.length + 4, 0)?.toString().orEmpty()
-        if (!before.endsWith(old)) {
-            lastDictation = null
-            view?.refreshStrip()
-            return false
-        }
-        val deleted = if (old.any(Char::isSurrogate)) {
-            conn.deleteSurroundingTextInCodePoints(old.codePointCount(0, old.length), 0)
-        } else {
-            conn.deleteSurroundingText(old.length, 0)
-        }
+        val deleted = engine.undoLastDictation(old)
         lastDictation = null
         view?.refreshStrip()
         return deleted
@@ -482,15 +478,20 @@ class HexKeyboard : InputMethodService() {
     private fun commitSpeechInternal(result: RewriteResult, options: SpeechOptions?, allowRescue: Boolean) {
         val text = result.text ?: return
         if (currentInputConnection == null || !isInputViewShown) {
-            if (allowRescue && !engine.secure && !editorIncognito) {
-                pendingDictation = PendingDictation(result, options, System.currentTimeMillis())
+            if (allowRescue && !isClipboardRestricted) {
+                pendingDictation = PendingDictation(
+                    result = result,
+                    options = options,
+                    packageName = currentEditorPackage,
+                    fieldId = currentEditorFieldId,
+                    savedAtElapsedMs = SystemClock.elapsedRealtime(),
+                )
             }
             return
         }
         if (engine.secure) return
         val lang = if (options?.translate == true) "en" else options?.spoken?.code
-        val beforeSnap = currentInputConnection?.getTextBeforeCursor(16, 0)?.toString().orEmpty()
-        engine.insertDictation(
+        val insertedExact = engine.insertDictation(
             text = text,
             language = lang,
             aiUsedContext = result.aiUsedContext,
@@ -498,24 +499,12 @@ class HexKeyboard : InputMethodService() {
             asrModelId = result.asrModel?.id,
             aiUsedBeforeCursor = result.aiUsedBeforeCursor,
         )
+        if (insertedExact.isEmpty()) return
         val rawAsr = result.rawAsr?.trim().orEmpty().ifEmpty { text }
         val formattedLocal = if (options != null && rawAsr.isNotEmpty()) {
             SpokenText.format(rawAsr, options, alreadySpelled = true).ifEmpty { text }
         } else {
             text
-        }
-        val insertedAfter = currentInputConnection?.getTextBeforeCursor(text.length + 4, 0)?.toString().orEmpty()
-        val insertedExact = when {
-            insertedAfter.endsWith(text) -> {
-                if (beforeSnap.isNotEmpty() && !beforeSnap.last().isWhitespace() &&
-                    insertedAfter.length > text.length && insertedAfter[insertedAfter.length - text.length - 1] == ' '
-                ) {
-                    " $text"
-                } else {
-                    text
-                }
-            }
-            else -> text
         }
         lastDictation = LastDictation(
             sessionId = inputSessionSeq,
@@ -575,6 +564,7 @@ class HexKeyboard : InputMethodService() {
     }
 
     override fun onWindowHidden() {
+        pendingDictation = null
         leaveEditor()
         learned.flushBlocking(250L)
         clipboardStore.flushBlocking(250L)
@@ -589,6 +579,7 @@ class HexKeyboard : InputMethodService() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            pendingDictation = null
             capture.trimMemory()
             gifCache.clearMemory()
             kitchenClient.clearMemory()

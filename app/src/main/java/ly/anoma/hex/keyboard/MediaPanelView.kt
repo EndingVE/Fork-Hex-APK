@@ -162,6 +162,7 @@ internal class MediaPanelView(
         },
         onDelete = { entry -> ime.clipboardStore.delete(entry.id) },
         onClearRecents = { ime.clipboardStore.clearRecents() },
+        searchProvider = { ime.clipboardStore.search(it) },
     ).apply { visibility = GONE }
     private val emptyNotice = TextView(context)
     private val attributionLabel = TextView(context)
@@ -509,7 +510,7 @@ internal class MediaPanelView(
     }
 
     fun refreshClipboard() {
-        clipboardView.setSecureMode(ime.engine.secure)
+        clipboardView.setSecureMode(ime.isClipboardRestricted)
         clipboardView.refresh(
             recents = ime.clipboardStore.recents(),
             pinned = ime.clipboardStore.pinned(),
@@ -914,7 +915,7 @@ internal class MediaPanelView(
             .start()
     }
 
-    private fun showPanelNotice(message: String) {
+    internal fun showPanelNotice(message: String) {
         removeCallbacks(dismissNoticeRunnable)
         panelNotice.text = message
         panelNotice.visibility = VISIBLE

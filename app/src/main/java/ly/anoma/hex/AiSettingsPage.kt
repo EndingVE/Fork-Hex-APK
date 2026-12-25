@@ -27,6 +27,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ly.anoma.hex.speech.AiConfig
@@ -34,6 +36,7 @@ import ly.anoma.hex.speech.AiPreset
 import ly.anoma.hex.speech.CompletionOutcome
 import ly.anoma.hex.speech.FallbackReason
 import ly.anoma.hex.speech.OpenCodeGoRewriter
+import ly.anoma.hex.speech.RewriteCancel
 import ly.anoma.hex.speech.RewritePolicy
 import ly.anoma.hex.speech.SpeechPreferences
 
@@ -130,9 +133,17 @@ internal fun AiStructuringPage(
     var sandboxBusy by remember { mutableStateOf(false) }
     var sandboxOutput by remember { mutableStateOf<String?>(null) }
     var sandboxError by remember { mutableStateOf<String?>(null) }
+    var testJob by remember { mutableStateOf<Job?>(null) }
+    var sandboxCancel by remember { mutableStateOf<RewriteCancel?>(null) }
+    var activeTestCancel by remember { mutableStateOf<RewriteCancel?>(null) }
 
     DisposableEffect(Unit) {
-        onDispose { flushAiInstructionsDraft() }
+        onDispose {
+            flushAiInstructionsDraft()
+            activeTestCancel?.cancel()
+            testJob?.cancel()
+            sandboxCancel?.cancel()
+        }
     }
     Card {
         Toggle(
@@ -318,11 +329,16 @@ internal fun AiStructuringPage(
                 val draftSnap = aiKeyDraft.trim()
                 val isSavedKey = draftSnap.isEmpty()
                 val modelSnap = aiModel
-                scope.launch {
+                activeTestCancel?.cancel()
+                val testCancel = RewriteCancel()
+                activeTestCancel = testCancel
+                testJob?.cancel()
+                testJob = scope.launch {
                     val result = withContext(Dispatchers.IO) {
                         val key = draftSnap.ifEmpty { speech.readApiKey().orEmpty() }
                         OpenCodeGoRewriter.shared(context).testConnection(key, modelSnap, isSavedKey = isSavedKey)
                     }
+                    if (!isActive || testCancel.cancelled) return@launch
                     when (result) {
                         is OpenCodeGoRewriter.ConnectionTestResult.Ok -> {
                             if (isSavedKey) {
@@ -388,6 +404,9 @@ internal fun AiStructuringPage(
                 sandboxBusy = true
                 sandboxOutput = null
                 sandboxError = null
+                sandboxCancel?.cancel()
+                val cancelHolder = RewriteCancel()
+                sandboxCancel = cancelHolder
                 scope.launch {
                     val outcome = withContext(Dispatchers.IO) {
                         OpenCodeGoRewriter.shared(context).completeText(
@@ -400,8 +419,10 @@ internal fun AiStructuringPage(
                             readMs = AiConfig.TEST_READ_TIMEOUT_MS,
                             firstTokenMs = AiConfig.TEST_READ_TIMEOUT_MS.toLong(),
                             stream = true,
+                            cancel = cancelHolder,
                         )
                     }
+                    if (!isActive || cancelHolder.cancelled) return@launch
                     when (outcome) {
                         is CompletionOutcome.Ok -> {
                             sandboxOutput = RewritePolicy.sanitizeOutput(outcome.text, originalTranscript = sample)

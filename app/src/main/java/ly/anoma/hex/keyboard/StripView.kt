@@ -100,6 +100,12 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
 
     private val well = FrameLayout(context)
     private val scope = DotScopeView(context, look)
+    private val recordingWarning = TextView(context)
+    private var recordingWarningText: String? = null
+    private val clearRecordingWarning = Runnable {
+        recordingWarningText = null
+        recordingWarning.visibility = GONE
+    }
     private val cancelKey = FadeFrame()
     private val cancelIcon = icon(R.drawable.ic_cancel)
     private val hexKey = FadeFrame(fades = !look.flat)
@@ -166,7 +172,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             paintOtpPill()
             setOnClickListener {
                 val otp = ime.clipboardStore.activeOtp()
-                if (otp != null && !ime.engine.secure) {
+                if (otp != null && !ime.isClipboardRestricted) {
                     ime.engine.commitMediaText(otp.code)
                     ime.clipboardStore.dismissOtp()
                 }
@@ -214,6 +220,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
                 setOnLongClickListener {
                     val word = offered[i] ?: return@setOnLongClickListener false
                     if (offeredKinds[i] == Suggestion.Kind.Typed) return@setOnLongClickListener false
+                    if (!ime.engine.canLearnPersonal || ime.editorIncognito) return@setOnLongClickListener false
                     val lang = ime.layoutLanguage.layoutCode
                     ime.learned.demoteWord(lang, word, penalty = 5)
                     showNotice(context.getString(R.string.strip_word_forgotten, word))
@@ -307,6 +314,18 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             }
             well.addView(busy, LayoutParams(-1, -1))
         } else well.addView(scope, LayoutParams(-1, -1).apply { marginStart = dp(10); marginEnd = dp(10) })
+        recordingWarning.apply {
+            useInter(600); textSize = 12f * glyphScale; includeFontPadding = false
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
+            setPadding(dp(10), dp(3), dp(10), dp(3))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = GONE
+            paintRecordingWarning()
+        }
+        well.addView(
+            recordingWarning,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER),
+        )
         val wellStart = side + px(KeyboardMetrics.GAP / 2)
         addView(well, LayoutParams(-1, pill, Gravity.CENTER_VERTICAL).apply {
             marginStart = wellStart; marginEnd = side + hexWidth + cancelWidth - (cancelWidth - pill) / 2 + dp(6)
@@ -443,12 +462,25 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         postDelayed(clearNotice, NOTICE_DURATION_MS)
     }
 
+    fun showRecordingWarning(text: String) {
+        if (!recording) {
+            showNotice(text)
+            return
+        }
+        removeCallbacks(clearRecordingWarning)
+        recordingWarningText = text
+        recordingWarning.text = text
+        recordingWarning.visibility = VISIBLE
+        postDelayed(clearRecordingWarning, RECORDING_WARNING_DURATION_MS)
+    }
+
     fun applyLook() {
         statusText.setTextColor(quiet)
         look.shadowed(statusText)
         paintOtpPill()
         paintActionChip()
         paintLiveChip()
+        paintRecordingWarning()
         buildPostDictationBar()
         applyEmojiTypeface()
         aiKeyText.setTextColor(if (host.aiBarOpen) look.accent else ink)
@@ -522,7 +554,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             null
         }
         val otp = if (idle && !choosing && banner == null && notice == null && undo == null && rescue == null &&
-            postDictation == null && (!hasAnySlot || onlyNextSlots) && !ime.engine.secure
+            postDictation == null && (!hasAnySlot || onlyNextSlots) && !ime.isClipboardRestricted
         ) {
             ime.clipboardStore.activeOtp()
         } else {
@@ -633,6 +665,11 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             else -> R.string.keyboard_recording
         })
         if (idle || phase == SpeechPhase.Opening) scope.clear()
+        if (idle && recordingWarningText != null) {
+            removeCallbacks(clearRecordingWarning)
+            recordingWarningText = null
+            recordingWarning.visibility = GONE
+        }
     }
 
     /** The flat themes: the motion model takes the phase and the loop starts if anything has to move. */
@@ -657,6 +694,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         Choreographer.getInstance().removeFrameCallback(frame); running = false; lastFrame = 0L
         removeCallbacks(hold); reveal?.cancel(); reveal = null
         removeCallbacks(clearNotice)
+        removeCallbacks(clearRecordingWarning)
         super.onDetachedFromWindow()
     }
 
@@ -788,6 +826,18 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         }
     }
 
+    private fun paintRecordingWarning() {
+        recordingWarning.setTextColor(look.active)
+        look.shadowed(recordingWarning)
+        val fill = if (look.flat) withAlpha(look.panel, 0xE6) else look.key
+        recordingWarning.background = GradientDrawable().apply {
+            cornerRadius = px(12f * fit.strip).toFloat()
+            setColor(fill)
+            setStroke(maxOf(1, dp(1)), look.accent)
+        }
+        recordingWarning.elevation = dp(2).toFloat()
+    }
+
     private fun withAlpha(color: Int, alpha: Int): Int =
         (color and 0x00FFFFFF) or (alpha.coerceIn(0, 255) shl 24)
 
@@ -806,5 +856,6 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
 
     private companion object {
         const val NOTICE_DURATION_MS = 2_800L
+        const val RECORDING_WARNING_DURATION_MS = 3_500L
     }
 }
