@@ -469,4 +469,97 @@ class FlagshipIntegrationTest {
         assertEquals("hola", target.buffer.toString())
         assertTrue("Failed type commit must clear strip instead of showing predictions", shown.isEmpty())
     }
+
+    @Test fun spaceAndDeleteSelectionNotifyTextActivityWhenMutating() {
+        val learned = LearnedModel(File(temp.root, "learned_activity.bin"))
+        val snippets = SnippetStore(File(temp.root, "snippets_activity.tsv"))
+        val target = EditorFakeTarget("hola")
+        var activityCount = 0
+        val engine = buildEngine(
+            target = target,
+            learned = learned,
+            snippetStore = snippets,
+            onTextActivity = { activityCount++ },
+        ) {}
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            initialSelStart = target.buffer.length
+            initialSelEnd = target.buffer.length
+        })
+        engine.configureTyping()
+
+        engine.space()
+        assertEquals("hola ", target.buffer.toString())
+        assertEquals(1, activityCount)
+
+        target.commitResult = false
+        engine.space()
+        assertEquals("Failed space must not notify text activity", 1, activityCount)
+
+        target.commitResult = true
+        target.buffer.append("uno dos")
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            initialSelStart = target.buffer.length
+            initialSelEnd = target.buffer.length
+        })
+        engine.configureTyping()
+        activityCount = 0
+        engine.deleteSlide()?.select(2)
+        engine.deleteSelection()
+        assertEquals(1, activityCount)
+    }
+
+    @Test fun clipboardSnippetExpansionBlockedInIncognitoAndSensitiveEditors() {
+        val learned = LearnedModel(File(temp.root, "learned_clip_block.bin"))
+        val snippets = SnippetStore(File(temp.root, "snippets_clip_block.tsv"))
+        snippets.put("cp", "VAL:{clipboard}", "Clip")
+
+        val target = EditorFakeTarget("test ")
+        val engine = KeyboardEngine(
+            target = target,
+            feedback = EmailSuggestionsTest.FakeConfig(learnFromTyping = false),
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(EmailSuggestionsTest.model(it)) },
+            clock = { 1000L },
+            learned = learned,
+            snippetStore = snippets,
+            clipboardText = { "SECRET-TOKEN" },
+        )
+        engine.surface = object : KeyboardSurface {
+            override fun showPage(page: KeyboardPage) {}
+            override fun suggestions(slots: List<Suggestion>) {}
+        }
+
+        // Normal field expands {clipboard}.
+        engine.startInput(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT })
+        engine.configureTyping()
+        for (c in ";cp") engine.type(c.toString())
+        engine.pickSuggestion("VAL:{clipboard}")
+        assertEquals("test VAL:SECRET-TOKEN", target.buffer.toString())
+
+        // Incognito field blocks {clipboard}.
+        target.buffer.setLength(0)
+        target.buffer.append("inc ")
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        })
+        engine.configureTyping()
+        for (c in ";cp") engine.type(c.toString())
+        engine.pickSuggestion("VAL:{clipboard}")
+        assertEquals("inc VAL:", target.buffer.toString())
+
+        // Sensitive editor (OTP) blocks {clipboard}.
+        target.buffer.setLength(0)
+        target.buffer.append("otp ")
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            hintText = "Código OTP"
+        })
+        engine.configureTyping()
+        for (c in ";cp") engine.type(c.toString())
+        engine.pickSuggestion("VAL:{clipboard}")
+        assertEquals("otp VAL:", target.buffer.toString())
+    }
 }

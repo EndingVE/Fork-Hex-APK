@@ -517,4 +517,236 @@ class WritingErgonomicsTest {
         })
         assertTrue(engine.allowCloudRewrite)
     }
+
+    @Test fun asyncUpdateSelectionMatchingExpectedCaretDoesNotFireTextActivity() {
+        var activityCount = 0
+        val target = BufferTarget("Hola")
+        val engine = KeyboardEngine(
+            target = target,
+            feedback = TrackConfig(),
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(model(it)) },
+            clock = { 1000L },
+            onTextActivity = { activityCount++ },
+        )
+        engine.surface = object : KeyboardSurface {
+            override fun showPage(page: KeyboardPage) {}
+            override fun suggestions(slots: List<Suggestion>) {}
+        }
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            initialSelStart = target.buf.length
+            initialSelEnd = target.buf.length
+        })
+        engine.configureTyping()
+
+        // insertDictation returns exact inserted string with leading space and continuing case.
+        val inserted = engine.insertDictation("Mundo", "es", aiUsedBeforeCursor = true)
+        assertEquals(" Mundo", inserted)
+        assertEquals("Hola Mundo", target.buf.toString())
+        assertEquals(0, activityCount)
+
+        // Matching async selection IPC must NOT fire onTextActivity.
+        engine.updateSelection(4, 4, target.buf.length, target.buf.length)
+        assertEquals(0, activityCount)
+
+        // Non-matching selection IPC MUST fire onTextActivity.
+        engine.updateSelection(target.buf.length, target.buf.length, 2, 2)
+        assertEquals(1, activityCount)
+
+        // Restore cursor and test applyAiTextReplacement + undoAiTextReplacement.
+        target.setSelection(target.buf.length, target.buf.length)
+        engine.updateSelection(2, 2, target.buf.length, target.buf.length)
+        activityCount = 0
+
+        val extracted = engine.extractAiTarget()!!
+        val oldLen = target.buf.length
+        assertTrue(engine.applyAiTextReplacement(extracted, "Hola universo"))
+        val newLen = target.buf.length
+        engine.updateSelection(oldLen, oldLen, newLen, newLen)
+        assertEquals("Matching selection after applyAiTextReplacement must not fire activity", 0, activityCount)
+
+        assertTrue(
+            engine.undoAiTextReplacement(
+                TextRewriteController.UndoSnapshot(
+                    originalText = extracted.text,
+                    replacedText = "Hola universo",
+                    leadingWhitespace = extracted.leadingWhitespace,
+                    trailingWhitespace = extracted.trailingWhitespace,
+                    isSelection = false,
+                ),
+            ),
+        )
+        engine.updateSelection(newLen, newLen, target.buf.length, target.buf.length)
+        assertEquals("Matching selection after undoAiTextReplacement must not fire activity", 0, activityCount)
+
+        // Failed commit returns empty string.
+        target.failCommit = true
+        assertEquals("", engine.insertDictation("nope", "es", aiUsedBeforeCursor = true))
+    }
+
+    @Test fun nestedWithOwnMutationPreventsActivityDuringSnippetCursorMove() {
+        var activityCount = 0
+        val snippets = SnippetStore(File(temp.root, "snippets_nested.tsv"))
+        snippets.put("tag", "<a>{cursor}</a>", "Tag")
+        lateinit var engine: KeyboardEngine
+        val target = object : KeyboardTextTarget {
+            val buf = StringBuilder("hi ")
+            var selStart = buf.length
+            var selEnd = buf.length
+            override val connected = true
+            override fun before(length: Int) = buf.substring((selStart - length).coerceAtLeast(0), selStart)
+            override fun after(length: Int) = buf.substring(selEnd, (selEnd + length).coerceAtMost(buf.length))
+            override fun selected() = if (selStart == selEnd) "" else buf.substring(selStart, selEnd)
+            override fun capsMode(mask: Int) = 0
+            override fun commit(text: String): Boolean {
+                buf.replace(selStart, selEnd, text)
+                val c = selStart + text.length
+                selStart = c
+                selEnd = c
+                return true
+            }
+            override fun deleteBefore(length: Int): Boolean {
+                val from = (selStart - length).coerceAtLeast(0)
+                buf.delete(from, selStart)
+                selStart = from
+                selEnd = from
+                return true
+            }
+            override fun deleteCodePointsBefore(count: Int) = deleteBefore(count)
+            override fun beginBatch() {}
+            override fun endBatch() {}
+            override fun setSelection(start: Int, end: Int): Boolean {
+                val oldS = selStart
+                val oldE = selEnd
+                selStart = start.coerceIn(0, buf.length)
+                selEnd = end.coerceIn(0, buf.length)
+                // Simulate synchronous selection callback inside expandSnippet's outer withOwnMutation.
+                engine.updateSelection(oldS, oldE, selStart, selEnd)
+                return true
+            }
+            override fun performEditorAction(id: Int) = true
+            override fun defaultEditorAction() = true
+            override fun sendKey(code: Int) {}
+        }
+        engine = KeyboardEngine(
+            target = target,
+            feedback = TrackConfig(),
+            layoutLanguage = { Spoken.English },
+            loadDecoder = { SpatialDecoder(model(it)) },
+            clock = { 1000L },
+            snippetStore = snippets,
+            autoExpandSnippets = { true },
+            onTextActivity = { activityCount++ },
+        )
+        engine.surface = object : KeyboardSurface {
+            override fun showPage(page: KeyboardPage) {}
+            override fun suggestions(slots: List<Suggestion>) {}
+        }
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            initialSelStart = target.buf.length
+            initialSelEnd = target.buf.length
+        })
+        engine.configureTyping()
+
+        for (c in ";tag") engine.type(c.toString())
+        assertEquals("hi <a></a>", run {
+            activityCount = 0
+            engine.space()
+            target.buf.toString()
+        })
+        assertEquals("</a>", target.after(4))
+        // Exactly 1 notification from space()'s outer commit, NOT 2 from setSelection inside nested withOwnMutation.
+        assertEquals(1, activityCount)
+    }
+
+    @Test fun insertDictationReturnsExactCommittedStringWithContinuingAndSpaces() {
+        val target = BufferTarget("Yo digo")
+        val engine = KeyboardEngine(
+            target = target,
+            feedback = TrackConfig(),
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(model(it)) },
+            clock = { 1000L },
+        )
+        engine.surface = object : KeyboardSurface {
+            override fun showPage(page: KeyboardPage) {}
+            override fun suggestions(slots: List<Suggestion>) {}
+        }
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            initialSelStart = target.buf.length
+            initialSelEnd = target.buf.length
+        })
+        engine.configureTyping()
+
+        // Mid-sentence after word without trailing space -> leading space + continuing lowercasing if known.
+        val exact = engine.insertDictation("Que bueno", "es", aiUsedBeforeCursor = false)
+        assertTrue("Expected leading space in '$exact'", exact.startsWith(" "))
+        assertTrue("Buffer must end with exact returned string '$exact'", target.buf.toString().endsWith(exact))
+        assertEquals("Yo digo$exact", target.buf.toString())
+
+        // Insert between adjacent letters -> both leading and trailing spaces preserved in returned exact string.
+        val midTarget = BufferTarget("holamundo", initialSelStart = 4, initialSelEnd = 4)
+        val midEngine = KeyboardEngine(
+            target = midTarget,
+            feedback = TrackConfig(),
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(model(it)) },
+            clock = { 1000L },
+        )
+        midEngine.surface = object : KeyboardSurface {
+            override fun showPage(page: KeyboardPage) {}
+            override fun suggestions(slots: List<Suggestion>) {}
+        }
+        midEngine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            initialSelStart = 4
+            initialSelEnd = 4
+        })
+        midEngine.configureTyping()
+
+        val midExact = midEngine.insertDictation("buen", "es", aiUsedBeforeCursor = true)
+        assertEquals(" buen ", midExact)
+        assertEquals("hola buen mundo", midTarget.buf.toString())
+    }
+
+    @Test fun replaceAndUndoLastDictationSyncExpectedCaretAndUndoStack() {
+        var activityCount = 0
+        val target = BufferTarget("Hola")
+        val engine = KeyboardEngine(
+            target = target,
+            feedback = TrackConfig(),
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(model(it)) },
+            clock = { 1000L },
+            onTextActivity = { activityCount++ },
+        )
+        engine.surface = object : KeyboardSurface {
+            override fun showPage(page: KeyboardPage) {}
+            override fun suggestions(slots: List<Suggestion>) {}
+        }
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            initialSelStart = target.buf.length
+            initialSelEnd = target.buf.length
+        })
+        engine.configureTyping()
+
+        val exact = engine.insertDictation("Mundo", "es", aiUsedBeforeCursor = true)
+        assertEquals(" Mundo", exact)
+        assertEquals(1, engine.undoStack.size)
+
+        assertTrue(engine.replaceLastDictation(exact, " planeta"))
+        assertEquals("Hola planeta", target.buf.toString())
+        engine.updateSelection(10, 10, target.buf.length, target.buf.length)
+        assertEquals(0, activityCount)
+
+        assertTrue(engine.undoLastDictation(" planeta"))
+        assertEquals("Hola", target.buf.toString())
+        assertEquals("Matching UndoKind.Dictation entry must be popped", 0, engine.undoStack.size)
+        engine.updateSelection(12, 12, target.buf.length, target.buf.length)
+        assertEquals(0, activityCount)
+    }
 }

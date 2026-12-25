@@ -410,6 +410,14 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
         clipboardSearchBuffer.clear()
         paintClipboardSearchBar("")
         clipboardSearchRow.visibility = VISIBLE
+        mediaPanel.layoutParams?.let { lp ->
+            val targetH = keys.searchPanelHeight()
+            if (lp.height != targetH) {
+                lp.height = targetH
+                mediaPanel.layoutParams = lp
+                mediaPanel.requestLayout()
+            }
+        }
         ime.engine.setSearchTarget(clipboardSearchBuffer)
         keys.visibility = VISIBLE
     }
@@ -418,6 +426,14 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
         if (!clipboardSearchOpen) return
         clipboardSearchOpen = false
         clipboardSearchRow.visibility = GONE
+        mediaPanel.layoutParams?.let { lp ->
+            val targetH = keys.fullPanelHeight(strip.stripHeight)
+            if (lp.height != targetH) {
+                lp.height = targetH
+                mediaPanel.layoutParams = lp
+                mediaPanel.requestLayout()
+            }
+        }
         ime.engine.clearSearchTarget(reconfigure = false)
         if (mediaOpen) {
             keys.visibility = GONE
@@ -432,10 +448,9 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
         }.take(12)
         val trigger = if (rawSlug.length >= 2) rawSlug else "clip${System.currentTimeMillis() % 1000}"
         val saved = ime.snippetStore.upsertQuickSnippet(trigger, cleaned, words.take(3).joinToString(" "))
-        showNotice(
-            if (saved) context.getString(R.string.ai_saved_snippet_notice, trigger)
-            else context.getString(R.string.ai_saved_snippet_failed),
-        )
+        val msg = if (saved) context.getString(R.string.ai_saved_snippet_notice, trigger)
+        else context.getString(R.string.ai_saved_snippet_failed)
+        if (mediaOpen) mediaPanel.showPanelNotice(msg) else showNotice(msg)
     }
 
     private fun openCustomPrompt() {
@@ -535,7 +550,15 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
             ime.textRewriteController.cancel()
         }
         aiTextBar.onRetryClick = {
-            lastAiAction?.let { runAiRewrite(it) } ?: ime.textRewriteController.cancel()
+            val previewMode = AiPreviewMode.fromId(ime.preferences.aiPreviewMode)
+            val retried = ime.textRewriteController.reroll(previewModeOverride = previewMode) { replacement, extracted ->
+                ime.engine.applyAiTextReplacement(extracted, replacement).also { applied ->
+                    if (!applied) showNotice(context.getString(R.string.keyboard_ai_modified_cancelled))
+                }
+            }
+            if (!retried) {
+                lastAiAction?.let { runAiRewrite(it) } ?: ime.textRewriteController.cancel()
+            }
         }
         aiTextBar.onCloseClick = {
             closeAiBar()
@@ -565,7 +588,10 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
         }
         lastAiAction = action
         val previewMode = AiPreviewMode.fromId(ime.preferences.aiPreviewMode)
-        val clipboardHint = if (action == TextAiAction.SmartReply && !ime.engine.secure) {
+        val clipboardHint = if (action == TextAiAction.SmartReply &&
+            ime.preferences.aiShareEditorContext &&
+            !ime.isClipboardRestricted
+        ) {
             ime.clipboardStore.recents().firstOrNull()?.text
         } else {
             null
@@ -598,7 +624,17 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
 
     fun runPostDictationOriginal() {
         val d = ime.activeLastDictation() ?: return
-        val targetText = if (d.rawAsr.isNotEmpty() && d.rawAsr != d.insertedText) d.rawAsr else d.formattedLocal
+        val leadingWs = d.insertedText.takeWhile(Char::isWhitespace)
+        val trailingWs = if (leadingWs.length < d.insertedText.length) {
+            d.insertedText.takeLastWhile(Char::isWhitespace)
+        } else {
+            ""
+        }
+        val coreInserted = d.insertedText.trim()
+        val rawCore = d.rawAsr.trim()
+        val localCore = d.formattedLocal.trim()
+        val targetCore = if (rawCore.isNotEmpty() && rawCore != coreInserted) rawCore else localCore
+        val targetText = if (targetCore.isNotEmpty()) leadingWs + targetCore + trailingWs else ""
         if (targetText.isNotEmpty() && targetText != d.insertedText) {
             ime.replaceLastDictation(targetText)
         } else {
@@ -732,9 +768,11 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
     override fun undoChip(chip: UndoChip?) = strip.undoChip(chip)
 
     fun showNotice(text: String) = strip.showNotice(text)
+    fun showRecordingWarning(text: String) = strip.showRecordingWarning(text)
     fun showGestureBanner(text: String?) = strip.showGestureBanner(text)
     fun refreshStrip() = strip.update()
     fun refreshKeyHints() = keys.refreshKeyHints()
+    internal fun refreshSpace() = keys.refreshSpace()
 
     fun refreshClipboard() {
         mediaPanel.refreshClipboard()
