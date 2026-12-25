@@ -254,7 +254,7 @@ class InsertionTest {
             "Zero, one, two, three.", "Twenty one two three.", "One. Two. Three.", "Test. 1. 2. 3.", "Room 123 is free.",
             "Test 123 passed.", "This is a test. 123 people came.", "Test 132.", "Counting 1234", "Call 1-2-3 now.",
         )) assertEquals(heard, SpokenCleanup.counts(heard, "en-US"))
-        assertEquals("Prueba uno, dos, tres.", SpokenCleanup.counts("Prueba uno, dos, tres.", "es"))
+        assertEquals("Prueba 1, 2, 3.", SpokenCleanup.counts("Prueba uno, dos, tres.", "es"))
     }
     @Test fun symbolsAndCountsRunInLocalFormatting() {
         assertEquals("Mail it to john@gmail.com.", pipeline("mail it to John at the rate Gmail dot com", LocalFormat.Prose))

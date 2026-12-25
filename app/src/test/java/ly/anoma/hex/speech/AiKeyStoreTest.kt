@@ -26,14 +26,33 @@ class AiKeyStoreTest {
         assertNull(AndroidApiKeyStore.cachedPlaintext("ciphertext"))
     }
 
-    @Test fun cachedPlaintextUsesIdleTtlAndExpiresWhenUnused() {
+    @Test fun cachedPlaintextUsesAbsoluteTtlAndDoesNotExtendOnRead() {
         val t0 = 10_000L
         val ttl = AndroidApiKeyStore.CACHE_TTL_MS
         AndroidApiKeyStore.cachePlaintext("ciphertext", "secret", nowMs = t0)
         assertEquals("secret", AndroidApiKeyStore.cachedPlaintext("ciphertext", nowMs = t0 + ttl - 1_000L))
-        // Accessing refreshed the idle timestamp, so t0 + ttl is still valid.
-        assertEquals("secret", AndroidApiKeyStore.cachedPlaintext("ciphertext", nowMs = t0 + ttl + 1_000L))
-        // Staying idle for a full TTL from the last read evicts it.
-        assertNull(AndroidApiKeyStore.cachedPlaintext("ciphertext", nowMs = t0 + 2 * ttl + 1_000L))
+        // Reading must NOT refresh cachedAtMs; once the absolute TTL elapses, the cache expires.
+        assertNull(AndroidApiKeyStore.cachedPlaintext("ciphertext", nowMs = t0 + ttl))
+        assertNull(AndroidApiKeyStore.cachedPlaintext("ciphertext", nowMs = t0 + ttl + 1_000L))
+    }
+
+    @Test fun apiKeyStoreDefaultReadDetailedMapsPresentAndMissingValues() {
+        val present = object : ApiKeyStore {
+            override fun read(): String? = "sk-123"
+            override fun write(key: String?) {}
+            override fun hasKey(): Boolean = true
+            override fun maskedPreview(): String? = "••••123"
+        }
+        assertEquals(KeyReadResult.Ok("sk-123"), present.readDetailed())
+
+        val missing = object : ApiKeyStore {
+            override fun read(): String? = null
+            override fun write(key: String?) {}
+            override fun hasKey(): Boolean = false
+            override fun maskedPreview(): String? = null
+        }
+        assertEquals(KeyReadResult.Missing, missing.readDetailed())
+        assertEquals(KeyReadResult.Locked, KeyReadResult.Locked)
+        assertEquals(KeyReadResult.Invalidated, KeyReadResult.Invalidated)
     }
 }

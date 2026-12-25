@@ -9,12 +9,19 @@ internal object WhisperPromptBuilder {
 
     fun build(options: SpeechOptions): String? {
         val parts = ArrayList<String>(3)
-        if (!options.translate && options.spoken == DictationLanguage.Spanish) parts += SPANISH_SEED
+        if (!options.translate && options.spoken == DictationLanguage.Spanish &&
+            options.editorContext != AiEditorContext.SingleLine
+        ) {
+            parts += SPANISH_SEED
+        }
 
         val vocabulary = boundedVocabulary(options.vocabulary, options.learnedTerms)
         if (vocabulary.isNotEmpty()) parts += "Términos: $vocabulary"
 
-        val context = options.localBeforeCursor?.let { EditorContextSanitizer.tailAtWordBoundary(it, MAX_CONTEXT_CHARS) }.orEmpty()
+        val context = options.localBeforeCursor
+            ?.let { EditorContextSanitizer.sanitizeBeforeCursor(it) }
+            ?.let { EditorContextSanitizer.tailAtWordBoundary(it, MAX_CONTEXT_CHARS) }
+            .orEmpty()
         if (context.isNotBlank()) parts += context
 
         return parts.joinToString(" ")

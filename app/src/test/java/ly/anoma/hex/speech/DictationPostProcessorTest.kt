@@ -251,4 +251,44 @@ class DictationPostProcessorTest {
         assertEquals("Yes.", SpokenText.style("um, yes", LocalFormat.Prose, "en", alreadyCleaned = false))
     }
 
+    @Test fun finishRewrittenLowercasesBeforeRestoringExactVocabularyWithoutAliases() {
+        val opts = opts(lowercase = true, vocabulary = listOf("OpenCode")).copy(
+            aliases = mapOf("anoma" to "AnomaRenamed"),
+        )
+        assertEquals("hola OpenCode y anoma.", SpokenText.finishRewritten("Hola opencode y anoma.", opts))
+    }
+
+    @Test fun continuingSentenceSkipsLeadingSpanishInvertedPunctuation() {
+        assertEquals("¿cómo estás?", SpokenText.continuingSentence("¿Cómo estás?") { it == "cómo" })
+        assertEquals("¡hola!", SpokenText.continuingSentence("¡Hola!") { it == "hola" })
+    }
+
+    @Test fun spanishNotesCleanupListsAndPunctuationSupportAddedCommands() {
+        assertEquals(
+            "Tareas:\n- [ ] Comprar leche\n- [ ] Llamar a Ana",
+            SpokenText.style("Tareas:\n- y luego comprar leche.\n- además llamar a Ana.", LocalFormat.Notes, "es", alreadyCleaned = true),
+        )
+        assertEquals("juan@gmail.com", SpokenCleanup.symbols("juan arroba gmail punto com", "es"))
+        assertEquals("Prueba 1, 2, 3.", SpokenCleanup.counts("Prueba uno, dos, tres.", "es"))
+        assertEquals("Yo quiero ir", SpokenCleanup.clean("Yo yo quiero ir", "es"))
+        assertEquals("nos vemos el 14, no no, el 15", SpokenCleanup.clean("nos vemos el 14, no no, el 15", "es"))
+
+        assertEquals("lista:\n1. Pan\n2. Leche", SpokenLists.format("lista, punto uno pan. punto dos leche", "es"))
+        assertEquals("lista:\n- Pan\n- Leche", SpokenLists.format("lista, punto pan. punto leche", "es"))
+        assertEquals("lista:\n- Pan\n- Leche", SpokenLists.format("lista ítem pan ítem leche", "es"))
+        assertEquals("lista:\n- Pan\n- Leche", SpokenLists.format("lista bullet pan bullet leche", "es"))
+        assertEquals("lista:\n- Pan\n- Leche", SpokenLists.format("lista, guion medio pan. guion medio leche", "es"))
+        assertEquals("punto y coma y punto clave", SpokenLists.format("punto y coma y punto clave", "es"))
+
+        assertEquals("hola — mundo", SpokenPunctuation.format("hola raya mundo", "es"))
+        assertEquals("hola — mundo", SpokenPunctuation.format("hola guion largo mundo", "es"))
+        assertEquals("pre-pago", SpokenPunctuation.format("pre guion pago", "es"))
+        assertEquals("[nota]", SpokenPunctuation.format("abrir corchete nota cerrar corchete", "es"))
+        assertEquals("entrada/salida", SpokenPunctuation.format("entrada barra diagonal salida", "es"))
+        assertEquals("$50 €20 10%", SpokenPunctuation.format("signo de dólar 50 signo de euro 20 10 por ciento", "es"))
+        assertEquals("«hola»", SpokenPunctuation.format("abrir comillas angulares hola cerrar comillas angulares", "es"))
+        assertEquals("¡genial!", SpokenPunctuation.format("abrir admiración genial cerrar admiración", "es"))
+        assertEquals("Dijo “hola\nmundo”.", SpokenPunctuation.format("Dijo comillas hola\nmundo comillas.", "es"))
+    }
+
 }

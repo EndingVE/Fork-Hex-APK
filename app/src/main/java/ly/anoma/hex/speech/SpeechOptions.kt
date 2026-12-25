@@ -57,7 +57,9 @@ internal data class SpeechOptions(val spoken: DictationLanguage,
                                    val fieldLabel: String? = null,
                                    val aliases: Map<String, String> = emptyMap(),
                                    val learnedTerms: List<String> = emptyList(),
-                                   val styleProfile: String = "")
+                                   val styleProfile: String = "",
+                                   val bilingualDictation: Boolean = false,
+                                   val speechModelSnapshot: SpeechModel? = null)
 internal class SpeechPreferences internal constructor(
     private val prefs: SharedPreferences,
     private val typing: SharedPreferences,
@@ -153,6 +155,22 @@ internal class SpeechPreferences internal constructor(
     var lastConsolidatedEventTs: Long
         get() = prefs.getLong("lastConsolidatedEventTs", 0L)
         set(value) { prefs.edit().putLong("lastConsolidatedEventTs", value).apply() }
+    var bilingualDictation: Boolean
+        get() = prefs.getBoolean("bilingualDictation", false)
+        set(value) { prefs.edit().putBoolean("bilingualDictation", value).apply() }
+    var vadAutoStopSec: Int
+        get() = prefs.getInt("vadAutoStopSec", 0).takeIf { it in VALID_VAD_AUTO_STOP_SECS } ?: 0
+        set(value) {
+            val clean = value.takeIf { it in VALID_VAD_AUTO_STOP_SECS } ?: 0
+            prefs.edit().putInt("vadAutoStopSec", clean).apply()
+        }
+    var aiPreviewMode: String
+        get() = prefs.getString("aiPreviewMode", DEFAULT_AI_PREVIEW_MODE)
+            ?.takeIf { it in VALID_AI_PREVIEW_MODES } ?: DEFAULT_AI_PREVIEW_MODE
+        set(value) {
+            val clean = value.takeIf { it in VALID_AI_PREVIEW_MODES } ?: DEFAULT_AI_PREVIEW_MODE
+            prefs.edit().putString("aiPreviewMode", clean).apply()
+        }
 
     fun saveApiKey(raw: String?) {
         val trimmed = raw?.trim().orEmpty()
@@ -208,6 +226,13 @@ internal class SpeechPreferences internal constructor(
             aliases = aliases,
             learnedTerms = learnedTerms,
             styleProfile = if (cloudContextAllowed) styleProfile else "",
+            bilingualDictation = bilingualDictation,
         )
+    }
+
+    companion object {
+        internal const val DEFAULT_AI_PREVIEW_MODE = "smart"
+        internal val VALID_AI_PREVIEW_MODES = setOf("smart", "always", "direct")
+        internal val VALID_VAD_AUTO_STOP_SECS = setOf(0, 2, 3, 4)
     }
 }

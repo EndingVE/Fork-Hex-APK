@@ -106,4 +106,31 @@ class JsonLiteTest {
             assertTrue("Expected failure for: $bad", threw)
         }
     }
+
+    @Test fun extractDeltaParsesContentActivityFinishReasonAndErrorsInSinglePass() {
+        val content = JsonLite.extractDelta("""data: {"choices":[{"delta":{"content":"Hola"}}]}""")
+        assertEquals(JsonLite.SseDelta("Hola", hasActivity = true), content)
+
+        val reasoning = JsonLite.extractDelta("""{"choices":[{"delta":{"reasoning_content":"think"}}]}""")
+        assertEquals(JsonLite.SseDelta(null, hasActivity = true), reasoning)
+
+        val stop = JsonLite.extractDelta("""data: {"choices":[{"delta":{},"finish_reason":"stop"}]}""")
+        assertEquals(JsonLite.SseDelta(null, hasActivity = false, finishReason = "stop"), stop)
+
+        val length = JsonLite.extractDelta("""data: {"choices":[{"delta":{"content":"x"},"finish_reason":"length"}]}""")
+        assertEquals(JsonLite.SseDelta("x", hasActivity = true, finishReason = "length"), length)
+
+        val errObj = JsonLite.extractDelta("""data: {"error":{"message":"overloaded"}}""")
+        assertEquals("overloaded", errObj?.errorMessage)
+
+        val errStr = JsonLite.extractDelta("""{"error":"rate_limit"}""")
+        assertEquals("rate_limit", errStr?.errorMessage)
+
+        val emptyChoices = JsonLite.extractDelta("""{"id":"1","choices":[]}""")
+        assertEquals(JsonLite.SseDelta(null, hasActivity = false), emptyChoices)
+
+        assertNull(JsonLite.extractDelta("data: [DONE]"))
+        assertNull(JsonLite.extractDelta(""))
+        assertNull(JsonLite.extractDelta("{broken"))
+    }
 }
