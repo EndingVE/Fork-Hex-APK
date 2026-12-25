@@ -107,11 +107,11 @@ internal class SpeechMenu(
                             show(Page.AiPreset)
                         }
                     }
-                    if (ime.engine.allowCloudRewrite) {
-                        row(s(R.string.keyboard_menu_ai_bar), "", MenuIcon.Ai) {
-                            close()
-                            onOpenAiBar()
-                        }
+                }
+                if (ime.engine.allowCloudRewrite) {
+                    row(s(R.string.keyboard_menu_ai_bar), "", MenuIcon.Ai) {
+                        close()
+                        onOpenAiBar()
                     }
                 }
                 row(

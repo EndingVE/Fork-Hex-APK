@@ -142,6 +142,25 @@
     <string name="ai_bar_err_timeout">Timed out</string>
     <string name="ai_bar_err_network">No connection</string>
 
+    <!-- Wave C1 strip, post-dictation, custom prompt, and ergonomics -->
+    <string name="strip_undo_words">Undo (%1$d words)</string>
+    <string name="strip_undo_word">Undo (1 word)</string>
+    <string name="strip_delete_slide">Delete: %1$d words</string>
+    <string name="strip_delete_slide_one">Delete: 1 word</string>
+    <string name="strip_cursor_mode">‹ Cursor ›</string>
+    <string name="strip_reinsert_dictation">Reinsert</string>
+    <string name="strip_post_original">Original</string>
+    <string name="strip_post_formal">Formal</string>
+    <string name="strip_post_list">List</string>
+    <string name="strip_post_undo">Undo</string>
+    <string name="strip_word_forgotten">Forgot “%1$s”</string>
+    <string name="keyboard_dictation_near_limit">10 seconds left</string>
+    <string name="keyboard_ai_missing_key_notice">Add an OpenCode Go API key in Settings</string>
+    <string name="ai_custom_prompt_hint">Instruction for AI…</string>
+    <string name="ai_custom_prompt_empty">Type an instruction first</string>
+    <string name="ai_saved_snippet_notice">Saved as snippet ;%1$s</string>
+    <string name="ai_saved_snippet_failed">Could not save snippet</string>
+
     <!-- Hex's settings › Keyboard. -->
     <string name="settings_auto_capitalisation">Auto-capitalisation</string>
     <string name="settings_auto_capitalisation_detail">Capitalise the start of sentences</string>
