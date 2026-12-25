@@ -151,4 +151,32 @@ class SpanishFixesTest {
                 dec.replace?.contains('ñ') == true)
         }
     }
+
+    @Test fun bilingualLoanwordAccentsResolveToSpanishWithoutHijackingEnglishRegion() {
+        val es = esModel()
+        val en = TypingModel.file(File("src/main/assets/typing/en.hextm"), "en")
+        val g = esGrid()
+        val w = TypingWord(SpatialDecoder(es), spatial = true, secondaryDecoder = SpatialDecoder(en))
+
+        for (raw in listOf("proximo", "tenia", "ultimo", "ademas", "pagina", "musica")) {
+            w.langPrior = 0.0
+            w.reset("el ")
+            for (c in raw) {
+                val pt = g.centres.getValue(c)
+                w.letter(c.toString(), pt.x, pt.y, g)
+            }
+            val fix = w.finish(' ')
+            assertEquals("Expected Spanish accent for '$raw'", spanishFixes[raw], fix?.replacement)
+            assertEquals("es", fix?.language)
+        }
+
+        // High-frequency English "region" stays unaccented after "the ".
+        w.langPrior = -0.6
+        w.reset("The ")
+        for (c in "region") {
+            val pt = g.centres.getValue(c)
+            w.letter(c.toString(), pt.x, pt.y, g)
+        }
+        assertNull("English 'region' must not be turned into 'región'", w.finish(' '))
+    }
 }

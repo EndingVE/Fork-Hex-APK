@@ -42,6 +42,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ly.anoma.hex.speech.ConsolidationStatus
+import ly.anoma.hex.speech.EditorContextSanitizer
 import ly.anoma.hex.speech.LearningConsolidator
 import ly.anoma.hex.speech.OpenCodeGoRewriter
 import ly.anoma.hex.speech.SpeechPreferences
@@ -362,10 +363,10 @@ internal fun LearningPage(
                         enabled = wordDraft.isNotBlank(),
                     ) {
                         val clean = wordDraft.trim()
-                        if (LearnedModel.isBlockedToken(clean)) {
+                        if (LearnedModel.isBlockedToken(clean) || EditorContextSanitizer.containsSensitive(clean)) {
                             addStatus = context.getString(R.string.learning_add_word_invalid)
                         } else {
-                            learned.recordWord(selectedLang, clean, weight = 2)
+                            learned.recordWord(selectedLang, clean, weight = 2, clearDemotion = true)
                             learned.flushAsync()
                             learningRevision++
                             wordDraft = ""

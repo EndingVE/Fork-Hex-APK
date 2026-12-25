@@ -229,4 +229,49 @@ class BilingualTypingTest {
         assertEquals(3, preds.size)
         assertTrue("Expected learned bigram 'mañana' in $preds", preds.any { it.equals("mañana", ignoreCase = true) })
     }
+
+    @Test fun spanishStaticFixesBeatRareEnglishLoanwordsWhilePreservingCommonEnglishRegion() {
+        val es = model("es")
+        val en = model("en")
+        val g = grid("es")
+        val word = TypingWord(SpatialDecoder(es), spatial = true, secondaryDecoder = SpatialDecoder(en))
+
+        assertEquals("El próximo deploy será el viernes ", word.typeSentence(g, "El proximo deploy sera el viernes "))
+        assertEquals("es", word.lastWinningLanguage)
+
+        word.langPrior = 0.0
+        for ((typed, expected) in listOf(
+            "tenia" to "tenía",
+            "ultimo" to "último",
+            "ademas" to "además",
+            "pagina" to "página",
+            "musica" to "música",
+        )) {
+            word.reset("el ")
+            for (c in typed) {
+                val pt = g.centres.getValue(c)
+                word.letter(c.toString(), pt.x, pt.y, g)
+            }
+            val fix = word.finish(' ')
+            assertNotNull("Expected Spanish fix for '$typed'", fix)
+            assertEquals("Expected '$expected' for '$typed'", expected, fix!!.replacement)
+            assertEquals("Expected winning lang 'es' for '$typed'", "es", fix.language)
+        }
+
+        // Static fix updates langPrior toward Spanish ("tambien" -> "también").
+        word.langPrior = 0.0
+        word.reset("hola ")
+        for (c in "tambien") {
+            val pt = g.centres.getValue(c)
+            word.letter(c.toString(), pt.x, pt.y, g)
+        }
+        val tambienFix = word.finish(' ')
+        assertEquals("también", tambienFix?.replacement)
+        assertTrue("Expected langPrior > 0 after 'tambien' -> 'también', was ${word.langPrior}", word.langPrior > 0.0)
+
+        // Common English word "region" must stay unaccented in English context.
+        word.langPrior = 0.0
+        val regionResult = word.typeSentence(g, "The region deploy ")
+        assertEquals("The region deploy ", regionResult)
+    }
 }

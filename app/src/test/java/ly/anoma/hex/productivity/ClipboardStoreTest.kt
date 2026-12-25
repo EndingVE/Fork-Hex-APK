@@ -48,12 +48,13 @@ class ClipboardStoreTest {
         assertTrue(store.recents().isEmpty())
         assertNull(store.activeOtp())
 
-        // Regular text, emails, URLs, prose with "Bearer", and 20-digit bank account numbers are NOT rejected
+        // Regular text, emails, URLs, and 20-digit bank account numbers are NOT rejected.
+        // Note: "Bearer of good news" is rejected by EditorContextSanitizer.containsSensitive.
         store.recordText("0102-0123-45-1234567890")
         store.recordText("John.Doe12@example.com")
         store.recordText("https://example.com/Path123?a=1")
         store.recordText("Bearer of good news")
-        assertEquals(4, store.recents().size)
+        assertEquals(3, store.recents().size)
         assertTrue(store.recents().any { it.text == "0102-0123-45-1234567890" })
     }
 
@@ -247,8 +248,13 @@ class ClipboardStoreTest {
         assertFalse(results[1].pinned)
         assertEquals(3, store.search("  ").size)
 
-        // Alphanumeric OTP cannot be pinned
+        // Alphanumeric OTP labeled with "OTP" is rejected outright by EditorContextSanitizer.
         store.recordText("Tu código OTP es A7K9M2")
+        assertTrue(store.recents().none { it.text.contains("A7K9M2") })
+        assertTrue(store.pinned().none { it.text.contains("A7K9M2") })
+
+        // Alphanumeric OTP without "OTP" label enters recents but cannot be pinned.
+        store.recordText("Tu código de verificación es A7K9M2")
         val alphaOtp = store.recents().first { it.text.contains("A7K9M2") }
         store.pin(alphaOtp.id)
         assertFalse(store.pinned().any { it.id == alphaOtp.id })
@@ -270,5 +276,50 @@ class ClipboardStoreTest {
         assertTrue(ClipboardStore.writeAtomic(target, "UPDATED"))
         assertEquals("UPDATED", target.readText(Charsets.UTF_8))
         assertFalse(File(dir, "pinned_clips.tsv.tmp").exists())
+    }
+
+    @Test
+    fun blocksDelimitedSecretsEightCharPasswordsUserinfoUrlsAndRevalidatesOnPinAndLoad() {
+        val sensitiveSamples = listOf(
+            "[sk-live-1234567890abcdef]",
+            "{ghp_1234567890abcdef123456}",
+            "https://example.com?token=sk-1234567890abcdef&x=1",
+            "path/glpat-1234567890abcdef;end",
+            "P@ssw0rd",
+            "Abc12345",
+            "https://user:pass@example.com/resource",
+        )
+        for (sample in sensitiveSamples) {
+            assertTrue("Expected sensitive clip: $sample", ClipboardStore.isSensitiveClip(null, sample))
+        }
+        assertFalse(ClipboardStore.isSensitiveClip(null, "https://example.com/Path123?a=1"))
+        assertFalse(ClipboardStore.isSensitiveClip(null, "G-492018"))
+
+        // loadPinned() skips sensitive lines written directly to disk.
+        val file = File(temp.root, "pinned_reval.tsv")
+        file.writeText(
+            "HXCLIP\t1\n" +
+                "c_bad_1\t1000\t\tP@ssw0rd\n" +
+                "c_bad_2\t1001\t\thttps://user:pass@example.com\n" +
+                "c_ok_1\t1002\t\tOficina principal\n",
+            Charsets.UTF_8,
+        )
+        val store = ClipboardStore(file) { 2_000L }
+        assertTrue(store.awaitLoaded())
+        assertEquals(listOf("Oficina principal"), store.pinned().map { it.text })
+
+        // pin() re-validates sensitivity even if a sensitive entry is already inside recentsList.
+        val field = ClipboardStore::class.java.getDeclaredField("recentsList").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val recents = field.get(store) as MutableList<ClipboardEntry>
+        recents.add(ClipboardEntry("c_injected", "Abc12345", 2_000L, pinned = false, otpCode = null))
+        store.pin("c_injected")
+        assertFalse(store.pinned().any { it.id == "c_injected" })
+
+        // URI-only ClipData items must not trigger coerceToText (no content URI reads on main thread).
+        assertFalse(ClipboardStore.shouldCoerceItemToText(hasContext = true, hasHtmlText = false, hasUri = true))
+        assertTrue(ClipboardStore.shouldCoerceItemToText(hasContext = true, hasHtmlText = true, hasUri = true))
+        assertTrue(ClipboardStore.shouldCoerceItemToText(hasContext = true, hasHtmlText = false, hasUri = false))
+        assertFalse(ClipboardStore.shouldCoerceItemToText(hasContext = false, hasHtmlText = true, hasUri = false))
     }
 }

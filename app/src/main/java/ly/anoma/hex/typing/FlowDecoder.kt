@@ -53,7 +53,8 @@ internal class FlowDecoder(
     }
 
     fun confirmLanguage(language: String) {
-        if (secondaryModel == null) return
+        val sec = secondaryModel ?: return
+        if (sec.language == model.language) return
         val delta = if (language == model.language) 0.5 else -0.5
         langPrior = (langPrior + delta).coerceIn(-2.5, 2.5)
     }
@@ -103,7 +104,11 @@ internal class FlowDecoder(
                 if (out.size >= limit) break
             }
         }
-        lastWinningLanguage = out.firstOrNull()?.language ?: model.language
+        val winner = out.firstOrNull()
+        lastWinningLanguage = winner?.language?.ifEmpty { model.language } ?: model.language
+        if (winner != null && winner.language.isNotEmpty()) {
+            confirmLanguage(winner.language)
+        }
         return out
     }
 
