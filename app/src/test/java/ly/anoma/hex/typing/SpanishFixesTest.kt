@@ -178,5 +178,38 @@ class SpanishFixesTest {
             w.letter(c.toString(), pt.x, pt.y, g)
         }
         assertNull("English 'region' must not be turned into 'región'", w.finish(' '))
+
+        // Even with max Spanish inertia (+2.5), "the region" stays English while "la region"/"esta region" get accented.
+        w.langPrior = 2.5
+        w.reset("the ")
+        for (c in "region") {
+            val pt = g.centres.getValue(c)
+            w.letter(c.toString(), pt.x, pt.y, g)
+        }
+        assertNull("English 'the region' must stay unaccented even at langPrior=+2.5", w.finish(' '))
+        assertEquals("en", w.lastWinningLanguage)
+
+        for (prev in listOf("la ", "esta ")) {
+            w.langPrior = 2.5
+            w.reset(prev)
+            for (c in "region") {
+                val pt = g.centres.getValue(c)
+                w.letter(c.toString(), pt.x, pt.y, g)
+            }
+            assertEquals("región", w.finish(' ')?.replacement)
+        }
+    }
+
+    @Test fun aunAfterYSkipsAccentBeforeConcessiveFollowers() {
+        val model = esModel()
+        for (follower in listOf("cuando", "así", "asi", "con", "sin", "los", "las")) {
+            assertNull(
+                "Expected 'y aun $follower' to keep 'aun' unaccented",
+                ContextWords.choice(model, "aun", "y", follower, startsSentence = false, ending = ' '),
+            )
+        }
+        assertEquals("aún", ContextWords.choice(model, "aun", "y", null, startsSentence = false, ending = ' '))
+        assertEquals("aún", ContextWords.choice(model, "aun", "y", "no", startsSentence = false, ending = ' '))
+        assertEquals("aún", ContextWords.choice(model, "aun", "no", "cuando", startsSentence = false, ending = ' '))
     }
 }

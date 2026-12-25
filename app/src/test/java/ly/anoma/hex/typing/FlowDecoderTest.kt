@@ -200,5 +200,29 @@ class FlowDecoderTest {
         val single = FlowDecoder(es, secondaryModel = es)
         single.confirmLanguage("es")
         assertEquals(0.0, single.langPrior, 1e-9)
+
+        // Near-tie (< 1.0 nat margin between best primary and best secondary) must not shift langPrior.
+        val cognate = listOf("hotel", "color", "local", "total", "final", "normal", "video", "radio", "ideal", "no", "me")
+            .firstNotNullOf { word ->
+                val p = swipePath(g, word)
+                val esC = FlowDecoder(es).decode(g, p).firstOrNull()?.cost ?: return@firstNotNullOf null
+                val enC = FlowDecoder(en).decode(g, p).firstOrNull()?.cost ?: return@firstNotNullOf null
+                if (kotlin.math.abs(esC - enC) < 2.0) Triple(word, esC, enC) else null
+            }
+        val (tieWord, esBest, enBest) = cognate
+        val targetPrior = ((esBest - enBest) + 0.25).coerceIn(-2.5, 2.5)
+        flow.langPrior = targetPrior
+        val nearTie = flow.decode(g, swipePath(g, tieWord))
+        assertTrue(nearTie.isNotEmpty())
+        assertTrue(
+            "Expected margin < 1.0 for '$tieWord' (esBest=$esBest, enBest=$enBest, targetPrior=$targetPrior)",
+            kotlin.math.abs((esBest - targetPrior * 0.5) - (enBest + targetPrior * 0.5)) < 1.0,
+        )
+        assertEquals(
+            "Near-tie decode for '$tieWord' must not shift langPrior (esBest=$esBest, enBest=$enBest, targetPrior=$targetPrior)",
+            targetPrior,
+            flow.langPrior,
+            1e-9,
+        )
     }
 }

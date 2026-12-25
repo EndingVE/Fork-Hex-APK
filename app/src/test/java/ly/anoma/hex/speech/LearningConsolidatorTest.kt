@@ -592,7 +592,7 @@ class LearningConsolidatorTest {
         )
         assertFalse(built.text.contains("Tono directo privado"))
 
-        LoopbackChatServer("""{"choices":[{"message":{"content":"T\tzorbexx\tzorbex"}}]}""").use { server ->
+        LoopbackChatServer("""{"choices":[{"message":{"content":"T\tzorbexx\tzorbex\nS\tNuevo estilo remoto"}}]}""").use { server ->
             val rewriter = OpenCodeGoRewriter({ "sk-test-key" }, server.baseUrl, allowLoopbackHttp = true)
             val status = LearningConsolidator.consolidateLearnedModel(
                 learned = learned,
@@ -606,6 +606,48 @@ class LearningConsolidatorTest {
             val userContent = ((reqJson["messages"] as List<*>)[1] as Map<*, *>)["content"] as String
             assertFalse(userContent.contains("Tono directo privado"))
             assertEquals("Tono directo privado", learned.styleProfile())
+        }
+    }
+
+    @Test fun consolidateRespectsCustomVocabularyFlag() {
+        val learned = LearnedModel(File(temp.root, "learned_vocab_flag.dat"))
+        val prefs = testPreferences()
+        prefs.language = DictationLanguage.Spanish
+        prefs.customVocabulary = false
+        prefs.vocabularyTerms = listOf("TermPrivadoHex")
+        learned.recordCorrectionEvent(
+            LearnedModel.CorrectionEvent(1_000L, "typing", "es", "zorbexx", "zorbex")
+        )
+
+        LoopbackChatServer("""{"choices":[{"message":{"content":"T\tzorbexx\tzorbex"}}]}""").use { server ->
+            val rewriter = OpenCodeGoRewriter({ "sk-test-key" }, server.baseUrl, allowLoopbackHttp = true)
+            val statusOff = LearningConsolidator.consolidateLearnedModel(
+                learned = learned,
+                preferences = prefs,
+                rewriter = rewriter,
+                force = true,
+                nowMs = 10_000L,
+            )
+            assertTrue(statusOff is ConsolidationStatus.Ok)
+            val reqOff = JsonLite.parse(server.requests[0]) as Map<*, *>
+            val userOff = ((reqOff["messages"] as List<*>)[1] as Map<*, *>)["content"] as String
+            assertFalse("Disabled customVocabulary must not send terms", userOff.contains("TermPrivadoHex"))
+
+            prefs.customVocabulary = true
+            learned.recordCorrectionEvent(
+                LearnedModel.CorrectionEvent(2_000L, "typing", "es", "zorbeyy", "zorbey")
+            )
+            val statusOn = LearningConsolidator.consolidateLearnedModel(
+                learned = learned,
+                preferences = prefs,
+                rewriter = rewriter,
+                force = true,
+                nowMs = 20_000L,
+            )
+            assertTrue(statusOn is ConsolidationStatus.Ok)
+            val reqOn = JsonLite.parse(server.requests[1]) as Map<*, *>
+            val userOn = ((reqOn["messages"] as List<*>)[1] as Map<*, *>)["content"] as String
+            assertTrue("Enabled customVocabulary must send terms", userOn.contains("TermPrivadoHex"))
         }
     }
 

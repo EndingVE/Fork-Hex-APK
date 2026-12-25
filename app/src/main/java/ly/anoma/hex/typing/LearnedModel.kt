@@ -378,16 +378,35 @@ internal class LearnedModel(
                     }
                 }
             }
+            val aliasTargetCounts = HashMap<String, Int>(asrAliases.size * 2 + parsed.asrAliases.size)
+            for (existing in asrAliases.values) {
+                val folded = fold(existing.toDisplay)
+                aliasTargetCounts[folded] = (aliasTargetCounts[folded] ?: 0) + 1
+            }
             for ((fromNorm, incoming) in parsed.asrAliases) {
+                val toNorm = fold(incoming.toDisplay)
                 val current = asrAliases[fromNorm]
                 if (current == null) {
-                    val toNorm = fold(incoming.toDisplay)
                     if (fromNorm != toNorm && !asrAliases.containsKey(toNorm) &&
-                        asrAliases.values.none { fold(it.toDisplay) == fromNorm }) {
+                        (aliasTargetCounts[fromNorm] ?: 0) == 0
+                    ) {
                         asrAliases[fromNorm] = incoming
+                        aliasTargetCounts[toNorm] = (aliasTargetCounts[toNorm] ?: 0) + 1
                     }
                 } else if (incoming.lastUsed > current.lastUsed ||
-                    (incoming.lastUsed == current.lastUsed && incoming.count > current.count)) {
+                    (incoming.lastUsed == current.lastUsed && incoming.count > current.count)
+                ) {
+                    val existingToNorm = fold(current.toDisplay)
+                    if (toNorm != existingToNorm) {
+                        if (fromNorm == toNorm || asrAliases.containsKey(toNorm) ||
+                            (aliasTargetCounts[fromNorm] ?: 0) != 0
+                        ) {
+                            continue
+                        }
+                        val dec = (aliasTargetCounts[existingToNorm] ?: 1) - 1
+                        if (dec <= 0) aliasTargetCounts.remove(existingToNorm) else aliasTargetCounts[existingToNorm] = dec
+                        aliasTargetCounts[toNorm] = (aliasTargetCounts[toNorm] ?: 0) + 1
+                    }
                     current.fromDisplay = incoming.fromDisplay; current.toDisplay = incoming.toDisplay
                     current.count = incoming.count; current.lastUsed = incoming.lastUsed
                     current.sessions = incoming.sessions; current.lastSessionId = incoming.lastSessionId
@@ -1337,6 +1356,9 @@ internal class LearnedModel(
         if (raw.isBlank() || raw.length > MAX_BACKUP_JSON_CHARS) {
             return BackupImportResult(ok = false, error = "Invalid backup size")
         }
+        if (hasInvalidBackupStructure(raw)) {
+            return BackupImportResult(ok = false, error = "Invalid backup structure")
+        }
         val root = runCatching { JsonLite.parse(raw) }.getOrElse {
             return BackupImportResult(ok = false, error = "Invalid JSON: ${it.message}")
         } as? Map<*, *> ?: return BackupImportResult(ok = false, error = "Backup root must be an object")
@@ -1583,10 +1605,15 @@ internal class LearnedModel(
                         imported++
                     }
                 } else if (a.lastUsed > existing.lastUsed || (a.lastUsed == existing.lastUsed && a.count > existing.count)) {
-                    val oldToNorm = fold(existing.toDisplay)
-                    if (oldToNorm != toNorm) {
-                        val dec = (aliasTargetCounts[oldToNorm] ?: 1) - 1
-                        if (dec <= 0) aliasTargetCounts.remove(oldToNorm) else aliasTargetCounts[oldToNorm] = dec
+                    val existingToNorm = fold(existing.toDisplay)
+                    if (toNorm != existingToNorm) {
+                        if (a.fromNormalized == toNorm || asrAliases.containsKey(toNorm) ||
+                            (aliasTargetCounts[a.fromNormalized] ?: 0) != 0
+                        ) {
+                            continue
+                        }
+                        val dec = (aliasTargetCounts[existingToNorm] ?: 1) - 1
+                        if (dec <= 0) aliasTargetCounts.remove(existingToNorm) else aliasTargetCounts[existingToNorm] = dec
                         aliasTargetCounts[toNorm] = (aliasTargetCounts[toNorm] ?: 0) + 1
                     }
                     existing.fromDisplay = a.from
@@ -1957,9 +1984,10 @@ internal class LearnedModel(
         private const val BACKUP_SCHEMA = "hex_learned_backup"
         private const val BACKUP_VERSION = 1
         private const val MAX_BACKUP_JSON_CHARS = 2_000_000
+        private const val MAX_BACKUP_CONTAINERS = 50_000
         private const val MAX_BACKUP_SESSION_ID_CHARS = 64
         private const val MAX_BACKUP_ALIAS_COUNT = 1_000
-        private const val MAX_EXACT_DOUBLE_LONG = 9_007_199_254_740_992.0
+        private const val MAX_EXACT_DOUBLE_LONG = 9_007_199_254_740_991.0
         private val BACKUP_ALLOWED_KEYS = setOf(
             "schema", "version", "exportedAt", "styleProfile", "unigrams", "corrections", "demotions", "asrAliases",
         )
@@ -1967,9 +1995,8 @@ internal class LearnedModel(
         private val BACKUP_CORRECTION_KEYS = setOf("lang", "from", "to", "count", "sessions", "lastSessionId", "lastUsed")
         private val BACKUP_DEMOTION_KEYS = setOf("lang", "word", "count", "lastUsed")
         private val BACKUP_ALIAS_KEYS = setOf("from", "to", "count", "lastUsed", "sessions", "lastSessionId", "requireRepeat")
-        private val CONTROL_OR_BIDI_REGEX = Regex("""[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF\u061C]""")
         private val FULL_REDACT_FIELD_REGEX = Regex(
-            """(?is)(?:-----BEGIN [A-Z0-9 ]*PRIVATE KEY|\bcookie\s*:|\bauthorization\s*:|\bx-api-key\s*:|\b(?:seed|mnemonic|passphrase|recovery)\b)"""
+            """(?is)(?:-----BEGIN [A-Z0-9 -]*PRIVATE KEY|\b(?:set-)?cookie\s*:\s*[^=\r\n;,\s]+\s*=|\bauthorization\s*:|\bx-api-key\s*:|\b(?:seed\s+phrase|mnemonic\s*[:=]|passphrase\s*[:=]|recovery\s+(?:code|key|phrase)|frase\s+semilla)\b)"""
         )
         val EMAIL_REGEX = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
         private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -2004,8 +2031,7 @@ internal class LearnedModel(
         val DEFAULT_DOMAINS = listOf("gmail.com", "outlook.com", "hotmail.com", "icloud.com", "yahoo.com")
         private val TOKEN_WRAPPERS = charArrayOf('(', ')', '<', '>', '[', ']', '?', '!', ',', ';', ':', '"', '\'')
         private val SENSITIVE = Regex(
-            "(password|passwort|mot\\s+de\\s+passe|codice|passord|carte|kreditkarte|senha|wachtwoord|has[lł]o|passcode|pin|otp|cvv|cvc|2fa|token|clave|c[oó]digo|verif|secret|tarjeta|card|contrase[nñ]a|nip|totp|mfa|seed|mnemonic|passphrase|iban|ccv|recovery|one[- ]time|auth|backup|respaldo|ssn|routing|swift|bearer|api[- ]key)",
-            RegexOption.IGNORE_CASE,
+            """(?iu)(?:\b(?:password|passwort|mot\s+de\s+passe|codice|passord|carte|kreditkarte|senha|wachtwoord|has[lł]o|passcode|pin|otp|cvv|cvc|2fa|token|clave|c[oó]digo|secret|tarjeta|card|contrase[nñ]a|nip|totp|mfa|seed|mnemonic|passphrase|iban|ccv|recovery|one[- ]time|ssn|routing|swift|bearer|api[- ]key)\b|\bverif\w*|\bauth(?:enticat\w*|oriz\w*|\s+code|\s+token)?\b|\b(?:(?:backup|respaldo)\s+(?:code|key|phrase|c[oó]digo|clave|frase)|(?:code|key|c[oó]digo|clave)\s+de\s+respaldo)\b)""",
         )
         private val SENSITIVE_AUTOFILL_HINTS = Regex(
             "(password|passwort|mot[-_ ]?de[-_ ]?passe|codice|passord|otp|one[-_ ]?time|2fa|mfa|totp|pin|cvv|cvc|csc|creditcard|cardnumber|cardexpiration|carte|iban|bankaccount|routing|secret|passcode|securitycode)",
@@ -2133,7 +2159,84 @@ internal class LearnedModel(
             return true
         }
 
-        private fun hasControlOrBidi(s: String): Boolean = CONTROL_OR_BIDI_REGEX.containsMatchIn(s)
+        private fun hasInvalidBackupStructure(raw: String): Boolean {
+            var inString = false
+            var escaped = false
+            var containers = 0
+            var i = 0
+            val len = raw.length
+            while (i < len) {
+                val c = raw[i]
+                if (c.isHighSurrogate()) {
+                    if (i + 1 >= len || !raw[i + 1].isLowSurrogate()) return true
+                    i += 2
+                    escaped = false
+                    continue
+                }
+                if (c.isLowSurrogate()) return true
+                if (inString) {
+                    if (escaped) {
+                        escaped = false
+                    } else if (c == '\\') {
+                        escaped = true
+                    } else if (c == '"') {
+                        inString = false
+                    }
+                } else {
+                    if (c == '"') {
+                        inString = true
+                    } else if (c == '{' || c == '[') {
+                        containers++
+                        if (containers > MAX_BACKUP_CONTAINERS) return true
+                    }
+                }
+                i++
+            }
+            return false
+        }
+
+        private fun hasControlOrBidi(s: String): Boolean {
+            var i = 0
+            val len = s.length
+            while (i < len) {
+                val c = s[i]
+                val cp: Int
+                if (c.isHighSurrogate()) {
+                    if (i + 1 >= len || !s[i + 1].isLowSurrogate()) return true
+                    cp = Character.toCodePoint(c, s[i + 1])
+                    i += 2
+                } else if (c.isLowSurrogate()) {
+                    return true
+                } else {
+                    cp = c.code
+                    i += 1
+                }
+                if (cp <= 0x001F ||
+                    cp in 0x007F..0x009F ||
+                    cp == 0x00AD ||
+                    cp == 0x034F ||
+                    cp == 0x061C ||
+                    cp == 0x115F ||
+                    cp == 0x1160 ||
+                    cp == 0x17B4 ||
+                    cp == 0x17B5 ||
+                    cp == 0x180E ||
+                    cp in 0x200B..0x200F ||
+                    cp in 0x202A..0x202E ||
+                    cp in 0x2060..0x206F ||
+                    cp == 0x2800 ||
+                    cp == 0x3164 ||
+                    cp in 0xFE00..0xFE0F ||
+                    cp == 0xFEFF ||
+                    cp == 0xFFA0 ||
+                    cp in 0xE0000..0xE007F ||
+                    cp in 0xE0100..0xE01EF
+                ) {
+                    return true
+                }
+            }
+            return false
+        }
 
         private fun redactEventField(text: String): String {
             if (text.isEmpty()) return ""
@@ -2183,7 +2286,10 @@ internal class LearnedModel(
             info.label?.let(pieces::add)
             info.fieldName?.let(pieces::add)
             info.privateImeOptions?.let(pieces::add)
-            return pieces.any { SENSITIVE.containsMatchIn(it) }
+            return pieces.any { piece ->
+                val text = if ('_' in piece) piece.toString().replace('_', ' ') else piece
+                SENSITIVE.containsMatchIn(text)
+            }
         }
     }
 }

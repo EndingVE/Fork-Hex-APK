@@ -129,7 +129,7 @@ internal object LearningConsolidator {
                 },
                 existingStyle = if (shareContext) learned.styleProfile() else "",
                 existingAliases = learned.asrAliasMap(),
-                existingVocabulary = preferences.vocabularyTerms,
+                existingVocabulary = if (preferences.customVocabulary) preferences.vocabularyTerms else emptyList(),
                 shareEditorContext = shareContext,
             )
             val combinedCommonCheck: (String) -> Boolean = { word ->
@@ -199,7 +199,7 @@ internal object LearningConsolidator {
                     for (term in output.vocabulary) {
                         learned.recordWord(resolveLang(term), term, weight = 2)
                     }
-                    if (output.styleProfile.isNotBlank()) {
+                    if (shareContext && output.styleProfile.isNotBlank()) {
                         learned.setStyleProfile(output.styleProfile)
                     }
                     learned.flushAsync()

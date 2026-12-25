@@ -104,6 +104,7 @@ internal object ContextWords {
         "no", "sí", "me", "te", "se", "le", "lo", "la", "es", "son", "fue", "era", "está", "estaba", "va", "voy",
         "también", "tampoco", "ya", "aún", "solo", "sólo", "mismo", "misma",
     )
+    private val spanishAunConcessiveFollowers = setOf("cuando", "así", "asi", "con", "sin", "los", "las")
     private val spanishInterrogativeContext = setOf("preguntó", "pregunta", "preguntas", "sé", "¿", "¡")
     private fun isClosingPunct(c: Char?) = c != null && c != ' ' && c in ".,;:!?)\"\u201D\u2019]}\u2026"
     private fun spanishChoice(lower: String, previous: String?, next: String?, ending: Char? = null): String? {
@@ -142,7 +143,9 @@ internal object ContextWords {
             "este" -> if (previous in setOf("que", "cuando", "aunque", "ojalá", "mientras", "donde") &&
                 (punctEnd || next in spanishPredicateWords)
             ) "esté" else null
-            "aun" -> if (previous in setOf("no", "y") ||
+            "aun" -> if (
+                previous == "no" ||
+                (previous == "y" && next !in spanishAunConcessiveFollowers) ||
                 next in setOf("no", "está", "esta", "es", "son", "hay", "tiene", "más", "mas", "mejor")
             ) "aún" else null
             "como" -> if (inInterrogative) "cómo" else null

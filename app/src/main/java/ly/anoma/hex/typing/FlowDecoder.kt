@@ -107,7 +107,10 @@ internal class FlowDecoder(
         val winner = out.firstOrNull()
         lastWinningLanguage = winner?.language?.ifEmpty { model.language } ?: model.language
         if (winner != null && winner.language.isNotEmpty()) {
-            confirmLanguage(winner.language)
+            val otherBest = merged.firstOrNull { it.language != winner.language }
+            if (otherBest == null || (otherBest.cost - winner.cost) >= 1.0) {
+                confirmLanguage(winner.language)
+            }
         }
         return out
     }

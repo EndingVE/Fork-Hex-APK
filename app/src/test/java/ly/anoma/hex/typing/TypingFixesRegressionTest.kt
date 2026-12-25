@@ -454,4 +454,35 @@ class TypingFixesRegressionTest {
         assertTrue("Expected Zorbex for 1-edit 'zorbx' in ${dec.readings.map { it.text }} / ${dec.replace}",
             dec.replace.equals("Zorbex", ignoreCase = true) || dec.readings.any { it.text.equals("Zorbex", ignoreCase = true) })
     }
+
+    @Test fun mergeBranchInFinishSetsPrimaryWinningLanguageAndUpdatesLangPrior() {
+        val en = model("en")
+        val es = model("es")
+        val base = grid("en")
+        val g = KeyGrid(
+            centres = base.centres,
+            pitchX = base.pitchX,
+            pitchY = base.pitchY,
+            space = KeyRect(2.0 * base.pitchX, 3.0 * base.pitchY, 8.0 * base.pitchX, 4.0 * base.pitchY),
+        )
+        val w = TypingWord(SpatialDecoder(en), spatial = true, secondaryDecoder = SpatialDecoder(es))
+        w.langPrior = 0.0
+
+        // Space tapped on 'c' (just above the spacebar) merges "deli" + "ate" -> "delicate".
+        w.reset("")
+        w.tapWord(g, "deli")
+        val cPt = g.centres.getValue('c')
+        val spaceTap = KeyPoint(cPt.x, cPt.y)
+        val firstFix = w.finish(' ', space = spaceTap, grid = g)
+        val afterFirst = if (firstFix != null) firstFix.replacement + " " else "deli "
+        w.reset(afterFirst)
+        w.langPrior = -1.0
+        w.tapWord(g, "ate")
+        val mergedFix = w.finish(' ')
+        assertNotNull("Expected merge correction for 'deli ate' -> 'delicate'", mergedFix)
+        assertEquals("delicate", mergedFix!!.replacement.lowercase())
+        assertEquals("en", mergedFix.language)
+        assertEquals("en", w.lastWinningLanguage)
+        assertTrue("Expected langPrior > -1.0 after English merge, was ${w.langPrior}", w.langPrior > -1.0)
+    }
 }

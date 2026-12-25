@@ -476,11 +476,13 @@ class LearnedModelV2Test {
         val sensitiveFields = listOf(
             "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA...",
             "Cookie: session=abc123def456",
+            "Set-Cookie: sid=xyz123",
             "Authorization: Bearer abcdef1234567890",
             "x-api-key: supersecretvalue",
-            "my seed words alpha beta gamma",
-            "mnemonic phrase one two three",
-            "passphrase correct horse battery",
+            "my seed phrase alpha beta gamma",
+            "frase semilla uno dos tres",
+            "mnemonic: one two three",
+            "passphrase= correct horse battery",
             "recovery code backup words",
         )
         sensitiveFields.forEachIndexed { idx, payload ->
@@ -503,6 +505,129 @@ class LearnedModelV2Test {
             assertEquals("[REDACTED]", ev.hexOutput)
             assertEquals("[REDACTED]", ev.userFinal)
         }
+    }
+
+    @Test fun sensitiveEditorWordBoundariesAvoidFalsePositives() {
+        val nonSensitive = listOf(
+            "Shopping list",
+            "Write your opinion",
+            "Add snippet",
+            "Author name",
+            "Cardio workout",
+            "Secretary notes",
+            "Respaldo de notas",
+        )
+        for (label in nonSensitive) {
+            assertFalse("Expected non-sensitive: $label", LearnedModel.isSensitiveEditor(EditorInfo().apply { hintText = label }))
+        }
+        val sensitive = listOf(
+            "PIN",
+            "Enter PIN",
+            "CVV",
+            "OTP",
+            "Credit card",
+            "Contraseña",
+            "Password",
+            "Código de respaldo",
+            "Backup code",
+            "Auth token",
+            "Verificación",
+        )
+        for (label in sensitive) {
+            assertTrue("Expected sensitive: $label", LearnedModel.isSensitiveEditor(EditorInfo().apply { hintText = label }))
+        }
+    }
+
+    @Test fun importBackupJsonGuardsStructureInvisibleCodePointsExactDoubleAndAliasDagUpdates() {
+        val lm = LearnedModel(File(temp.root, "rsi2b_backup.dat"))
+
+        // 2^53 - 1 accepted; 2^53 rejected.
+        assertTrue(lm.importBackupJson("""{"schema":"hex_learned_backup","version":1,"exportedAt":9007199254740991}""").ok)
+        assertFalse(lm.importBackupJson("""{"schema":"hex_learned_backup","version":1,"exportedAt":9007199254740992}""").ok)
+
+        // Invisible/tag/filler code points and lone UTF-16 surrogates rejected; valid emoji pair allowed.
+        for (bad in listOf("\u00AD", "\u034F", "\u115F", "\u17B4", "\u180E", "\u2062", "\u2800", "\u3164", "\uFE0F", "\uFFA0", "\uDB40\uDC01", "\uD800", "\uDC00")) {
+            assertFalse(
+                "Expected rejection for invisible/surrogate char",
+                lm.importBackupJson("""{"schema":"hex_learned_backup","version":1,"styleProfile":"Hola${bad}mundo"}""").ok,
+            )
+        }
+        assertTrue(lm.importBackupJson("""{"schema":"hex_learned_backup","version":1,"styleProfile":"Directo 😀"}""").ok)
+
+        // Raw lone surrogate before JSON parse rejected.
+        assertFalse(lm.importBackupJson("{\"schema\":\"hex_learned_backup\",\"version\":1,\"styleProfile\":\"\uD800\"}").ok)
+
+        // Structural O(n) guard: >50_000 '{' / '[' outside strings rejected before JsonLite.parse.
+        val tooManyContainers = "[" .repeat(50_001) + "]".repeat(50_001)
+        val structErr = lm.importBackupJson(tooManyContainers)
+        assertFalse(structErr.ok)
+        assertEquals("Invalid backup structure", structErr.error)
+
+        // '{' / '[' inside a JSON string (with escaped quotes/backslashes) must NOT trip the container guard.
+        val quotedBraces = """{"schema":"hex_learned_backup","version":1,"styleProfile":"a\\\"b${"{".repeat(50_005)}"}"""
+        val quotedRes = lm.importBackupJson(quotedBraces)
+        assertFalse(quotedRes.error == "Invalid backup structure")
+
+        // asrAliases update branch enforces depth-1 DAG and cycle prevention in importBackupJson.
+        val baseImport = lm.importBackupJson(
+            """{"schema":"hex_learned_backup","version":1,"asrAliases":[""" +
+                """{"from":"alpha","to":"beta","count":1,"lastUsed":100},""" +
+                """{"from":"gamma","to":"delta","count":1,"lastUsed":100}]}""",
+        )
+        assertTrue(baseImport.ok)
+        assertEquals(2, baseImport.importedCount)
+
+        // Update alpha->gamma (2-hop chain alpha->gamma->delta) and gamma->alpha (cycle) must both be rejected.
+        val badUpdate = lm.importBackupJson(
+            """{"schema":"hex_learned_backup","version":1,"asrAliases":[""" +
+                """{"from":"alpha","to":"gamma","count":5,"lastUsed":500},""" +
+                """{"from":"gamma","to":"alpha","count":5,"lastUsed":500},""" +
+                """{"from":"alpha","to":"alpha","count":5,"lastUsed":500}]}""",
+        )
+        assertTrue(badUpdate.ok)
+        assertEquals(0, badUpdate.importedCount)
+
+        // Valid retarget alpha->epsilon decrements beta target count so beta->zeta can be inserted next.
+        val retarget = lm.importBackupJson(
+            """{"schema":"hex_learned_backup","version":1,"asrAliases":[""" +
+                """{"from":"alpha","to":"epsilon","count":2,"lastUsed":200},""" +
+                """{"from":"beta","to":"zeta","count":1,"lastUsed":200}]}""",
+        )
+        assertTrue(retarget.ok)
+        assertEquals(2, retarget.importedCount)
+
+        // Same DAG/cycle protection in loadSync.
+        val syncFile = File(temp.root, "alias_dag_sync.dat")
+        syncFile.writeText(
+            "HXLM\t2\n" +
+                "A\talpha\talpha\tbeta\t1\t100\t2\ts1\t0\n" +
+                "A\tgamma\tgamma\tdelta\t1\t100\t2\ts1\t0\n",
+            Charsets.UTF_8,
+        )
+        val syncLm = LearnedModel(syncFile)
+        syncLm.loadSync()
+        assertEquals("beta", syncLm.asrAliasMap()["alpha"])
+        assertEquals("delta", syncLm.asrAliasMap()["gamma"])
+
+        syncFile.writeText(
+            "HXLM\t2\n" +
+                "A\talpha\talpha\tgamma\t5\t500\t2\ts2\t0\n" +
+                "A\tgamma\tgamma\talpha\t5\t500\t2\ts2\t0\n",
+            Charsets.UTF_8,
+        )
+        syncLm.loadSync(force = true)
+        assertEquals("beta", syncLm.asrAliasMap()["alpha"])
+        assertEquals("delta", syncLm.asrAliasMap()["gamma"])
+
+        syncFile.writeText(
+            "HXLM\t2\n" +
+                "A\talpha\talpha\tepsilon\t2\t600\t2\ts3\t0\n" +
+                "A\tbeta\tbeta\tzeta\t1\t600\t2\ts3\t0\n",
+            Charsets.UTF_8,
+        )
+        syncLm.loadSync(force = true)
+        assertEquals("epsilon", syncLm.asrAliasMap()["alpha"])
+        assertEquals("zeta", syncLm.asrAliasMap()["beta"])
     }
 
     @Test fun recordWordWithClearDemotionRestoresDemotedWord() {
