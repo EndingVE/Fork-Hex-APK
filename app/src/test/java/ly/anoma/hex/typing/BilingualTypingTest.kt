@@ -269,9 +269,21 @@ class BilingualTypingTest {
         assertEquals("también", tambienFix?.replacement)
         assertTrue("Expected langPrior > 0 after 'tambien' -> 'también', was ${word.langPrior}", word.langPrior > 0.0)
 
-        // Common English word "region" must stay unaccented in English context.
+        // Common English word "region" must stay unaccented in English context even at max Spanish inertia.
         word.langPrior = 0.0
         val regionResult = word.typeSentence(g, "The region deploy ")
         assertEquals("The region deploy ", regionResult)
+
+        word.langPrior = 2.5
+        for (prev in listOf("the ", "this ", "our ", "a ")) {
+            word.langPrior = 2.5
+            word.reset(prev)
+            for (c in "region") {
+                val pt = g.centres.getValue(c)
+                word.letter(c.toString(), pt.x, pt.y, g)
+            }
+            assertNull("Expected '$prev" + "region' to stay English", word.finish(' '))
+            assertEquals("en", word.lastWinningLanguage)
+        }
     }
 }

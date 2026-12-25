@@ -411,6 +411,12 @@ internal class TypingWord(
                 val esFixCost = esFix?.let {
                     wordLmCost(decoder, it.lowercase(), previous, previousText) - langPrior * 0.5
                 } ?: Double.POSITIVE_INFINITY
+                if (sec.model.language == "en" && sUnigramCost != null && sUnigramCost < 14.5 &&
+                    previousText?.lowercase() in ENGLISH_STRONG_PREV
+                ) {
+                    lastWinningLanguage = sec.model.language
+                    return null
+                }
                 if (sUnigramCost == null || sUnigramCost >= 14.5 || esFixCost < sEff) {
                     applyStaticFix("es", lower, allCaps)?.let {
                         lastWinningLanguage = "es"
@@ -500,6 +506,8 @@ internal class TypingWord(
             val prev = previousWord(before.dropLast(word.text.length + 1)).takeIf { it.isNotEmpty() }
             decoder.merge(word.typed.lowercase(), word.taps, word.space, word.reach, token.lowercase(), taps,
                 model.context(prev.orEmpty()), knows(word.typed), knows(token), suggestSwearWords)?.let { merged ->
+                lastWinningLanguage = model.language
+                priorWordLower = merged.lowercase()
                 result = Correction(word.text + " " + token, matchCase(word.typed, merged), model.language)
             }
         }
@@ -589,6 +597,9 @@ internal class TypingWord(
         const val REACH = 5.0
         const val ODDS_PER_DP = .8
         // Words the strip offers in place of these, but space never puts in: each is a word too.
+        private val ENGLISH_STRONG_PREV = setOf(
+            "the", "this", "that", "our", "their", "your", "my", "each", "every", "a", "an",
+        )
         private val suggestOnly = mapOf("ill" to "I'll", "id" to "I'd", "were" to "we're", "wed" to "we'd",
             "well" to "we'll", "its" to "it's", "lets" to "let's", "hell" to "he'll", "shell" to "she'll")
         // Hex's own short lists, as iOS: a sentence's common first words, a clause's after a comma, and
