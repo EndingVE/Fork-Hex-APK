@@ -1996,7 +1996,7 @@ internal class LearnedModel(
         private val BACKUP_DEMOTION_KEYS = setOf("lang", "word", "count", "lastUsed")
         private val BACKUP_ALIAS_KEYS = setOf("from", "to", "count", "lastUsed", "sessions", "lastSessionId", "requireRepeat")
         private val FULL_REDACT_FIELD_REGEX = Regex(
-            """(?is)(?:-----BEGIN [A-Z0-9 -]*PRIVATE KEY|\b(?:set-)?cookie\s*:\s*(?:[^=\r\n;,\s]+\s*=|(?:PHPSESSID|JSESSIONID|SESSIONID|SID|CSRF|XSRF|__Host-|__Secure-|auth|session|token)\b)|\bauthorization\s*:|\bx-api-key\s*:|\b(?:seed\s+(?:phrases?|words?)|mnemonic(?:\s+(?:phrases?|words?)|\s*[:=])|passphrase(?:\s*[:=]|\s+\S+\s+\S+)|recovery\s+(?:backup\s+)?(?:codes?|keys?|phrases?|words?)|frase\s+semilla)\b)""",
+            """(?is)(?:-----BEGIN [A-Z0-9 -]*PRIVATE KEY|\b(?:set-)?cookie\s*:\s*(?:[^=\r\n;,\s]+\s*=|(?:PHPSESSID|JSESSIONID|SESSIONID|SID|CSRF|XSRF|__Host-|__Secure-|auth|session|token)(?:\b|_))|\bauthorization\s*:|\bx-api-key\s*:|\b(?:seed\s+(?:phrases?|words?)|mnemonic\s+(?:phrases?|words?)|passphrase\s+\S+\s+\S+|recovery\s+(?:backup\s+)?(?:codes?|keys?|phrases?|words?)|recovery\s+\d{4,}|frase\s+semilla)\b|\b(?:mnemonic|passphrase)\s*[:=])""",
         )
         val EMAIL_REGEX = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
         private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -2036,10 +2036,10 @@ internal class LearnedModel(
         private val LETTER_DIGIT = Regex("""([\p{L}])(\d)""")
         private val DIGIT_LETTER = Regex("""(\d)([\p{L}])""")
         private val SENSITIVE = Regex(
-            """(?iu)(?:\b(?:password|passwort|mot\s+de\s+passe|codice|passord|carte|kreditkarte|senha|wachtwoord|has[lł]o|passcode|pin|otp|cvv|cvc|2\s*fa|token|clave|c[oó]digo|secret|tarjeta|credit\s*card|card|contrase[nñ]a|contrasena|nip|totp|mfa|seed(?:\s+(?:phrases?|words?))?|mnemonic|passphrase|iban|ccv|recovery(?:\s+(?:backup\s+)?(?:codes?|keys?|phrases?|words?))?|one[- ]time|ssn|routing|swift|bearer|api\s+key)\b|\bverif\w*|\bauth(?:enticat\w*|oriz\w*|\s+code|\s+token)?\b|\b(?:(?:backup|respaldo)\s+(?:codes?|keys?|phrases?|words?|c[oó]digos?|claves?|frases?)|(?:codes?|keys?|c[oó]digos?|claves?)\s+de\s+respaldo)\b)""",
+            """(?iu)(?:\b(?:passwords?|pass\s+words?|passwort|mot\s+de\s+passe|codice|passord|cartes?|kreditkarte|senhas?|wachtwoord|has[lł]o|passcodes?|pins?|otps?|cvv|cvc|2\s*fa|tokens?|claves?|c[oó]digos?|secrets?|tarjetas?|credit\s*cards?|cards?|contrase[nñ]as?|contrasenas?|nips?|totp|mfa|seeds?(?:\s+(?:phrases?|words?))?|mnemonics?|passphrases?|iban|ccv|recovery(?:\s+(?:backup\s+)?(?:codes?|keys?|phrases?|words?))?|one[- ]time|ssn|routing|swift|bearer|api\s+keys?|bank\s+accounts?|security\s+codes?|frases?\s+semilla)\b|\bverif\w*|\bauth(?:enticat\w*|oriz\w*|\s+codes?|\s+tokens?)?\b|\b(?:(?:backup|respaldo)\s+(?:codes?|keys?|phrases?|words?|c[oó]digos?|claves?|frases?)|(?:codes?|keys?|c[oó]digos?|claves?)\s+de\s+respaldo)\b)""",
         )
         private val SENSITIVE_AUTOFILL_HINTS = Regex(
-            """(?i)(?:password|passwort|mot[-_ ]?de[-_ ]?passe|codice|passord|one[-_ ]?time|creditcard|cardnumber|cardexpiration|bankaccount|passcode|securitycode|\b(?:otp|2\s*fa|mfa|totp|pin|cvv|cvc|csc|carte|iban|routing|secret)\b)""",
+            """(?i)(?:passwords?|pass\s*words?|passwort|mot[-_ ]?de[-_ ]?passe|codice|passord|one[-_ ]?time|credit\s*cards?|card\s*number|card\s*expiration|bank\s*accounts?|passcodes?|security\s*codes?|\b(?:otps?|2\s*fa|mfa|totp|pins?|cvv|cvc|csc|cartes?|iban|routing|secrets?|tokens?|claves?|c[oó]digos?|tarjetas?|cards?|contrase[nñ]as?|contrasenas?|seeds?|mnemonics?|passphrases?|api\s*keys?)\b)""",
         )
         private val EMAIL_TRIGGERS = setOf("correo", "email", "mail", "e-mail")
         private val ID_TRIGGERS = setOf("cedula", "ci", "dni", "rut", "rif", "documento")
@@ -2234,7 +2234,7 @@ internal class LearnedModel(
         }
 
         private fun normalizeSensitiveFieldText(raw: CharSequence): String =
-            raw.toString()
+            EditorContextSanitizer.normalizeForPrompt(raw.toString())
                 .replace(SENSITIVE_SEPARATORS, " ")
                 .replace(CAMEL_LOWER_UPPER, "$1 $2")
                 .replace(CAMEL_ACRONYM_WORD, "$1 $2")

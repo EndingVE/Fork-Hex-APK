@@ -478,6 +478,7 @@ class EditorContextSanitizerTest {
             "claves_acceso",
             "códigos",
             "frases_seguridad",
+            "miContraseña",
         )) {
             val rejected = EditorContextSanitizer.sanitizeFieldMeta(meta, meta)
             assertNull("Expected meta hint rejected: $meta", rejected.first)
@@ -491,11 +492,23 @@ class EditorContextSanitizerTest {
             "Bearer abcdefghijklmno",
             "Basic abcdefghijklmnop",
             "Basic ZmFrZTpmYWtlMDAwMQ==",
+            "Basic ZmFrZTpmYWtlMDAwMQ==.",
+            "Basic abcdefghijklmnop,",
+            "(Basic ZmFrZTpmYWtlMDAwMQ==)",
+            "Basic dXNlcjpwYXNz;",
+            "header='Basic ZmFrZTpmYWtlMDAwMQ=='",
             "Authorization: Custom secretvalue",
             "Authorization: PrivateToken abc123456",
             "Authorization: abcdefghijkl",
             "Authorization : Token abc12345",
+            "Authorization: valid token123",
+            "Authorization: approved secret123",
+            "Authorization: ok secret123456",
+            "Authorization: none secret123456",
             "Cookie: PHPSESSID abcdef123456",
+            "Cookie: auth_token abcdef123456",
+            "Cookie: session_id abcdef123456",
+            "Cookie: token_123 abcdef",
             "Cookie: session=abc",
             "rk_live_1234567890abcdef",
             "rk_test_1234567890abcdef",
@@ -506,6 +519,7 @@ class EditorContextSanitizerTest {
             "passphrase my long secret",
             "passphrase mi casa verde sol",
             "passphrase árbol café limón",
+            "seed niño casa verde",
             "seed 1. apple 2. banana 3. cherry",
             "seed apple, banana, cherry, dog",
             "seed apple banana",
@@ -571,6 +585,10 @@ class EditorContextSanitizerTest {
             "Foo.Bar123.com",
             "/ab1/cd2/ef3",
             "MiClave2025",
+            "Http2Secret",
+            "Api2Password",
+            "Sql9Clave",
+            "Web3Secret",
         )
         for (token in blockedTokens) {
             assertTrue("Expected password-like token blocked: $token", EditorContextSanitizer.isPasswordLikeSingleToken(token))

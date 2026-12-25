@@ -871,6 +871,31 @@ class TextRewriteControllerTest {
         assertTrue(controller.reroll { _, _ -> true })
         assertTrue(controller.state is TextRewriteController.UiState.ReadyUndo)
 
+        // Spanish Polish with language="es" must reject dropping "once" (11) on BOTH rewrite and reroll;
+        // if reroll dropped req.language to null, unitNumbersBoth would exclude "once" and wrongly pass.
+        val esController = TextRewriteController(
+            completeFn = { _, _, _, _ -> CompletionOutcome.Ok("Son personas.") },
+            executor = immediateExecutor,
+            mainPost = immediateMain,
+        )
+        esController.rewrite(
+            target = sampleTarget("Son once personas."),
+            action = TextAiAction.Polish,
+            allowCloud = true,
+            secure = false,
+            language = "es",
+            previewMode = AiPreviewMode.Direct,
+        ) { _, _ -> true }
+        assertEquals(
+            RewriteErrorKind.InvalidResponse,
+            (esController.state as TextRewriteController.UiState.Error).kind,
+        )
+        assertTrue(esController.reroll { _, _ -> true })
+        assertEquals(
+            RewriteErrorKind.InvalidResponse,
+            (esController.state as TextRewriteController.UiState.Error).kind,
+        )
+
         // Translate clears language override so cross-language "once" stays ambiguous (not 11).
         controller.rewrite(
             target = sampleTarget("Call me once you finish."),

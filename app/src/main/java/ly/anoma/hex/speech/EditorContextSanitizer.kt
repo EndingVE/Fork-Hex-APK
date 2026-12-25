@@ -29,11 +29,11 @@ internal object EditorContextSanitizer {
         Regex("""SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"""),
         Regex("""(?i)\bssn\s*[:=\-]?\s*\d{3}[\s-]\d{2}[\s-]\d{4}\b"""),
         Regex("(?is)-----BEGIN [A-Z0-9 -]*PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?(?:-----END [A-Z0-9 -]*PRIVATE KEY(?: BLOCK)?-----|$)"),
-        Regex("""(?i)\b(?:Set-)?Cookie\s*:\s*(?:[^=\r\n;,\s]+\s*=[^\r\n]*|(?:PHPSESSID|JSESSIONID|SESSIONID|SID|CSRF|XSRF|__Host-|__Secure-|auth|session|token)\b[^\r\n]*)"""),
-        Regex("""(?i)\bAuthorization\s*:\s*(?!(?:approved|denied|rejected|pending|required|needed|failed|succeeded|granted|revoked|expired|valid|invalid|optional|enabled|disabled|none|ok|yes|no)\b(?:\s|$))(?:[A-Za-z][A-Za-z0-9_-]*[ \t\u00A0]+\S{6,}[^\r\n]*|\S{8,}[^\r\n]*)"""),
+        Regex("""(?i)\b(?:Set-)?Cookie\s*:\s*(?:[^=\r\n;,\s]+\s*=[^\r\n]*|(?:PHPSESSID|JSESSIONID|SESSIONID|SID|CSRF|XSRF|__Host-|__Secure-|auth|session|token)(?:\b|_)[^\r\n]*)"""),
+        Regex("""(?i)\bAuthorization\s*:\s*(?!(?:approved|denied|rejected|pending|required|needed|failed|succeeded|granted|revoked|expired|valid|invalid|optional|enabled|disabled|none|ok|yes|no)\b[ \t\u00A0]*(?:[\r\n]|$))(?:[A-Za-z][A-Za-z0-9_-]*[ \t\u00A0]+\S{6,}[^\r\n]*|\S{8,}[^\r\n]*)"""),
         Regex("""(?i)\bx-api-key\s*:[^\r\n]*"""),
         Regex("""(?i)\bBearer[ \t\u00A0]+(?!(?:of|to|the|for|in|is|are|was|were|good|bad|news|bond|bonds|shares?|checks?|cheques?|instrument)\b)[A-Za-z0-9\-._~+/=]{8,}"""),
-        Regex("""(?i)\bBasic[ \t\u00A0]+(?!(?:instructions?|principles?|concepts?|rules?|steps?|guide|guides|training|knowledge|information|details?|settings?|options?|features?|syntax|usage|examples?|questions?|answers?|overview|summary|support|access|plan|plans|tier|tiers|account|version|model|level|skills?|needs?|requirements?|english|spanish|programming|coding|security|privacy|authentication|authorization|understanding|functionality|education|structure|architecture|components?|operations?|functions?|commands?|workflow|tutorial|documentation|mathematics|statistics|economics|chemistry|physics|biology)\b)[A-Za-z0-9+/=]{8,}(?:\s|$)"""),
+        Regex("""(?i)\bBasic[ \t\u00A0]+(?!(?:instructions?|principles?|concepts?|rules?|steps?|guide|guides|training|knowledge|information|details?|settings?|options?|features?|syntax|usage|examples?|questions?|answers?|overview|summary|support|access|plan|plans|tier|tiers|account|version|model|level|skills?|needs?|requirements?|english|spanish|programming|coding|security|privacy|authentication|authorization|understanding|functionality|education|structure|architecture|components?|operations?|functions?|commands?|workflow|tutorial|documentation|mathematics|statistics|economics|chemistry|physics|biology)\b)[A-Za-z0-9+/=]{8,}(?![A-Za-z0-9+/=])"""),
     )
     private val ibanCandidate = Regex(
         """\b[A-Za-z]{2}\d{2}[ \u00A0\-\u2013][A-Za-z0-9]{4}(?:[ \u00A0\-\u2013](?=[A-Za-z0-9]*\d)[A-Za-z0-9]{4}){1,6}(?:[ \u00A0\-\u2013](?=[A-Za-z0-9]*\d)[A-Za-z0-9]{1,4})?\b|\b[A-Za-z]{2}\d{2}[A-Za-z0-9]{11,30}\b"""
@@ -58,7 +58,7 @@ internal object EditorContextSanitizer {
     private val metaLetterDigitSplit = Regex("""([\p{L}])(\d)""")
     private val metaDigitLetterSplit = Regex("""(\d)([\p{L}])""")
     private val sensitiveFieldMeta = Regex(
-        """(?iu)(?:\b(?:passwords?|passcodes?|pins?|nips?|otps?|totp|2\s*fa|mfa|iban|seeds?|mnemonics?|passphrases?|recovery|cvv|cvc|ccv|one[- ]time|bearer|api\s*keys?|ssn|routing|swift|auth|backup|respaldo|tokens?|claves?|c[oó]digos?|secrets?|tarjetas?|cards?|codes?|keys?|phrases?|frases?)\b|\bverif\w*)"""
+        """(?iu)(?:\b(?:passwords?|passcodes?|pins?|nips?|otps?|totp|2\s*fa|mfa|iban|seeds?|mnemonics?|passphrases?|recovery|cvv|cvc|ccv|one[- ]time|bearer|api\s*keys?|ssn|routing|swift|auth|backup|respaldo|tokens?|claves?|c[oó]digos?|contrase[nñ]as?|contrasenas?|bank\s*accounts?|security\s*codes?|secrets?|tarjetas?|cards?|codes?|keys?|phrases?|frases?)\b|\bverif\w*)"""
     )
     private val styleUrlOrEmail = Regex("""(?i)(?:https?://\S+|www\.\S+|\S+@\S+)""")
     private val styleDigitRun = Regex("""\d{4,}""")
@@ -77,6 +77,7 @@ internal object EditorContextSanitizer {
     private val ticketPattern = Regex("""^[A-Z]{3,6}-\d{1,5}$""")
     private val singleCaseIdentPattern = Regex("""^[a-z]{2,}(?:[-_][a-z]{2,})*[-_]\d{1,4}(?:\.\d{1,3})?$""")
     private val sensitiveIdentFragment = Regex("""(?:pass|secret|clave|hunter|pwd|admin|pin|otp|key|token|cred|auth|wifi|bank)""")
+    private val camelSecretFragment = Regex("""(?i)(?:pass|secret|clave|pwd)""")
     private val camelCodeDigitPattern = Regex(
         """^(?:Http|OAuth|Web|Base|Utf|Sha|Md|Aes|Rsa|Tls|Ssl|Ip|Dns|Ssh|Sql|Xml|Html|Css|Api|Sdk|Cpu|Gpu|S3|Ec2|B64)[0-9]{1,2}[A-Z][a-z]{2,}[A-Za-z]*$""",
     )
@@ -416,7 +417,7 @@ internal object EditorContextSanitizer {
             numericSeparatedPattern.matches(trimmed) ||
             ticketPattern.matches(trimmed) ||
             (singleCaseIdentPattern.matches(trimmed) && !sensitiveIdentFragment.containsMatchIn(trimmed)) ||
-            camelCodeDigitPattern.matches(trimmed) ||
+            (camelCodeDigitPattern.matches(trimmed) && !camelSecretFragment.containsMatchIn(trimmed)) ||
             productTokenPattern.matches(trimmed)
         ) {
             return false
