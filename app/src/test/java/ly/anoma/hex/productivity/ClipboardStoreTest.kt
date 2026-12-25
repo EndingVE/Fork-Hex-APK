@@ -363,16 +363,34 @@ class ClipboardStoreTest {
             ClipboardStore.stripHtmlToText("<p>Hola <b>mundo</b> &amp; caf&eacute;".replace("&eacute;", "&#233;") + "</p><script>evil()</script><div>Segunda l&#237;nea</div>"),
         )
 
-        // loadPinned() rejects persisted alphanumeric OTP lines.
+        // loadPinned() rejects persisted alphanumeric OTP lines and legacy rows with non-empty otp column.
         val file = File(temp.root, "pinned_alpha_otp.tsv")
         file.writeText(
             "HXCLIP\t1\n" +
                 "c_otp_1\t1000\t\tTu código de verificación es A7K9M2\n" +
+                "c_otp_2\t1000\t482910\tTexto inocente legacy\n" +
                 "c_ok_1\t1001\t\tDirección oficina\n",
             Charsets.UTF_8,
         )
         val store = ClipboardStore(file) { 2_000L }
         assertTrue(store.awaitLoaded())
         assertEquals(listOf("Dirección oficina"), store.pinned().map { it.text })
+    }
+
+    @Test
+    fun rsi3aStripHtmlToTextIsLinearCapsLengthAndRejectsSurrogateEntities() {
+        val pathological = "<".repeat(16_000)
+        val startNs = System.nanoTime()
+        assertEquals("", ClipboardStore.stripHtmlToText(pathological))
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        assertTrue("Expected linear stripHtmlToText (<250ms), took ${elapsedMs}ms", elapsedMs < 250L)
+
+        // Over MAX_HTML_INPUT_CHARS returns empty immediately.
+        assertEquals("", ClipboardStore.stripHtmlToText("a".repeat(ClipboardStore.MAX_HTML_INPUT_CHARS + 1)))
+
+        // Surrogate and out-of-range numeric entities must never emit lone UTF-16 surrogates.
+        val surrogateOut = ClipboardStore.stripHtmlToText("a &#xD800; &#55296; &#xDFFF; &#x110000; b")
+        assertFalse(surrogateOut.any { it.isSurrogate() })
+        assertEquals("a &#xD800; &#55296; &#xDFFF; &#x110000; b", surrogateOut)
     }
 }

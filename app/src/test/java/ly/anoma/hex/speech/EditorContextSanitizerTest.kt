@@ -452,4 +452,128 @@ class EditorContextSanitizerTest {
             assertFalse("Unexpected password FP: $token", EditorContextSanitizer.isPasswordLikeSingleToken(token))
         }
     }
+
+    @Test fun rsi3aRestoresStrictRecoveryBearerHomoglyphsMetaAndTightenedTokenPolicy() {
+        // Additional Cyrillic/Greek homoglyphs.
+        assertTrue(EditorContextSanitizer.containsSensitive("\u0412earer abcdefghijklmnop")) // Cyrillic В
+        assertTrue(EditorContextSanitizer.containsSensitive("\u0392asic abcdefghijklmnop")) // Greek Β
+        assertTrue(EditorContextSanitizer.containsSensitive("passp\u0397rase secretword")) // Greek Η
+        assertTrue(EditorContextSanitizer.containsSensitive("\u039Cnemonic alpha")) // Greek Μ
+        assertTrue(EditorContextSanitizer.containsSensitive("Cookie: \u0458SESSIONID abcdef123456")) // Cyrillic ј
+        assertTrue(EditorContextSanitizer.containsSensitive("\u0501ata:text/plain;base64,SGVsbG8gd29ybGQgZnJvbSB0ZXN0IQ==")) // Cyrillic ԁ
+        assertTrue(EditorContextSanitizer.containsSensitive("\u051Dhsec_1234567890abcdef")) // Cyrillic ԝ
+
+        // cleanMeta rejects camelCase, snake_case, kebab-case, digit-adjacent, and plural sensitive hints.
+        for (meta in listOf(
+            "otpCode",
+            "userPassword",
+            "pin_code",
+            "api_key",
+            "backup_codes",
+            "credit_card",
+            "cvv2",
+            "2FA",
+            "my-secret-keys",
+            "recovery-phrases",
+            "claves_acceso",
+            "códigos",
+            "frases_seguridad",
+        )) {
+            val rejected = EditorContextSanitizer.sanitizeFieldMeta(meta, meta)
+            assertNull("Expected meta hint rejected: $meta", rejected.first)
+            assertNull("Expected meta label rejected: $meta", rejected.second)
+        }
+
+        // Restored strict fixtures + N-02 cases.
+        val sensitive = listOf(
+            "Bearer abcdefghijklmnopqrstuv",
+            "Bearer ABCDEFGHIJKLMNOP",
+            "Bearer abcdefghijklmno",
+            "Basic abcdefghijklmnop",
+            "Basic ZmFrZTpmYWtlMDAwMQ==",
+            "Authorization: Custom secretvalue",
+            "Authorization: PrivateToken abc123456",
+            "Authorization: abcdefghijkl",
+            "Authorization : Token abc12345",
+            "Cookie: PHPSESSID abcdef123456",
+            "Cookie: session=abc",
+            "rk_live_1234567890abcdef",
+            "rk_test_1234567890abcdef",
+            "SG.abcdefghijklmnop.qrstuvwxyz123456",
+            "data:text/plain;base64, SGVsbG8gd29ybGQgZnJvbSB0ZXN0IQ==",
+            "ssn 123 45 6789",
+            "ssn: 123-45-6789",
+            "passphrase my long secret",
+            "passphrase mi casa verde sol",
+            "passphrase árbol café limón",
+            "seed 1. apple 2. banana 3. cherry",
+            "seed apple, banana, cherry, dog",
+            "seed apple banana",
+            "mnemonic alpha beta",
+            "passphrase correct horse",
+            "γεια s\u03B5\u03B5d alpha beta",
+            "seed palabra1",
+            "mnemonic alpha",
+            "passphrase secretword",
+            "recovery 123456",
+            "password huntertwo",
+            "password is correcthorse",
+            "contraseña mariposa",
+            "contraseña es mariposa",
+            "secret mysecretpass",
+            "secret key mysecretkey",
+            "api-key mysecretkey",
+            "api key mysecretkey",
+            "passcode correcthorse",
+            "password! abcde123",
+            "clave=perro",
+            "clave=nueva",
+            "clave: secreta",
+            "clave 123456",
+            "clave 4829",
+            "clave Abc!@#",
+            "mi clave es Pa\$\$word",
+            "clave es MiClave!",
+            "mi clave es 998811",
+            "código A7K9M2",
+            "token: abcdefghijkl",
+            "token abcdefghijkl",
+            "token es abc123",
+            "token Ab12Cd",
+        )
+        for (sample in sensitive) {
+            assertTrue("Expected sensitive match for: $sample", EditorContextSanitizer.containsSensitive(sample))
+        }
+
+        // Strict N-03 password-like single tokens that must NOT be exempt.
+        val blockedTokens = listOf(
+            "MyPass1Word",
+            "Abc1Defg",
+            "Sun2Shine",
+            "Cat9House",
+            "Hola2Mundo",
+            "Casa7Verde",
+            "Tiger1Pro",
+            "House9Max",
+            "Summer2024",
+            "Verano2025",
+            "Dragon2024",
+            "AB123cdef",
+            "XZ99secret",
+            "AB-12345",
+            "ABC-123456",
+            "mypass_123",
+            "my-secret-99",
+            "hunter_2025",
+            "AB_12345",
+            "abc_12345",
+            "my_pass_123",
+            "Foo.Bar123.com",
+            "/ab1/cd2/ef3",
+            "MiClave2025",
+        )
+        for (token in blockedTokens) {
+            assertTrue("Expected password-like token blocked: $token", EditorContextSanitizer.isPasswordLikeSingleToken(token))
+        }
+    }
 }

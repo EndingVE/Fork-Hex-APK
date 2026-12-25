@@ -303,7 +303,7 @@ internal class ClipboardStore(
                             if (parts.size < 4) continue
                             val id = parts[0].trim()
                             val ts = parts[1].toLongOrNull() ?: continue
-                            val otp = parts[2].takeIf { it.isNotEmpty() }
+                            if (parts[2].isNotBlank()) continue
                             val text = unescapeTsv(parts[3])
                             if (id.isEmpty() || text.isBlank() ||
                                 OtpDetector.detectAlphanumericOtp(text) != null ||
@@ -315,7 +315,7 @@ internal class ClipboardStore(
                                     text = text,
                                     timestampMs = ts,
                                     pinned = true,
-                                    otpCode = otp,
+                                    otpCode = null,
                                 ),
                             )
                             if (diskEntries.size >= MAX_PINNED) break
@@ -403,6 +403,7 @@ internal class ClipboardStore(
         const val RECENT_TTL_MS = 60L * 60L * 1000L
         const val OTP_TTL_MS = 2L * 60L * 1000L
         const val MAX_CLIP_CHARS = 4000
+        internal const val MAX_HTML_INPUT_CHARS = MAX_CLIP_CHARS * 8
 
         private const val PINNED_FILENAME = "pinned_clips.tsv"
         private const val FILE_HEADER = "HXCLIP"
@@ -451,8 +452,6 @@ internal class ClipboardStore(
             "xapp-",
             "whsec_",
         )
-        private val HTML_BLOCK_BREAK_REGEX = Regex("""(?i)<\s*(?:br\s*/?|/\s*(?:p|div|li|tr|h[1-6]))\s*>""")
-        private val HTML_TAG_REGEX = Regex("""<[^>]*>""")
         private val HTML_ENTITY_REGEX = Regex("""&(?:#x([0-9A-Fa-f]+)|#(\d+)|(nbsp|amp|lt|gt|quot|apos));""")
 
         private val sharedLock = Any()
@@ -468,21 +467,57 @@ internal class ClipboardStore(
         internal fun shouldCoerceItemToText(hasContext: Boolean, hasHtmlText: Boolean, hasUri: Boolean): Boolean =
             hasContext && !hasUri
 
+        private fun isBlockBreakTag(trimmedLower: String): Boolean {
+            if (trimmedLower.startsWith("br") &&
+                (trimmedLower.length == 2 || trimmedLower.substring(2).trim() == "/")
+            ) {
+                return true
+            }
+            if (!trimmedLower.startsWith('/')) return false
+            val name = trimmedLower.substring(1).trim()
+            return name == "p" || name == "div" || name == "li" || name == "tr" ||
+                (name.length == 2 && name[0] == 'h' && name[1] in '1'..'6')
+        }
+
         internal fun stripHtmlToText(html: String): String {
+            if (html.isEmpty() || html.length > MAX_HTML_INPUT_CHARS) return ""
             var cleaned = EditorContextSanitizer.stripTagBlocks(html, "<script", "</script>", dropUnclosed = true)
             cleaned = EditorContextSanitizer.stripTagBlocks(cleaned, "<style", "</style>", dropUnclosed = true)
-            cleaned = HTML_BLOCK_BREAK_REGEX.replace(cleaned, "\n")
-            cleaned = HTML_TAG_REGEX.replace(cleaned, "")
-            cleaned = HTML_ENTITY_REGEX.replace(cleaned) { match ->
+            val stripped = StringBuilder(cleaned.length)
+            var i = 0
+            while (i < cleaned.length) {
+                val ch = cleaned[i]
+                if (ch == '<') {
+                    val close = cleaned.indexOf('>', startIndex = i + 1)
+                    if (close < 0) break
+                    val tagInner = cleaned.substring(i + 1, close).trim().lowercase(java.util.Locale.ROOT)
+                    if (isBlockBreakTag(tagInner)) {
+                        stripped.append('\n')
+                    }
+                    i = close + 1
+                } else {
+                    stripped.append(ch)
+                    i++
+                }
+            }
+            val decoded = HTML_ENTITY_REGEX.replace(stripped.toString()) { match ->
                 val hex = match.groupValues[1]
                 val dec = match.groupValues[2]
                 val named = match.groupValues[3]
                 when {
                     hex.isNotEmpty() -> hex.toIntOrNull(16)?.let { cp ->
-                        if (cp in 0..Character.MAX_CODE_POINT) String(Character.toChars(cp)) else match.value
+                        if (Character.isValidCodePoint(cp) && cp !in 0xD800..0xDFFF) {
+                            String(Character.toChars(cp))
+                        } else {
+                            match.value
+                        }
                     } ?: match.value
                     dec.isNotEmpty() -> dec.toIntOrNull()?.let { cp ->
-                        if (cp in 0..Character.MAX_CODE_POINT) String(Character.toChars(cp)) else match.value
+                        if (Character.isValidCodePoint(cp) && cp !in 0xD800..0xDFFF) {
+                            String(Character.toChars(cp))
+                        } else {
+                            match.value
+                        }
                     } ?: match.value
                     named.equals("nbsp", ignoreCase = true) -> " "
                     named.equals("amp", ignoreCase = true) -> "&"
@@ -493,7 +528,7 @@ internal class ClipboardStore(
                     else -> match.value
                 }
             }
-            return cleaned.trim()
+            return decoded.trim()
         }
 
         fun isSensitiveClip(description: ClipDescription?, text: String): Boolean {

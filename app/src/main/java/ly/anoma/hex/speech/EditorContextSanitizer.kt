@@ -21,16 +21,19 @@ internal object EditorContextSanitizer {
         Regex("xapp-[A-Za-z0-9-]{10,}"),
         Regex("whsec_[A-Za-z0-9_-]{12,}"),
         Regex("""(?i)\b[a-z][a-z0-9+.-]*://[^\s/@]+@[^\s/]+"""),
-        Regex("""(?i)\bdata:[a-z0-9.+/-]+;base64,[A-Za-z0-9+/=]{12,}"""),
+        Regex("""(?i)\bdata:[a-z0-9.+/-]+;base64,\s*[A-Za-z0-9+/=]{12,}"""),
         // JWE (5 dot-separated parts) before JWT (2-3 parts).
         Regex("""eyJ[A-Za-z0-9_=-]{8,}\.[A-Za-z0-9_=-]*\.[A-Za-z0-9_=-]+\.[A-Za-z0-9_=-]+\.[A-Za-z0-9_=-]+"""),
         Regex("""eyJ[A-Za-z0-9_=-]{10,}\.[A-Za-z0-9_=-]{10,}(?:\.[A-Za-z0-9_=-]+)?"""),
+        Regex("rk_(?:live|test)_[A-Za-z0-9]{12,}"),
+        Regex("""SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"""),
+        Regex("""(?i)\bssn\s*[:=\-]?\s*\d{3}[\s-]\d{2}[\s-]\d{4}\b"""),
         Regex("(?is)-----BEGIN [A-Z0-9 -]*PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?(?:-----END [A-Z0-9 -]*PRIVATE KEY(?: BLOCK)?-----|$)"),
-        Regex("""(?i)\b(?:Set-)?Cookie\s*:\s*[^=\r\n;,\s]+\s*=[^\r\n]*"""),
-        Regex("""(?i)\bAuthorization\s*:\s*(?:(?:Bearer|Basic|Token|Digest|ApiKey|API-Key|AWS4-HMAC-SHA256)\b[^\r\n]*|(?=\S*(?:\d|[._\-+/=]))\S{8,}[^\r\n]*)"""),
+        Regex("""(?i)\b(?:Set-)?Cookie\s*:\s*(?:[^=\r\n;,\s]+\s*=[^\r\n]*|(?:PHPSESSID|JSESSIONID|SESSIONID|SID|CSRF|XSRF|__Host-|__Secure-|auth|session|token)\b[^\r\n]*)"""),
+        Regex("""(?i)\bAuthorization\s*:\s*(?!(?:approved|denied|rejected|pending|required|needed|failed|succeeded|granted|revoked|expired|valid|invalid|optional|enabled|disabled|none|ok|yes|no)\b(?:\s|$))(?:[A-Za-z][A-Za-z0-9_-]*[ \t\u00A0]+\S{6,}[^\r\n]*|\S{8,}[^\r\n]*)"""),
         Regex("""(?i)\bx-api-key\s*:[^\r\n]*"""),
-        Regex("""(?i)\bBearer\s+(?=[A-Za-z0-9\-._~+/=]{8,}(?![A-Za-z0-9\-._~+/=]))(?=\S*(?:\d|[._\-+/=]|(?-i:[A-Z][a-z]|[a-z][A-Z])))[A-Za-z0-9\-._~+/=]{8,}"""),
-        Regex("""(?i)\bBasic\s+(?=[A-Za-z0-9+/=]{8,}(?![A-Za-z0-9+/=]))(?=[A-Za-z0-9+/=]*(?:[0-9+/=]|(?-i:[A-Z][a-z]|[a-z][A-Z])))[A-Za-z0-9+/=]{8,}"""),
+        Regex("""(?i)\bBearer[ \t\u00A0]+(?!(?:of|to|the|for|in|is|are|was|were|good|bad|news|bond|bonds|shares?|checks?|cheques?|instrument)\b)[A-Za-z0-9\-._~+/=]{8,}"""),
+        Regex("""(?i)\bBasic[ \t\u00A0]+(?!(?:instructions?|principles?|concepts?|rules?|steps?|guide|guides|training|knowledge|information|details?|settings?|options?|features?|syntax|usage|examples?|questions?|answers?|overview|summary|support|access|plan|plans|tier|tiers|account|version|model|level|skills?|needs?|requirements?|english|spanish|programming|coding|security|privacy|authentication|authorization|understanding|functionality|education|structure|architecture|components?|operations?|functions?|commands?|workflow|tutorial|documentation|mathematics|statistics|economics|chemistry|physics|biology)\b)[A-Za-z0-9+/=]{8,}(?:\s|$)"""),
     )
     private val ibanCandidate = Regex(
         """\b[A-Za-z]{2}\d{2}[ \u00A0\-\u2013][A-Za-z0-9]{4}(?:[ \u00A0\-\u2013](?=[A-Za-z0-9]*\d)[A-Za-z0-9]{4}){1,6}(?:[ \u00A0\-\u2013](?=[A-Za-z0-9]*\d)[A-Za-z0-9]{1,4})?\b|\b[A-Za-z]{2}\d{2}[A-Za-z0-9]{11,30}\b"""
@@ -39,19 +42,23 @@ internal object EditorContextSanitizer {
     private val dniNieCandidate = Regex("""(?i)\b(?:[XYZ]\.?(?:\d\.?){6}\d|\d{1,2}\.?\d{3}\.?\d{3})[-\s]?[TRWAGMYFPDXBNJZSQVHLCKE]\b""")
     private val rutCandidate = Regex("""(?i)\b(?:\d{1,2}\.?\d{3}\.?\d{3}|\d{7,8})-[\dK]\b""")
     private val sensitiveRecoveryLine = Regex(
-        """(?iu)(?:\b(?:seed|mnemonic|passphrase|recovery)(?:[ \t\u00A0]+(?:phrase|words?|key|codes?))?[ \t\u00A0]*[:=][ \t\u00A0]*\S[^\r\n]*|\b(?:seed[ \t\u00A0]+phrase|recovery[ \t\u00A0]+(?:(?:backup[ \t\u00A0]+)?(?:phrase|codes?|key|words?))|frase[ \t\u00A0]+semilla|c[oó]digo[ \t\u00A0]+de[ \t\u00A0]+recuperaci[oó]n)\b(?:[ \t\u00A0]+(?:is|es))?[ \t\u00A0]+\S[^\r\n]*|\brecovery[ \t\u00A0]+code[A-Za-z0-9_-]*\d[^\r\n]*|\b(?:seed|mnemonic|passphrase)\b(?:[ \t\u00A0]+(?:is|es))?[ \t\u00A0]+[a-z]{3,}(?:[ \t\u00A0]+[a-z]{3,}){2,}[^\r\n]*)"""
+        """(?iu)(?:\b(?:seed|mnemonic|passphrase|recovery)(?:[ \t\u00A0]+(?:backup[ \t\u00A0]+)?(?:phrases?|words?|keys?|codes?))?[ \t\u00A0]*[:=][ \t\u00A0]*\S[^\r\n]*|\b(?:(?:seed|mnemonic)[ \t\u00A0]+(?:phrases?|words?)|recovery[ \t\u00A0]+(?:backup[ \t\u00A0]+)?(?:phrases?|codes?|keys?|words?)|frase[ \t\u00A0]+semilla|c[oó]digo[ \t\u00A0]+de[ \t\u00A0]+recuperaci[oó]n)\b(?:[ \t\u00A0]+(?:is|es))?[ \t\u00A0]+\S[^\r\n]*|\brecovery[ \t\u00A0]+code[A-Za-z0-9_-]*\d[^\r\n]*|\brecovery[ \t\u00A0]+\d{4,}\b|\b(?:seed|mnemonic|passphrase)\b(?:[ \t\u00A0]+(?:is|es))?[ \t\u00A0]+(?!(?:funding|round|stage|money|capital|investor|investors|investment|startup|startups|plant|plants|oil|oils|data|file|files|database|table|value|values|generator|number|device|trick|rule|technique|memory|aid|system)\b)(?:(?:\d+[.)][ \t\u00A0]*)?[\p{L}\p{N}]{2,}(?:[ \t\u00A0,]+(?:\d+[.)][ \t\u00A0]*)?[\p{L}\p{N}]{2,})+[^\r\n]*|(?=\S*\d)\S{4,}|\S{8,})|\bmnemonic\b(?:[ \t\u00A0]+(?:is|es))?[ \t\u00A0]+(?!(?:funding|round|stage|money|capital|investor|investors|investment|startup|startups|plant|plants|oil|oils|data|file|files|database|table|value|values|generator|number|device|trick|rule|technique|memory|aid|system)\b)[\p{L}\p{N}]{4,})"""
     )
     private val sensitiveBankingValue = Regex(
         """(?iu)(?:\biban\b\s*(?:[:=]\s*\S+|(?:\s+(?:es|is))?\s+[A-Za-z]{2}\d{2}(?:(?:[ \u00A0\-\u2013]+[A-Za-z0-9]{4}(?=[ \u00A0\-\u2013]+[A-Za-z0-9]*\d))?(?:[ \u00A0\-\u2013]+(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{1,4})+|[A-Za-z0-9]{4,}))|\bssn\b\s*(?:[:=]\s*\S+|(?:\s+(?:es|is))?\s+\d[\d-]{3,}\b)|\brouting\b(?:\s+(?:number|no\.?|#))?\s*[:=\-]?\s*\d{4,}\b|\bswift\b(?:(?:/bic|\s+code)?\s*[:=]\s*[A-Za-z0-9]{6,11}\b|\s+(?-i:[A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?)\b))"""
     )
     private val sensitiveValue = Regex(
-        """(?iu)(?:\b(?:otp|pin|nip|totp|2fa|mfa|cvv|cvc|ccv|one[- ]time(?:\s+(?:code|password|pin))?|api[- ]?key|password|contrase[nñ]a|secret(?:\s+key)?|passcode)\b\s*[:=]\s*(?:\d(?:[\s-]?\d){3,7}|\S+)|\b(?:otp|pin|nip|totp|2fa|mfa|cvv|cvc|ccv|one[- ]time(?:\s+(?:code|password|pin))?|api[- ]?key|password|contrase[nñ]a|secret(?:\s+key)?|passcode)\b(?:\s+(?:es|is))?\s+(?:\d(?:[\s-]?\d){2,7}\b|(?=\S*\d)[A-Za-z0-9_.\-+/=!@#$%^&*]{4,})|\b(?:password|contrase[nñ]a|passcode|api[- ]?key)\b(?:\s+(?:es|is))?\s+(?:(?-i:[A-Z][a-z]+[A-Z][A-Za-z0-9]*|[a-z]+[A-Z][A-Za-z0-9]*)|(?=\S*[!@#$%^&*_+=])\S{6,}))"""
+        """(?iu)(?:\b(?:otp|pin|nip|totp|2fa|mfa|cvv|cvc|ccv|one[- ]time(?:\s+(?:code|password|pin))?|api[- ]?key|password|contrase[nñ]a|secret(?:\s+key)?|passcode)\b\s*[:=]\s*(?:\d(?:[\s-]?\d){3,7}|\S+)|\b(?:otp|pin|nip|totp|2fa|mfa|cvv|cvc|ccv|one[- ]time(?:\s+(?:code|password|pin))?|api[- ]?key|password|contrase[nñ]a|secret(?:\s+key)?|passcode)\b(?:\s+(?:es|is))?\s+(?:\d(?:[\s-]?\d){2,7}\b|(?=\S*\d)[A-Za-z0-9_.\-+/=!@#$%^&*]{4,})|\b(?:password|contrase[nñ]a|passcode|api[- ]?key)\b(?:\s+(?:es|is))?\s+(?:(?-i:[A-Z][a-z]+[A-Z][A-Za-z0-9]*|[a-z]+[A-Z][A-Za-z0-9]*)|(?=\S*[!@#$%^&*_+=])\S{6,})|\b(?:password|contrase[nñ]a|passcode|api[- ]?key|secret(?:[ \t\u00A0]+key)?)\b(?:[!:=][ \t\u00A0]*|[ \t\u00A0]+)(?:(?:es|is)[ \t\u00A0]+)?(?:(?=\S*\d)\S{4,}|(?!(?:manager|managers|reset|policy|policies|field|fields|input|screen|prompt|page|form|change|changed|update|updated|forgot|forgotten|recovery|strength|length|rules?|requirements?|docs?|documentation|guide|recipe|recipes|sauce|ingredient|ingredients|garden|menu|project|mission|meeting|message|agent|service|santa|weapon|ballot|admirer|keeper|society|olvidada|olvidado|incorrecta|incorrecto|inv[aá]lida|inv[aá]lido|segura|seguro|fuerte|d[eé]bil|actual|nueva|nuevo|vieja|anterior|temporal|del|de|la|el|los|las|un|una|para|por|con|sin|en|es|is|of|for|the|to|in|and|or|not|too|very|my|your|mi|tu|su|that|this|here|there|check|checks|valid|invalid|expired|missing|required|needed|empty|blank|wrong|error|errors|failed|store|storage|vault|app|tool|header|headers|param|params|prefix|prefixes|format|limit|limits|rotation|leak|leaks|scanner|detector|filter)\b(?![\p{L}\p{N}_]))\S{6,}))"""
     )
     private val sensitiveAmbiguousEs = Regex(
-        """(?iu)(?:\bclave\b\s*[:=]\s*(?:\d(?:[\s-]?\d){3,7}|(?=\S*(?:\d|[._\-+/=!@#$%^&*]))\S+|(?!\b(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|alta|baja|media|libre|p[uú]blica|privada|principal|final|inicial|nueva|vieja)\b)[A-Za-zÀ-ÿ]{6,})|\bclave\s+(?:es|is)\s+(?:\d(?:[\s-]?\d){3,7}\b|(?=\S*\d)[A-Za-z0-9_.\-+/=]{4,})|\b(?:mi|tu|su)\s+clave\s+(?:es|is)\s+(?!(?:el|la|un|una|los|las|de|del|en|para|por|que|no|si|sí|muy|más|tan|ser|estar|tener|hacer|ir|poder|dar|ver|saber)\b)[A-Za-z0-9_.\-+/=]{6,}|\bc[oó]digo\b(?!\s+postal\b)\s*[:=]\s*(?:\d(?:[\s-]?\d){3,7}|(?=\S*\d)[A-Za-z0-9_-]{4,})|\bc[oó]digo\b(?!\s+postal\b)(?:\s+(?:es|is))?\s+\d(?:[\s-]?\d){3,7}\b|\bc[oó]digo\b(?!\s+postal\b)\s+(?:es|is)\s+(?=\S*\d)[A-Za-z0-9_-]{4,}|\btoken\b\s*[:=]\s*(?=\S*(?:\d|[._\-+/=]))\S{6,}|\btoken\b(?:\s+(?:es|is))?\s+(?:\d(?:[\s-]?\d){3,7}\b|(?=\S*\d)(?!\d+[kKmMgG]\b)[A-Za-z0-9_.\-+/=]{8,}))"""
+        """(?iu)(?:\bclave\b[ \t\u00A0]*[:=][ \t\u00A0]*\S{4,}|\bclave[ \t\u00A0]+(?:(?:es|is)[ \t\u00A0]+)?(?:\d(?:[\s-]?\d){3,7}\b|(?=\S*(?:\d|[!@#$%^&*+=]))\S{4,}|(?<=(?:\bes|\bis)[ \t\u00A0]+)(?:(?-i:[A-Z][a-z]+[A-Z]\S*)|\S*[!@#$%^&*+=]\S*))|\b(?:mi|tu|su)[ \t\u00A0]+clave[ \t\u00A0]+(?:es|is)[ \t\u00A0]+(?!(?:el|la|un|una|los|las|de|del|en|para|por|que|no|si|sí|muy|más|tan|ser|estar|tener|hacer|ir|poder|dar|ver|saber|fundamental|principal|importante|necesaria|posible|simple|sencilla|facil|fácil|dificil|difícil|priorizar)\b)[A-Za-z0-9_.\-+/=]{6,}|\bc[oó]digo\b(?![ \t\u00A0]+postal\b)(?:[ \t\u00A0]*[:=][ \t\u00A0]*(?:\d(?:[\s-]?\d){3,7}|(?=\S*\d)[A-Za-z0-9_-]{4,})|(?:[ \t\u00A0]+(?:es|is))?[ \t\u00A0]+(?:\d(?:[\s-]?\d){3,7}\b|(?=\S*\d)(?=\S*[A-Za-z])(?!QR\d{1,4}\b)(?!v\d)[A-Za-z0-9_-]{5,12}\b))|\btoken\b[ \t\u00A0]*[:=][ \t\u00A0]*\S{6,}|\btoken\b[ \t\u00A0]+(?:(?:es|is)[ \t\u00A0]+)?(?:\d(?:[\s-]?\d){3,7}\b|(?=\S*\d)(?!\d+[kKmMgG]\b)[A-Za-z0-9_.\-+/=]{6,}|(?!(?:of|de|del|en|para|limit|limits|system|systems|count|counts|budget|window|bucket|price|prices|value|values|supply|market|holder|holders|length|usage|refresh|expiry|expired|revoked|invalid|missing|header|parser|stream|based|format|string|object|class|model|design|access|session|bearer|appreciation)\b)[A-Za-z0-9_.\-+/=]{10,}))"""
     )
+    private val metaCamelSplit1 = Regex("""([a-z\p{Ll}])([A-Z\p{Lu}])""")
+    private val metaCamelSplit2 = Regex("""([A-Z\p{Lu}]+)([A-Z\p{Lu}][a-z\p{Ll}])""")
+    private val metaLetterDigitSplit = Regex("""([\p{L}])(\d)""")
+    private val metaDigitLetterSplit = Regex("""(\d)([\p{L}])""")
     private val sensitiveFieldMeta = Regex(
-        """(?iu)(?:\b(?:password|passcode|pin|nip|otp|totp|2fa|mfa|iban|seed|mnemonic|passphrase|recovery|cvv|cvc|ccv|one[- ]time|bearer|api[- ]?key|ssn|routing|swift|auth|backup|respaldo|token|clave|c[oó]digo|secret|tarjeta|card)\b|\bverif\w*)"""
+        """(?iu)(?:\b(?:passwords?|passcodes?|pins?|nips?|otps?|totp|2\s*fa|mfa|iban|seeds?|mnemonics?|passphrases?|recovery|cvv|cvc|ccv|one[- ]time|bearer|api\s*keys?|ssn|routing|swift|auth|backup|respaldo|tokens?|claves?|c[oó]digos?|secrets?|tarjetas?|cards?|codes?|keys?|phrases?|frases?)\b|\bverif\w*)"""
     )
     private val styleUrlOrEmail = Regex("""(?i)(?:https?://\S+|www\.\S+|\S+@\S+)""")
     private val styleDigitRun = Regex("""\d{4,}""")
@@ -63,17 +70,21 @@ internal object EditorContextSanitizer {
     private val schemelessUrlPattern = Regex("""^(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?::\d{1,5})?(?:/\S*)?$""")
     private val emailPattern = Regex("""^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$""")
     private val unixPathPattern = Regex("""^/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+$""")
+    private val unixAlphaSegmentPattern = Regex("""^[A-Za-z]{3,}$""")
     private val isoDatePattern = Regex("""^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?$""")
     private val semverPattern = Regex("""^[vV]?\d+(?:\.\d+){1,3}(?:-[A-Za-z0-9.]+)?(?:\+[A-Za-z0-9.]+)?$""")
     private val numericSeparatedPattern = Regex("""^\d+(?:[.-]\d+)+$""")
-    private val ticketPattern = Regex("""^[A-Z]{2,8}-\d{1,6}$""")
-    private val singleCaseIdentPattern = Regex("""^(?:[a-z0-9]+(?:[-_][a-z0-9.]+)+|[A-Z0-9]+(?:[-_][A-Z0-9.]+)+)$""")
-    private val camelCodeDigitPattern = Regex("""^[A-Z][A-Za-z]{2,}\d{1,2}[A-Z][a-z]{3,}$""")
+    private val ticketPattern = Regex("""^[A-Z]{3,6}-\d{1,5}$""")
+    private val singleCaseIdentPattern = Regex("""^[a-z]{2,}(?:[-_][a-z]{2,})*[-_]\d{1,4}(?:\.\d{1,3})?$""")
+    private val sensitiveIdentFragment = Regex("""(?:pass|secret|clave|hunter|pwd|admin|pin|otp|key|token|cred|auth|wifi|bank)""")
+    private val camelCodeDigitPattern = Regex(
+        """^(?:Http|OAuth|Web|Base|Utf|Sha|Md|Aes|Rsa|Tls|Ssl|Ip|Dns|Ssh|Sql|Xml|Html|Css|Api|Sdk|Cpu|Gpu|S3|Ec2|B64)[0-9]{1,2}[A-Z][a-z]{2,}[A-Za-z]*$""",
+    )
     private val productTokenPattern = Regex(
-        """^(?:[A-Za-z]{2,}\d{1,2}(?:\.\d{1,3}){1,2}|[A-Za-z]{2,5}-\d{1,3}(?:-[A-Za-z][A-Za-z0-9]*)+|[A-Za-z]{4,}(?:[A-Z]\d{1,2}|\d{1,2}(?:Pro|Max|Plus|Ultra|Mini|Air|Lite)?)|[A-Za-z]{4,}(?:19|20)\d{2}|[A-Z]{2,5}\d{1,3}[a-z]{2,})$""",
+        """^(?:(?:iOS|macOS|iPadOS|watchOS|tvOS|visionOS|Android|Ubuntu|Debian|Fedora|Windows|Linux|JDK|JRE|Java|Kotlin|Python|Node|Ruby|Rust|Swift|Go|Clang|GCC|LLVM|PostgreSQL|Postgres|MySQL|SQLite|MongoDB|Redis|Kafka|Docker|Kubernetes|K8s|Nginx|Apache|GraphQL|TypeScript|React|Next|Vite|Gradle|Maven|MacBook|iPhone|iPad|Galaxy|Pixel|ThinkPad|Surface|Claude|Gemini|Llama|Qwen|DeepSeek|Mistral|Whisper|Orukeet|Cohere|GPT|HexIME)(?:[A-Z]?\d{1,2}(?:\.\d{1,3}){0,2}(?:Pro|Max|Ultra|Mini|Plus|Air|SE|LTS)?|(?:19|20)\d{2}|-\d{1,2}(?:-[A-Za-z][A-Za-z0-9]*)+)|(?:SHA(?:1|224|256|384|512)|MD5)sum)$""",
     )
     private val commonPasswordPrefixPattern = Regex(
-        """(?i)^(?:password|passwd|passcode|pass(?=\d|[^A-Za-z])|clave(?=\d|[^A-Za-z]|$|(?-i:[A-Z]))|contrase[nñ]a|wifi(?=\d|[^A-Za-z]|$)|bank(?=\d|[^A-Za-z]|$)|banco(?=\d|[^A-Za-z]|$)|secret|admin|qwerty|letmein|welcome)""",
+        """(?i)^(?:password|passwd|passcode|(?:my|the)?pass(?=\d|[^A-Za-z])|(?:mi|tu|su)?clave(?=\d|[^A-Za-z]|$|(?-i:[A-Z]))|contrase[nñ]a|wifi(?=\d|[^A-Za-z]|$)|bank(?=\d|[^A-Za-z]|$)|banco(?=\d|[^A-Za-z]|$)|secret|admin|qwerty|letmein|welcome)""",
     )
     private const val STRONG_SYMBOLS = "!@#$%^&*+=~?/|\\:;<>"
     private const val DNI_LETTERS = "TRWAGMYFPDXBNJZSQVHLCKE"
@@ -186,6 +197,13 @@ internal object EditorContextSanitizer {
                 '\u03A4' -> 'T' // Greek Τ
                 '\u03BA' -> 'k' // Greek κ
                 '\u039A' -> 'K' // Greek Κ
+                '\u0412' -> 'B' // Cyrillic В
+                '\u0458' -> 'j' // Cyrillic ј
+                '\u0501' -> 'd' // Cyrillic ԁ
+                '\u051D' -> 'w' // Cyrillic ԝ
+                '\u0392' -> 'B' // Greek Β
+                '\u0397' -> 'H' // Greek Η
+                '\u039C' -> 'M' // Greek Μ
                 '\u039D' -> 'N' // Greek Ν
                 else -> c
             }
@@ -323,11 +341,35 @@ internal object EditorContextSanitizer {
         Word(it.range.first, it.range.last + 1, it.value.lowercase(Locale.ROOT))
     }.toList()
 
+    private fun normalizeMetaForCheck(collapsed: String): String =
+        foldHomoglyphs(collapsed)
+            .replace('_', ' ')
+            .replace('-', ' ')
+            .replace(metaCamelSplit1, "$1 $2")
+            .replace(metaCamelSplit2, "$1 $2")
+            .replace(metaLetterDigitSplit, "$1 $2")
+            .replace(metaDigitLetterSplit, "$1 $2")
+
     private fun cleanMeta(raw: String?, maxChars: Int): String? {
         if (raw.isNullOrBlank()) return null
         val collapsed = normalizeText(raw, keepNewlineTab = true).replace(Regex("""[\r\n\t]+"""), " ").trim()
-        if (collapsed.isEmpty() || sensitiveFieldMeta.containsMatchIn(foldHomoglyphs(collapsed))) return null
+        if (collapsed.isEmpty() || sensitiveFieldMeta.containsMatchIn(normalizeMetaForCheck(collapsed))) return null
         return neutralizeTagDelimiters(collapsed.take(maxChars))
+    }
+
+    private fun hasMixedCaseAndDigit(value: String): Boolean {
+        var hasLower = false
+        var hasUpper = false
+        var hasDigit = false
+        for (c in value) {
+            when {
+                c.isLowerCase() -> hasLower = true
+                c.isUpperCase() -> hasUpper = true
+                c.isDigit() -> hasDigit = true
+            }
+            if (hasLower && hasUpper && hasDigit) return true
+        }
+        return false
     }
 
     internal fun isPasswordLikeSingleToken(trimmed: String): Boolean {
@@ -338,7 +380,10 @@ internal object EditorContextSanitizer {
         ) {
             return false
         }
-        if (schemelessUrlPattern.matches(trimmed) || emailPattern.matches(trimmed) || unixPathPattern.matches(trimmed)) {
+        if ((schemelessUrlPattern.matches(trimmed) && !hasMixedCaseAndDigit(trimmed.substringBefore('/'))) ||
+            emailPattern.matches(trimmed) ||
+            (unixPathPattern.matches(trimmed) && trimmed.split('/').any { unixAlphaSegmentPattern.matches(it) })
+        ) {
             return false
         }
         var hasLower = false
@@ -370,7 +415,7 @@ internal object EditorContextSanitizer {
             semverPattern.matches(trimmed) ||
             numericSeparatedPattern.matches(trimmed) ||
             ticketPattern.matches(trimmed) ||
-            singleCaseIdentPattern.matches(trimmed) ||
+            (singleCaseIdentPattern.matches(trimmed) && !sensitiveIdentFragment.containsMatchIn(trimmed)) ||
             camelCodeDigitPattern.matches(trimmed) ||
             productTokenPattern.matches(trimmed)
         ) {
