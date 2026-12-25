@@ -144,6 +144,7 @@ internal class TextRewriteController internal constructor(
         val targetLanguage: TranslateLanguage?,
         val previewMode: AiPreviewMode,
         val clipboardHint: String?,
+        val language: String? = null,
     )
 
     var state: UiState = UiState.Idle
@@ -177,6 +178,7 @@ internal class TextRewriteController internal constructor(
         targetLanguage: TranslateLanguage? = null,
         previewMode: AiPreviewMode = AiPreviewMode.Smart,
         clipboardHint: String? = null,
+        language: String? = null,
         onApply: (replacement: String, target: ExtractedTarget) -> Boolean,
     ) {
         cancelActiveRequest()
@@ -245,6 +247,7 @@ internal class TextRewriteController internal constructor(
             targetLanguage = targetLanguage,
             previewMode = previewMode,
             clipboardHint = sanitizedClipboard,
+            language = language,
         )
 
         val systemPrompt = buildSystemPrompt(action, personalContext, targetLanguage)
@@ -302,7 +305,7 @@ internal class TextRewriteController internal constructor(
                             rawOutput = outcome.text,
                             original = target.text,
                             action = action,
-                            language = null,
+                            language = if (action == TextAiAction.TranslateToEnglish || action == TextAiAction.TranslateToSpanish) null else language,
                         )
                         if (cleaned == null) {
                             updateState(UiState.Error(RewriteErrorKind.InvalidResponse))
@@ -369,6 +372,7 @@ internal class TextRewriteController internal constructor(
             targetLanguage = req.targetLanguage,
             previewMode = previewModeOverride ?: req.previewMode,
             clipboardHint = req.clipboardHint,
+            language = req.language,
             onApply = onApply,
         )
         return true
@@ -554,29 +558,8 @@ internal class TextRewriteController internal constructor(
         return EditorContextSanitizer.containsSensitive(trimmed)
     }
 
-    private fun isPasswordLikeSingleToken(trimmed: String): Boolean {
-        if (trimmed.length < 8 || trimmed.any(Char::isWhitespace)) return false
-        if (isoDatePattern.matches(trimmed) || semverPattern.matches(trimmed)) {
-            return false
-        }
-        var hasDigit = false
-        var hasUpper = false
-        var hasLower = false
-        var hasSymbol = false
-        for (c in trimmed) {
-            when {
-                c.isDigit() -> hasDigit = true
-                c.isUpperCase() -> hasUpper = true
-                c.isLowerCase() -> hasLower = true
-                !c.isLetterOrDigit() -> hasSymbol = true
-            }
-        }
-        if (!hasDigit) return false
-        if (commonPasswordPrefixPattern.containsMatchIn(trimmed)) return true
-        if (productTokenPattern.matches(trimmed) || technicalTokenPattern.matches(trimmed)) return false
-        if (hasSymbol) return true
-        return hasUpper && hasLower
-    }
+    private fun isPasswordLikeSingleToken(trimmed: String): Boolean =
+        EditorContextSanitizer.isPasswordLikeSingleToken(trimmed)
 
     private fun errorKindFor(reason: FallbackReason): RewriteErrorKind = when (reason) {
         FallbackReason.MissingKey -> RewriteErrorKind.MissingKey
@@ -606,16 +589,6 @@ internal class TextRewriteController internal constructor(
         private const val MAX_TERM_CHARS = 32
         private const val MAX_CUSTOM_INSTRUCTION_CHARS = 240
         private const val MAX_CLIPBOARD_HINT_CHARS = 400
-
-        private val isoDatePattern = Regex("""^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?$""")
-        private val semverPattern = Regex("""^[vV]?\d+(?:\.\d+){1,3}(?:-[A-Za-z0-9.]+)?(?:\+[A-Za-z0-9.]+)?$""")
-        private val productTokenPattern = Regex("""^[A-Za-z]{2,}\d{1,2}$|^[A-Za-z]{2,5}-\d{1,3}(?:-[A-Za-z][A-Za-z0-9]*)+$""")
-        private val technicalTokenPattern = Regex(
-            """^(?:[A-Za-z]{4,}\d{1,2}\.\d{1,3}(?:\.\d{1,3})?|[A-Za-z]{4,}(?:19|20)\d{2}|[A-Za-z]{4,}\d{1,2}|[A-Z]{2,5}\d{1,3}[a-z]{2,})$""",
-        )
-        private val commonPasswordPrefixPattern = Regex(
-            """(?i)^(?:password|passwd|passcode|pass(?=\d|[^A-Za-z])|clave(?=\d|[^A-Za-z]|$)|contrase[nñ]a|wifi(?=\d|[^A-Za-z]|$)|bank(?=\d|[^A-Za-z]|$)|banco(?=\d|[^A-Za-z]|$)|secret|admin|qwerty|letmein|welcome)""",
-        )
 
         private val defaultExecutor: Executor by lazy {
             Executors.newSingleThreadExecutor { runnable ->
