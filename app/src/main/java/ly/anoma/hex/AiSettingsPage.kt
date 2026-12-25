@@ -135,6 +135,8 @@ internal fun AiStructuringPage(
     var sandboxBusy by remember { mutableStateOf(false) }
     var sandboxOutput by remember { mutableStateOf<String?>(null) }
     var sandboxError by remember { mutableStateOf<String?>(null) }
+    var aiKeySaving by remember { mutableStateOf(false) }
+    var aiKeySaveFailed by remember { mutableStateOf(false) }
     var testJob by remember { mutableStateOf<Job?>(null) }
     var sandboxCancel by remember { mutableStateOf<RewriteCancel?>(null) }
     var activeTestCancel by remember { mutableStateOf<RewriteCancel?>(null) }
@@ -193,10 +195,10 @@ internal fun AiStructuringPage(
         }
         AiPreset.entries.forEachIndexed { i, preset ->
             if (i != 0) Rule()
-            Entry(
-                stringResource(preset.labelRes()),
-                stringResource(preset.summaryRes()),
-                if (preset == aiPreset) "✓" else "",
+            SelectableEntry(
+                title = stringResource(preset.labelRes()),
+                selected = preset == aiPreset,
+                note = stringResource(preset.summaryRes()),
             ) {
                 speech.aiPreset = preset
             }
@@ -218,6 +220,7 @@ internal fun AiStructuringPage(
                     onAiInstructionsDraftChange(input.take(AiConfig.MAX_CUSTOM_INSTRUCTIONS))
                 },
                 placeholder = stringResource(R.string.ai_custom_instructions_hint),
+                modifier = Modifier.fillMaxWidth(),
                 maxLines = 3,
             )
         }
@@ -238,38 +241,71 @@ internal fun AiStructuringPage(
             }
             InputBox(
                 value = aiKeyDraft,
-                onValueChange = { onAiKeyDraftChange(it.replace("\n", "").replace("\r", "")) },
+                onValueChange = {
+                    aiKeySaveFailed = false
+                    onAiKeyDraftChange(it.replace("\n", "").replace("\r", ""))
+                },
                 placeholder = stringResource(
                     if (hasAiKey) R.string.ai_api_key_hint_replace else R.string.ai_api_key_hint_paste,
                 ),
+                modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 fontSize = 15,
                 visualTransformation = PasswordVisualTransformation(),
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val canSave = aiKeyDraft.isNotBlank()
-                val canClear = hasAiKey || aiKeyDraft.isNotEmpty()
+                val canSave = !aiKeySaving && aiKeyDraft.isNotBlank()
+                val canClear = !aiKeySaving && (hasAiKey || aiKeyDraft.isNotEmpty())
                 ActionButton(
                     stringResource(R.string.common_save),
                     modifier = Modifier.weight(1f),
                     primary = true,
                     enabled = canSave,
                 ) {
-                    speech.saveApiKey(aiKeyDraft)
-                    OpenCodeGoRewriter.shared(context).resetCircuit()
-                    onAiKeyDraftChange("")
-                    onAiTestStatusChange(null)
+                    val draft = aiKeyDraft
+                    aiKeySaving = true
+                    aiKeySaveFailed = false
+                    scope.launch {
+                        val saved = withContext(Dispatchers.IO) { speech.saveApiKey(draft) }
+                        if (saved) {
+                            OpenCodeGoRewriter.shared(context).resetCircuit()
+                            onAiKeyDraftChange("")
+                            onAiTestStatusChange(null)
+                            aiKeySaveFailed = false
+                        } else {
+                            aiKeySaveFailed = true
+                        }
+                        aiKeySaving = false
+                    }
                 }
                 ActionButton(
                     stringResource(R.string.common_clear),
                     modifier = Modifier.weight(1f),
                     enabled = canClear,
                 ) {
-                    speech.saveApiKey(null)
-                    OpenCodeGoRewriter.shared(context).resetCircuit()
-                    onAiKeyDraftChange("")
-                    onAiTestStatusChange(null)
+                    aiKeySaving = true
+                    aiKeySaveFailed = false
+                    scope.launch {
+                        val cleared = withContext(Dispatchers.IO) { speech.saveApiKey(null) }
+                        if (cleared) {
+                            OpenCodeGoRewriter.shared(context).resetCircuit()
+                            onAiKeyDraftChange("")
+                            onAiTestStatusChange(null)
+                            aiKeySaveFailed = false
+                        } else {
+                            aiKeySaveFailed = true
+                        }
+                        aiKeySaving = false
+                    }
                 }
+            }
+            if (aiKeySaveFailed) {
+                Label(
+                    stringResource(R.string.ai_api_key_save_failed),
+                    size = 13,
+                    muted = true,
+                    lines = 2,
+                )
             }
         }
     }
@@ -283,7 +319,10 @@ internal fun AiStructuringPage(
         }
         models.forEach { candidate ->
             Rule()
-            Entry(candidate, null, if (candidate == aiModel) "✓" else "") {
+            SelectableEntry(
+                title = candidate,
+                selected = candidate == aiModel,
+            ) {
                 if (candidate != speech.aiModel) {
                     speech.aiModel = candidate
                     OpenCodeGoRewriter.shared(context).resetCircuit()
@@ -309,7 +348,7 @@ internal fun AiStructuringPage(
                 modifier = Modifier,
                 primary = true,
                 enabled = canUse,
-                height = 40.dp,
+                height = 48.dp,
                 fontSize = 14,
                 horizontalPadding = 14.dp,
             ) {
@@ -394,6 +433,7 @@ internal fun AiStructuringPage(
                 value = sandboxDraft,
                 onValueChange = { sandboxDraft = it.take(600) },
                 placeholder = stringResource(R.string.ai_sandbox_placeholder),
+                modifier = Modifier.fillMaxWidth(),
                 maxLines = 4,
             )
             val canRunSandbox = !sandboxBusy && hasAiKey && sandboxDraft.isNotBlank()
@@ -492,10 +532,10 @@ internal fun AiPresetsPage(
     Card {
         AiPreset.entries.forEachIndexed { i, preset ->
             if (i != 0) Rule()
-            Entry(
-                stringResource(preset.labelRes()),
-                stringResource(preset.summaryRes()),
-                if (preset == aiPreset) "✓" else "",
+            SelectableEntry(
+                title = stringResource(preset.labelRes()),
+                selected = preset == aiPreset,
+                note = stringResource(preset.summaryRes()),
             ) {
                 speech.aiPreset = preset
                 onDone()

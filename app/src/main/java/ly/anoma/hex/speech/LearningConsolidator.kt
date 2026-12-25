@@ -34,10 +34,30 @@ internal data class ConsolidationOutput(
     val processedThroughTs: Long,
 )
 
+internal enum class ConsolidationSkipReason {
+    AlreadyRunning,
+    NoPendingCorrections,
+    ThresholdNotReached,
+    NoSamples,
+    NoSamplesFitInPrompt,
+}
+
+internal enum class ConsolidationErrorCode {
+    MalformedOrEmptyOutput,
+    RemoteError,
+}
+
 internal sealed interface ConsolidationStatus {
     data class Ok(val output: ConsolidationOutput, val rulesApplied: Int) : ConsolidationStatus
-    data class Skipped(val reason: String) : ConsolidationStatus
-    data class Error(val message: String) : ConsolidationStatus
+    data class Skipped(
+        val reason: String,
+        val code: ConsolidationSkipReason? = null,
+    ) : ConsolidationStatus
+    data class Error(
+        val message: String,
+        val code: ConsolidationErrorCode = ConsolidationErrorCode.RemoteError,
+        val fallbackReason: FallbackReason? = null,
+    ) : ConsolidationStatus
 }
 
 internal object LearningConsolidator {
@@ -96,13 +116,24 @@ internal object LearningConsolidator {
         cancel: RewriteCancel = RewriteCancel(),
     ): ConsolidationStatus {
         if (!inFlight.compareAndSet(false, true)) {
-            return ConsolidationStatus.Skipped("Consolidation already running")
+            return ConsolidationStatus.Skipped(
+                "Consolidation already running",
+                ConsolidationSkipReason.AlreadyRunning,
+            )
         }
         try {
             val pending = learned.pendingConsolidationEvents(preferences.lastConsolidatedEventTs, limit = 30)
-            if (pending.isEmpty()) return ConsolidationStatus.Skipped("No pending corrections")
+            if (pending.isEmpty()) {
+                return ConsolidationStatus.Skipped(
+                    "No pending corrections",
+                    ConsolidationSkipReason.NoPendingCorrections,
+                )
+            }
             if (!force && !shouldAutoConsolidate(pending.size, nowMs, preferences.lastConsolidatedAt, preferences.lastConsolidationFailedAt)) {
-                return ConsolidationStatus.Skipped("Threshold not reached")
+                return ConsolidationStatus.Skipped(
+                    "Threshold not reached",
+                    ConsolidationSkipReason.ThresholdNotReached,
+                )
             }
             val dominantLang = pending.asSequence()
                 .map { it.language.trim() }
@@ -228,11 +259,18 @@ internal object LearningConsolidator {
         cancel: RewriteCancel = RewriteCancel(),
         model: String = AiConfig.DEFAULT_MODEL,
     ): ConsolidationStatus {
-        if (input.samples.isEmpty()) return ConsolidationStatus.Skipped("No samples")
+        if (input.samples.isEmpty()) {
+            return ConsolidationStatus.Skipped("No samples", ConsolidationSkipReason.NoSamples)
+        }
         val nonce = "batch_" + UUID.randomUUID().toString().replace("-", "").take(12)
         val systemPrompt = buildSystemPrompt(nonce)
         val built = buildUserPrompt(input, nonce)
-        if (built.serializedSamples.isEmpty()) return ConsolidationStatus.Skipped("No samples fit in prompt")
+        if (built.serializedSamples.isEmpty()) {
+            return ConsolidationStatus.Skipped(
+                "No samples fit in prompt",
+                ConsolidationSkipReason.NoSamplesFitInPrompt,
+            )
+        }
         val processedThroughTs = built.serializedSamples.maxOfOrNull { it.timestamp } ?: 0L
         val outcome = rewriter.completeText(
             systemPrompt = systemPrompt,
@@ -246,7 +284,15 @@ internal object LearningConsolidator {
             cancel = cancel,
         )
         return when (outcome) {
-            is CompletionOutcome.Failed -> ConsolidationStatus.Error(outcome.message)
+            is CompletionOutcome.Failed -> ConsolidationStatus.Error(
+                message = outcome.message,
+                code = if (outcome.reason == FallbackReason.InvalidResponse) {
+                    ConsolidationErrorCode.MalformedOrEmptyOutput
+                } else {
+                    ConsolidationErrorCode.RemoteError
+                },
+                fallbackReason = outcome.reason,
+            )
             is CompletionOutcome.Ok -> {
                 val parsed = parseAndValidateInternal(
                     outcome.text,
@@ -258,7 +304,10 @@ internal object LearningConsolidator {
                 val applied = output.asrAliases.size + output.typingPairs.size + output.vocabulary.size +
                     if (output.styleProfile.isNotEmpty()) 1 else 0
                 if (applied == 0 && parsed.recognizedLines == 0) {
-                    ConsolidationStatus.Error("Malformed or empty consolidation output")
+                    ConsolidationStatus.Error(
+                        "Malformed or empty consolidation output",
+                        ConsolidationErrorCode.MalformedOrEmptyOutput,
+                    )
                 } else {
                     ConsolidationStatus.Ok(output, applied)
                 }

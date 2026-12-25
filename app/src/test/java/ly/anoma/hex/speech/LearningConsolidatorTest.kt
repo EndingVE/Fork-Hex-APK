@@ -297,6 +297,7 @@ class LearningConsolidatorTest {
                 nowMs = 10_000_000L,
             )
             assertTrue(skipped is ConsolidationStatus.Skipped)
+            assertEquals(ConsolidationSkipReason.ThresholdNotReached, (skipped as ConsolidationStatus.Skipped).code)
             assertEquals(0, server.requests.size)
 
             val status = LearningConsolidator.consolidateLearnedModel(
@@ -421,6 +422,7 @@ class LearningConsolidatorTest {
                 nowMs = 10_000L,
             )
             assertTrue(err is ConsolidationStatus.Error)
+            assertEquals(ConsolidationErrorCode.MalformedOrEmptyOutput, (err as ConsolidationStatus.Error).code)
             assertEquals(0L, prefs.lastConsolidatedAt)
             assertEquals(0L, prefs.lastConsolidatedEventTs)
             assertEquals(10_000L, prefs.lastConsolidationFailedAt)
@@ -439,6 +441,7 @@ class LearningConsolidatorTest {
                 nowMs = 20_000L,
             )
             assertTrue(err is ConsolidationStatus.Error)
+            assertEquals(ConsolidationErrorCode.MalformedOrEmptyOutput, (err as ConsolidationStatus.Error).code)
             assertEquals(0L, prefs.lastConsolidatedAt)
             assertEquals(0L, prefs.lastConsolidatedEventTs)
         }

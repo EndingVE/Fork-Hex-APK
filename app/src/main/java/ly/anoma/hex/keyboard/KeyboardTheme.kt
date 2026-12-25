@@ -1,7 +1,9 @@
 package ly.anoma.hex.keyboard
 
+import androidx.annotation.StringRes
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import ly.anoma.hex.R
 
 /** The keyboard's look, chosen in Settings › Keyboard › Theme. The ids are stored, so never rename them. */
 internal enum class KeyboardTheme(val id: String, val title: String) {
@@ -18,6 +20,21 @@ internal enum class KeyboardTheme(val id: String, val title: String) {
     Forest("forest", "Emerald Forest"),
     Sunset("sunset", "Terracotta Sunset");
 
+    @StringRes
+    fun titleRes(): Int = when (this) {
+        BlackOled -> R.string.theme_name_oled
+        Transparent -> R.string.theme_name_transparent
+        White -> R.string.theme_name_white
+        Classic -> R.string.theme_name_classic
+        MaterialYou -> R.string.theme_name_material_you
+        FrostedGlass -> R.string.theme_name_frosted_glass
+        Carbon -> R.string.theme_name_carbon
+        Nord -> R.string.theme_name_nord
+        WarmPaper -> R.string.theme_name_warm_paper
+        Forest -> R.string.theme_name_forest
+        Sunset -> R.string.theme_name_sunset
+    }
+
     companion object {
         val DEFAULT = BlackOled
         fun fromId(id: String?) = entries.firstOrNull { it.id == id } ?: DEFAULT
@@ -30,6 +47,14 @@ internal enum class KeyStyle(val id: String, val label: String) {
     SoftKeycap("keycap", "Keycaps"),
     OutlinedGlass("glass", "Glass"),
     Pill("pill", "Pill");
+
+    @StringRes
+    fun labelRes(): Int = when (this) {
+        FlatMinimal -> R.string.theme_key_style_flat
+        SoftKeycap -> R.string.theme_key_style_keycap
+        OutlinedGlass -> R.string.theme_key_style_glass
+        Pill -> R.string.theme_key_style_pill
+    }
 
     companion object {
         fun fromId(id: String?, fallback: KeyStyle) = entries.firstOrNull { it.id == id } ?: fallback

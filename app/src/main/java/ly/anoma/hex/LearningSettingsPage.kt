@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,6 +42,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import ly.anoma.hex.speech.ConsolidationErrorCode
+import ly.anoma.hex.speech.ConsolidationSkipReason
 import ly.anoma.hex.speech.ConsolidationStatus
 import ly.anoma.hex.speech.EditorContextSanitizer
 import ly.anoma.hex.speech.LearningConsolidator
@@ -102,14 +105,19 @@ internal fun LearningPage(
                     val json = learned.exportBackupJson()
                     val bytes = json.toByteArray(Charsets.UTF_8)
                     val out = context.contentResolver.openOutputStream(uri)
-                        ?: error("Could not open destination file")
+                        ?: error(context.getString(R.string.learning_backup_err_open_dest))
                     out.use { it.write(bytes) }
                     ((bytes.size + 1023) / 1024).coerceAtLeast(1)
                 }
             }
             backupStatus = result.fold(
                 onSuccess = { kb -> context.getString(R.string.learning_backup_export_ok, kb) },
-                onFailure = { err -> context.getString(R.string.learning_backup_export_failed, err.message ?: err.javaClass.simpleName) },
+                onFailure = { err ->
+                    context.getString(
+                        R.string.learning_backup_export_failed,
+                        err.message ?: context.getString(R.string.learning_backup_err_unknown),
+                    )
+                },
             )
             backupBusy = false
         }
@@ -125,7 +133,7 @@ internal fun LearningPage(
             val outcome = withContext(Dispatchers.IO) {
                 runCatching {
                     val input = context.contentResolver.openInputStream(uri)
-                        ?: error("Could not open selected file")
+                        ?: error(context.getString(R.string.learning_backup_err_open_source))
                     val raw = input.bufferedReader(Charsets.UTF_8).use { reader ->
                         val sb = StringBuilder()
                         val buf = CharArray(4096)
@@ -146,7 +154,10 @@ internal fun LearningPage(
                     if (res.ok && res.importedCount > 0) learned.flushAsync()
                     res
                 }.getOrElse { err ->
-                    LearnedModel.BackupImportResult(ok = false, error = err.message ?: err.javaClass.simpleName)
+                    LearnedModel.BackupImportResult(
+                        ok = false,
+                        error = err.message ?: context.getString(R.string.learning_backup_err_unknown),
+                    )
                 }
             }
             if (outcome.ok) {
@@ -155,7 +166,7 @@ internal fun LearningPage(
             } else {
                 backupStatus = context.getString(
                     R.string.learning_backup_import_failed,
-                    outcome.error ?: "Unknown error",
+                    outcome.error ?: context.getString(R.string.learning_backup_err_unknown),
                 )
             }
             backupBusy = false
@@ -267,8 +278,26 @@ internal fun LearningPage(
                                 context.getString(R.string.learning_consolidated_other, status.rulesApplied)
                             }
                         }
-                        is ConsolidationStatus.Skipped -> status.reason
-                        is ConsolidationStatus.Error -> status.message
+                        is ConsolidationStatus.Skipped -> when (status.code) {
+                            ConsolidationSkipReason.AlreadyRunning ->
+                                context.getString(R.string.learning_skip_already_running)
+                            ConsolidationSkipReason.NoPendingCorrections ->
+                                context.getString(R.string.learning_skip_no_pending)
+                            ConsolidationSkipReason.ThresholdNotReached ->
+                                context.getString(R.string.learning_skip_threshold)
+                            ConsolidationSkipReason.NoSamples ->
+                                context.getString(R.string.learning_skip_no_samples)
+                            ConsolidationSkipReason.NoSamplesFitInPrompt ->
+                                context.getString(R.string.learning_skip_prompt_full)
+                            null -> status.reason
+                        }
+                        is ConsolidationStatus.Error -> when (status.code) {
+                            ConsolidationErrorCode.MalformedOrEmptyOutput ->
+                                context.getString(R.string.learning_err_malformed_output)
+                            ConsolidationErrorCode.RemoteError ->
+                                status.fallbackReason?.let { context.getString(it.errorLabelRes()) }
+                                    ?: status.message.ifBlank { context.getString(R.string.learning_err_unknown) }
+                        }
                     }
                     consolidating = false
                 }
@@ -293,9 +322,7 @@ internal fun LearningPage(
                 if (styleDraft.isNotEmpty()) {
                     Label(
                         stringResource(R.string.common_clear),
-                        size = 13,
-                        weight = FontWeight.Medium,
-                        mod = Modifier.clip(RoundedCornerShape(8.dp))
+                        modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
                             .clickable(role = Role.Button) {
                                 styleFlush.dirty = false
                                 styleDraft = ""
@@ -304,6 +331,8 @@ internal fun LearningPage(
                                 learningRevision++
                             }
                             .padding(horizontal = 8.dp, vertical = 4.dp),
+                        size = 13,
+                        weight = FontWeight.Medium,
                     )
                 }
             }
@@ -314,6 +343,7 @@ internal fun LearningPage(
                     styleDraft = input.take(320)
                 },
                 placeholder = stringResource(R.string.learning_style_hint),
+                modifier = Modifier.fillMaxWidth(),
                 maxLines = 4,
             )
         }
@@ -355,6 +385,7 @@ internal fun LearningPage(
                         value = wordDraft,
                         onValueChange = { wordDraft = it.replace("\n", "").replace("\r", "").take(32) },
                         placeholder = stringResource(R.string.learning_add_word_hint),
+                        modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                     )
                     ActionButton(
@@ -379,12 +410,14 @@ internal fun LearningPage(
                         value = aliasFromDraft,
                         onValueChange = { aliasFromDraft = it.replace("\n", "").replace("\r", "").take(64) },
                         placeholder = stringResource(R.string.learning_add_alias_from_hint),
+                        modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                     )
                     InputBox(
                         value = aliasToDraft,
                         onValueChange = { aliasToDraft = it.replace("\n", "").replace("\r", "").take(64) },
                         placeholder = stringResource(R.string.learning_add_alias_to_hint),
+                        modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                     )
                     ActionButton(
@@ -433,6 +466,7 @@ internal fun LearningPage(
                 value = wordQuery,
                 onValueChange = { wordQuery = it.replace("\n", "").replace("\r", "").take(64) },
                 placeholder = stringResource(R.string.learning_words_search_hint),
+                modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
             )
             val wordLimit = if (showAllWords) filteredTerms.size else 40
@@ -470,7 +504,7 @@ internal fun LearningPage(
                         } else {
                             stringResource(R.string.learning_show_all, filteredTerms.size)
                         },
-                        height = 40.dp,
+                        height = 48.dp,
                         fontSize = 14,
                     ) { showAllWords = !showAllWords }
                 }
@@ -522,7 +556,7 @@ internal fun LearningPage(
                         LearningTab.History -> stringResource(R.string.learning_tab_history, history.size)
                     }
                     Box(
-                        Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
+                        Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
                             .background(colorResource(if (selected) R.color.ink else R.color.modifier))
                             .selectable(selected = selected, role = Role.Tab) { selectedTab = tab }
                             .padding(horizontal = 4.dp),
@@ -588,7 +622,7 @@ internal fun LearningPage(
                         } else {
                             stringResource(R.string.learning_show_all, totalCount)
                         },
-                        height = 40.dp,
+                        height = 48.dp,
                         fontSize = 14,
                     ) { showAll = !showAll }
                 }
@@ -656,7 +690,7 @@ private fun LearningRuleRow(
             if (meta.isNotEmpty()) Label(meta, size = 12, muted = true, lines = 1)
         }
         Box(
-            Modifier.defaultMinSize(minHeight = 36.dp).clip(RoundedCornerShape(8.dp))
+            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).clip(RoundedCornerShape(8.dp))
                 .clickable(role = Role.Button, onClick = onDelete)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,

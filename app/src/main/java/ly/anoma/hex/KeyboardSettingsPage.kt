@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -38,6 +39,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import ly.anoma.hex.emoji.EmojiPack
 import ly.anoma.hex.emoji.displayLabel
 import ly.anoma.hex.keyboard.KeyboardHeight
@@ -126,10 +130,10 @@ internal fun KeyboardPage(
     gifPreferences: GifPreferences,
     gifOpen: Boolean,
     onGifOpenToggle: () -> Unit,
-    customKlipyKey: String?,
-    customGiphyKey: String?,
-    effectiveKlipyKey: String?,
-    effectiveGiphyKey: String?,
+    hasCustomKlipyKey: Boolean,
+    hasCustomGiphyKey: Boolean,
+    hasEffectiveKlipyKey: Boolean,
+    hasEffectiveGiphyKey: Boolean,
     klipyKeyDraft: String,
     onKlipyKeyDraftChange: (String) -> Unit,
     giphyKeyDraft: String,
@@ -138,6 +142,7 @@ internal fun KeyboardPage(
     onPracticeChange: (String) -> Unit,
     open: (Page) -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     val numberRowSummary = stringResource(R.string.flagship_summary_number_row)
     val emojiSummary = stringResource(
         R.string.flagship_summary_emoji_cols,
@@ -194,7 +199,7 @@ internal fun KeyboardPage(
             }
         }
         Rule()
-        Entry(stringResource(R.string.page_theme), null, themeChoice.title, { open(Page.Theme) })
+        Entry(stringResource(R.string.page_theme), null, stringResource(themeChoice.titleRes()), { open(Page.Theme) })
         Rule()
         Entry(stringResource(R.string.flagship_entry_emojis_title), emojiSummary) { open(Page.Emojis) }
         Rule()
@@ -297,9 +302,7 @@ internal fun KeyboardPage(
                         }
                         Label(
                             stringResource(R.string.common_delete),
-                            size = 13,
-                            weight = FontWeight.Medium,
-                            mod = Modifier.clip(RoundedCornerShape(8.dp))
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp))
                                 .clickable(role = Role.Button) {
                                     quickModel.removeQuickData(item.value)
                                     quickModel.flushAsync()
@@ -307,6 +310,8 @@ internal fun KeyboardPage(
                                     onQuickEntriesChange(quickModel.quickData())
                                 }
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
+                            size = 13,
+                            weight = FontWeight.Medium,
                         )
                     }
                 }
@@ -315,13 +320,13 @@ internal fun KeyboardPage(
                         val selected = quickLabel == preset
                         Label(
                             preset,
-                            size = 12,
-                            inverted = selected,
-                            weight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                            mod = Modifier.clip(RoundedCornerShape(8.dp))
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp))
                                 .background(colorResource(if (selected) R.color.ink else R.color.modifier))
                                 .clickable(role = Role.Button) { onQuickLabelChange(preset) }
                                 .padding(horizontal = 8.dp, vertical = 5.dp),
+                            size = 12,
+                            inverted = selected,
+                            weight = if (selected) FontWeight.Medium else FontWeight.Normal,
                         )
                     }
                 }
@@ -378,22 +383,21 @@ internal fun KeyboardPage(
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    Label(
-                        stringResource(R.string.common_add),
-                        size = 14,
-                        inverted = true,
-                        weight = FontWeight.Medium,
-                        mod = Modifier.clip(RoundedCornerShape(9.dp))
-                            .background(colorResource(R.color.ink))
-                            .clickable(enabled = quickValue.isNotBlank(), role = Role.Button) {
-                                quickModel.putQuickData(quickLabel, quickValue)
-                                quickModel.flushAsync()
-                                typing.quickDataChangedAt = System.currentTimeMillis()
-                                onQuickEntriesChange(quickModel.quickData())
-                                onQuickValueChange("")
-                            }
-                            .padding(horizontal = 14.dp, vertical = 7.dp),
-                    )
+                    ActionButton(
+                        text = stringResource(R.string.common_add),
+                        modifier = Modifier,
+                        primary = true,
+                        enabled = quickValue.isNotBlank(),
+                        height = 48.dp,
+                        fontSize = 14,
+                        horizontalPadding = 16.dp,
+                    ) {
+                        quickModel.putQuickData(quickLabel, quickValue)
+                        quickModel.flushAsync()
+                        typing.quickDataChangedAt = System.currentTimeMillis()
+                        onQuickEntriesChange(quickModel.quickData())
+                        onQuickValueChange("")
+                    }
                 }
             }
         }
@@ -416,8 +420,8 @@ internal fun KeyboardPage(
         Entry(stringResource(R.string.page_learning), learningSummary, "›") { open(Page.Learning) }
     }
 
-    val klipyStatus = gifKeyStatus(customKlipyKey, effectiveKlipyKey)
-    val giphyStatus = gifKeyStatus(customGiphyKey, effectiveGiphyKey)
+    val klipyStatus = gifKeyStatus(hasCustomKlipyKey, hasEffectiveKlipyKey)
+    val giphyStatus = gifKeyStatus(hasCustomGiphyKey, hasEffectiveGiphyKey)
     Card {
         Entry(
             stringResource(R.string.keyboard_gif_search_title),
@@ -433,40 +437,50 @@ internal fun KeyboardPage(
                 GifProviderKeyEditor(
                     title = stringResource(R.string.keyboard_gif_klipy_title),
                     status = klipyStatus,
-                    hasCustom = customKlipyKey != null,
+                    hasCustom = hasCustomKlipyKey,
                     draft = klipyKeyDraft,
                     onDraftChange = { onKlipyKeyDraftChange(it.replace("\n", "").replace("\r", "")) },
                     placeholder = stringResource(
-                        if (customKlipyKey != null) R.string.keyboard_gif_klipy_hint_replace
+                        if (hasCustomKlipyKey) R.string.keyboard_gif_klipy_hint_replace
                         else R.string.keyboard_gif_klipy_hint_optional,
                     ),
                     onSave = {
-                        gifPreferences.customKlipyKey = klipyKeyDraft
-                        onKlipyKeyDraftChange("")
+                        val draft = klipyKeyDraft
+                        scope.launch {
+                            withContext(Dispatchers.IO) { gifPreferences.customKlipyKey = draft }
+                            onKlipyKeyDraftChange("")
+                        }
                     },
                     onClear = {
-                        gifPreferences.customKlipyKey = null
-                        onKlipyKeyDraftChange("")
+                        scope.launch {
+                            withContext(Dispatchers.IO) { gifPreferences.customKlipyKey = null }
+                            onKlipyKeyDraftChange("")
+                        }
                     },
                 )
                 Rule()
                 GifProviderKeyEditor(
                     title = stringResource(R.string.keyboard_gif_giphy_title),
                     status = giphyStatus,
-                    hasCustom = customGiphyKey != null,
+                    hasCustom = hasCustomGiphyKey,
                     draft = giphyKeyDraft,
                     onDraftChange = { onGiphyKeyDraftChange(it.replace("\n", "").replace("\r", "")) },
                     placeholder = stringResource(
-                        if (customGiphyKey != null) R.string.keyboard_gif_giphy_hint_replace
+                        if (hasCustomGiphyKey) R.string.keyboard_gif_giphy_hint_replace
                         else R.string.keyboard_gif_giphy_hint_optional,
                     ),
                     onSave = {
-                        gifPreferences.customGiphyKey = giphyKeyDraft
-                        onGiphyKeyDraftChange("")
+                        val draft = giphyKeyDraft
+                        scope.launch {
+                            withContext(Dispatchers.IO) { gifPreferences.customGiphyKey = draft }
+                            onGiphyKeyDraftChange("")
+                        }
                     },
                     onClear = {
-                        gifPreferences.customGiphyKey = null
-                        onGiphyKeyDraftChange("")
+                        scope.launch {
+                            withContext(Dispatchers.IO) { gifPreferences.customGiphyKey = null }
+                            onGiphyKeyDraftChange("")
+                        }
                     },
                 )
                 Label(
@@ -501,10 +515,10 @@ internal fun KeyboardPage(
 }
 
 @Composable
-private fun gifKeyStatus(customKey: String?, effectiveKey: String?): String = stringResource(
+private fun gifKeyStatus(hasCustom: Boolean, hasEffective: Boolean): String = stringResource(
     when {
-        customKey != null -> R.string.keyboard_gif_key_custom
-        effectiveKey != null -> R.string.keyboard_gif_key_builtin
+        hasCustom -> R.string.keyboard_gif_key_custom
+        hasEffective -> R.string.keyboard_gif_key_builtin
         else -> R.string.keyboard_gif_key_none
     },
 )
@@ -522,13 +536,14 @@ private fun GifProviderKeyEditor(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Label(title, size = 14, weight = FontWeight.Medium, mod = Modifier.weight(1f))
+            Label(title, modifier = Modifier.weight(1f), size = 14, weight = FontWeight.Medium)
             Label(status, size = 12, muted = true)
         }
         InputBox(
             value = draft,
             onValueChange = onDraftChange,
             placeholder = placeholder,
+            modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
         )
@@ -540,7 +555,7 @@ private fun GifProviderKeyEditor(
                 modifier = Modifier.weight(1f),
                 primary = true,
                 enabled = canSave,
-                height = 40.dp,
+                height = 48.dp,
                 fontSize = 14,
                 onClick = onSave,
             )
@@ -548,7 +563,7 @@ private fun GifProviderKeyEditor(
                 stringResource(R.string.common_clear),
                 modifier = Modifier.weight(1f),
                 enabled = canClear,
-                height = 40.dp,
+                height = 48.dp,
                 fontSize = 14,
                 onClick = onClear,
             )
@@ -621,6 +636,8 @@ private fun HeightCard(height: Int, accent: Color, change: (Int) -> Unit) {
                     dragging = false
                     commitHeight(finalLevel)
                 },
+                label = stringResource(R.string.settings_keyboard_height),
+                steps = (levels.size - 2).coerceAtLeast(0),
             )
             val atDefault = displayHeight == KeyboardHeight.DEFAULT
             ActionButton(stringResource(R.string.settings_keyboard_height_reset), enabled = !atDefault) {

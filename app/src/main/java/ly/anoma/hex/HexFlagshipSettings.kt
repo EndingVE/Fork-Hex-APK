@@ -215,9 +215,7 @@ internal fun SnippetsExpandableCard(context: Context) {
                             }
                             Label(
                                 text = stringResource(R.string.flagship_snippets_delete),
-                                size = 13,
-                                weight = FontWeight.Medium,
-                                mod = Modifier.clip(RoundedCornerShape(8.dp))
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp))
                                     .clickable(role = Role.Button) {
                                         scope.launch {
                                             withContext(Dispatchers.IO) { snippetStore.remove(item.trigger) }
@@ -225,6 +223,8 @@ internal fun SnippetsExpandableCard(context: Context) {
                                         }
                                     }
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
+                                size = 13,
+                                weight = FontWeight.Medium,
                             )
                         }
                     }
@@ -233,6 +233,7 @@ internal fun SnippetsExpandableCard(context: Context) {
                     value = triggerDraft,
                     onValueChange = { triggerDraft = it.replace("\n", "").replace("\r", "").take(25) },
                     placeholder = stringResource(R.string.flagship_snippets_trigger_hint),
+                    modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                 )
                 if (triggerDraft.isNotBlank()) {
@@ -250,6 +251,7 @@ internal fun SnippetsExpandableCard(context: Context) {
                     value = expansionDraft,
                     onValueChange = { expansionDraft = it.take(500) },
                     placeholder = stringResource(R.string.flagship_snippets_expansion_hint),
+                    modifier = Modifier.fillMaxWidth(),
                     maxLines = 3,
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -413,8 +415,8 @@ internal fun EmojisPage(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Label(
                     stringResource(R.string.flagship_emojis_preview_title),
+                    modifier = Modifier.weight(1f),
                     weight = FontWeight.Medium,
-                    mod = Modifier.weight(1f),
                 )
                 Label(
                     "${selectedPack.displayLabel(context)} · ${emojiSizeSp.toInt()} sp",
@@ -580,11 +582,11 @@ private fun EmojiPackRow(
                         if (pack != EmojiPack.System) {
                             Label(
                                 text = stringResource(R.string.flagship_emojis_delete),
-                                size = 13,
-                                weight = FontWeight.Medium,
-                                mod = Modifier.clip(RoundedCornerShape(8.dp))
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp))
                                     .clickable(role = Role.Button, onClick = onDelete)
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
+                                size = 13,
+                                weight = FontWeight.Medium,
                             )
                         }
                         if (isSelected) {
@@ -634,11 +636,11 @@ private fun EmojiPackRow(
                 }
                 Label(
                     text = stringResource(R.string.flagship_emojis_cancel),
-                    size = 13,
-                    weight = FontWeight.Medium,
-                    mod = Modifier.clip(RoundedCornerShape(8.dp))
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
                         .clickable(role = Role.Button, onClick = onCancel)
                         .padding(horizontal = 8.dp, vertical = 4.dp),
+                    size = 13,
+                    weight = FontWeight.Medium,
                 )
             }
         } else if (state is EmojiFontStore.State.Failed) {
