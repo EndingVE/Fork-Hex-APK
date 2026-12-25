@@ -95,18 +95,22 @@ class HexKeyboard : InputMethodService() {
         val options: SpeechOptions?,
         val packageName: String,
         val fieldId: Int,
+        val sessionSeq: Long = 0L,
         val savedAtElapsedMs: Long = SystemClock.elapsedRealtime(),
     )
 
     private var clipboardManager: ClipboardManager? = null
     private var lastObservedClipSignature: String? = null
     private var inputSessionSeq = 0L
+    private var editorInputSessionSeq: Long = 0L
     internal var editorIncognito = false
         private set
     internal val isClipboardRestricted: Boolean
         get() = engine.secure || editorIncognito || engine.isSensitiveEditor
     private var currentEditorPackage = ""
     private var currentEditorFieldId = 0
+    private var currentEditorHintText = ""
+    private var currentEditorInputType = 0
     internal var pendingDictation: PendingDictation? = null
         private set
     internal var lastDictation: LastDictation? = null
@@ -285,8 +289,22 @@ class HexKeyboard : InputMethodService() {
         super.onStartInput(attribute, restarting)
         editorActive = true
         inputSessionSeq++
-        currentEditorPackage = attribute.packageName.orEmpty()
-        currentEditorFieldId = attribute.fieldId
+        val nextPackage = attribute.packageName.orEmpty()
+        val nextFieldId = attribute.fieldId
+        val nextHintText = attribute.hintText?.toString().orEmpty()
+        val nextInputType = attribute.inputType
+        val packageChanged = nextPackage != currentEditorPackage
+        if (packageChanged ||
+            nextFieldId != currentEditorFieldId ||
+            nextHintText != currentEditorHintText ||
+            nextInputType != currentEditorInputType
+        ) {
+            editorInputSessionSeq++
+        }
+        currentEditorPackage = nextPackage
+        currentEditorFieldId = nextFieldId
+        currentEditorHintText = nextHintText
+        currentEditorInputType = nextInputType
         editorIncognito = (attribute.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
         lastDictation = null
         nextEnglish = null
@@ -294,7 +312,7 @@ class HexKeyboard : InputMethodService() {
         view?.closeAiBar()
         textRewriteController.onEditorChanged()
         engine.startInput(attribute)
-        if (isClipboardRestricted) pendingDictation = null
+        if (isClipboardRestricted || packageChanged) pendingDictation = null
     }
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
@@ -302,6 +320,8 @@ class HexKeyboard : InputMethodService() {
         editorActive = true
         currentEditorPackage = info.packageName.orEmpty()
         currentEditorFieldId = info.fieldId
+        currentEditorHintText = info.hintText?.toString().orEmpty()
+        currentEditorInputType = info.inputType
         editorIncognito = (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
         refreshTheme()
         refreshSensory()
@@ -371,7 +391,13 @@ class HexKeyboard : InputMethodService() {
             pendingDictation = null
             return null
         }
-        if (p.packageName != currentEditorPackage || p.fieldId != currentEditorFieldId) {
+        val matchesTarget = if (p.fieldId == 0) {
+            p.packageName == currentEditorPackage && p.sessionSeq == editorInputSessionSeq
+        } else {
+            p.packageName == currentEditorPackage && p.fieldId == currentEditorFieldId
+        }
+        if (!matchesTarget) {
+            pendingDictation = null
             return null
         }
         return p
@@ -399,6 +425,8 @@ class HexKeyboard : InputMethodService() {
         lastDictation = null
         view?.refreshStrip()
     }
+
+    internal fun clearLastDictation() = dismissLastDictation()
 
     internal fun replaceLastDictation(newText: String): Boolean {
         val d = activeLastDictation() ?: return false
@@ -484,6 +512,7 @@ class HexKeyboard : InputMethodService() {
                     options = options,
                     packageName = currentEditorPackage,
                     fieldId = currentEditorFieldId,
+                    sessionSeq = editorInputSessionSeq,
                     savedAtElapsedMs = SystemClock.elapsedRealtime(),
                 )
             }
@@ -578,7 +607,7 @@ class HexKeyboard : InputMethodService() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
             pendingDictation = null
             capture.trimMemory()
             gifCache.clearMemory()

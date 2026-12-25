@@ -7,6 +7,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.StateListDrawable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -22,6 +23,7 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import ly.anoma.hex.R
 import ly.anoma.hex.keyboard.KeyStyle
@@ -37,7 +39,7 @@ import kotlin.math.roundToInt
 internal class AiTextBarView(
     context: Context,
     private var look: KeyboardLook,
-) : FrameLayout(context) {
+) : LinearLayout(context) {
 
     var onActionClick: ((TextAiAction) -> Unit)? = null
     var onLiveTranslateToggle: (() -> Unit)? = null
@@ -55,13 +57,17 @@ internal class AiTextBarView(
     private fun dp(value: Int): Int = (value * density).roundToInt()
     private fun px(value: Float): Int = (value * density).roundToInt()
 
+    private val topRow = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
     private val scrollView = HorizontalScrollView(context).apply {
         isHorizontalScrollBarEnabled = false
         overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
         isFillViewport = false
     }
     private val chipRow = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
+        orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
     }
     private val trailingButton = FrameLayout(context).apply {
@@ -71,12 +77,36 @@ internal class AiTextBarView(
         setImageResource(R.drawable.ic_cancel)
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
+    private val previewDiffScroll = object : ScrollView(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val maxH = dp(96)
+            val mode = MeasureSpec.getMode(heightMeasureSpec)
+            val size = MeasureSpec.getSize(heightMeasureSpec)
+            val clampedH = if (mode == MeasureSpec.UNSPECIFIED || size > maxH) {
+                MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST)
+            } else {
+                heightMeasureSpec
+            }
+            super.onMeasure(widthMeasureSpec, clampedH)
+        }
+    }.apply {
+        visibility = GONE
+        isVerticalScrollBarEnabled = false
+        overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
+    }
+    private val previewDiffText = TextView(context).apply {
+        includeFontPadding = false
+        maxLines = 4
+        ellipsize = TextUtils.TruncateAt.END
+        accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+    }
     private val bottomDivider = View(context)
 
     private var currentState: TextRewriteController.UiState = TextRewriteController.UiState.Idle
     private var currentLiveMode: LiveTranslateMode = LiveTranslateMode.Off
     private var currentTargetLanguage: TranslateLanguage? = null
     private var workingStatusView: TextView? = null
+    private var workingAnnounced = false
 
     val barHeight: Int
         get() {
@@ -87,29 +117,33 @@ internal class AiTextBarView(
         }
 
     init {
+        orientation = VERTICAL
         clipChildren = false
-        val rootRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
         val sidePad = px(KeyboardMetrics.SIDE)
         chipRow.setPadding(dp(6) + sidePad, 0, dp(4), 0)
-        scrollView.addView(chipRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+        scrollView.addView(chipRow, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
 
-        rootRow.addView(scrollView, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        topRow.addView(scrollView, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         val iconSize = dp(18)
-        trailingButton.addView(trailingIcon, LayoutParams(iconSize, iconSize, Gravity.CENTER))
-        rootRow.addView(
+        trailingButton.addView(trailingIcon, FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER))
+        topRow.addView(
             trailingButton,
-            LinearLayout.LayoutParams(dp(40), LayoutParams.MATCH_PARENT).apply {
+            LayoutParams(dp(40), LayoutParams.MATCH_PARENT).apply {
                 marginEnd = sidePad
             },
         )
 
-        addView(rootRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        previewDiffText.setPadding(dp(8) + sidePad, dp(4), dp(8) + sidePad, dp(6))
+        previewDiffScroll.addView(
+            previewDiffText,
+            FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+        )
+
+        addView(topRow, LayoutParams(LayoutParams.MATCH_PARENT, barHeight))
+        addView(previewDiffScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(
             bottomDivider,
-            LayoutParams(LayoutParams.MATCH_PARENT, maxOf(1, dp(1) / 2), Gravity.BOTTOM),
+            LayoutParams(LayoutParams.MATCH_PARENT, maxOf(1, dp(1) / 2)),
         )
 
         applyLook(look)
@@ -119,6 +153,16 @@ internal class AiTextBarView(
     fun applyLook(nextLook: KeyboardLook) {
         look = nextLook
         minimumHeight = barHeight
+        topRow.layoutParams = (topRow.layoutParams as LayoutParams).apply {
+            height = barHeight
+        }
+        val fit = look.fit(context)
+        previewDiffText.apply {
+            textSize = 13f * fit.stripGlyph
+            useInter(500)
+            setTextColor(look.active)
+            look.shadowed(this)
+        }
         when {
             look.flat -> {
                 background = null
@@ -163,10 +207,18 @@ internal class AiTextBarView(
             workingStatusView != null
         ) {
             currentState = state
-            workingStatusView?.text = formatWorkingText(state)
+            workingStatusView?.let { tv ->
+                if (tv.accessibilityLiveRegion != ACCESSIBILITY_LIVE_REGION_NONE) {
+                    tv.accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_NONE
+                }
+                tv.text = formatWorkingText(state)
+            }
             return
         }
 
+        if (state !is TextRewriteController.UiState.Working) {
+            workingAnnounced = false
+        }
         val preserveScroll = sameStateBucket(previous, state)
         currentState = state
         currentLiveMode = liveMode
@@ -187,6 +239,7 @@ internal class AiTextBarView(
         val savedScrollX = if (preserveScroll) scrollView.scrollX else 0
         chipRow.removeAllViews()
         workingStatusView = null
+        previewDiffScroll.visibility = GONE
 
         when (val state = currentState) {
             is TextRewriteController.UiState.Idle -> {
@@ -210,13 +263,15 @@ internal class AiTextBarView(
                     val spinnerSize = dp(16)
                     chipRow.addView(
                         spinner,
-                        LinearLayout.LayoutParams(spinnerSize, spinnerSize).apply {
+                        LayoutParams(spinnerSize, spinnerSize).apply {
                             marginStart = dp(4)
                             marginEnd = dp(8)
                         },
                     )
                 }
-                val tv = addStatusText(formatWorkingText(state), look.active, liveRegion = true)
+                val shouldAnnounce = !workingAnnounced && state.partialText.isBlank()
+                val tv = addStatusText(formatWorkingText(state), look.active, liveRegion = shouldAnnounce)
+                workingAnnounced = true
                 workingStatusView = tv
                 configureTrailing(isCancel = true)
             }
@@ -231,8 +286,9 @@ internal class AiTextBarView(
                 addChip(label = context.getString(R.string.ai_bar_discard), accented = false) {
                     onDiscardPreviewClick?.invoke()
                 }
-                val diff = buildWordDiff(state.target.text, state.proposal)
-                addStatusText(diff, look.active, liveRegion = true, maxLines = 4)
+                previewDiffText.text = buildWordDiff(state.target.text, state.proposal)
+                previewDiffScroll.visibility = VISIBLE
+                previewDiffScroll.scrollTo(0, 0)
                 configureTrailing(isCancel = false)
             }
 
@@ -484,7 +540,9 @@ internal class AiTextBarView(
         onClick: () -> Unit,
     ) {
         val fit = look.fit(context)
-        val chipHeight = px(30f * fit.strip)
+        val visualHeight = px(30f * fit.strip)
+        val touchHeight = maxOf(dp(40), visualHeight)
+        val insetY = ((touchHeight - visualHeight) / 2).coerceAtLeast(0)
         val tv = TextView(context).apply {
             text = label
             textSize = 13f * fit.stripGlyph
@@ -494,16 +552,16 @@ internal class AiTextBarView(
             maxLines = 1
             gravity = Gravity.CENTER
             setPadding(dp(11), 0, dp(11), 0)
-            minHeight = chipHeight
+            minHeight = touchHeight
             isFocusable = true
             contentDescription = label
-            background = chipBackground(accented)
+            background = InsetDrawable(chipBackground(accented), 0, insetY, 0, insetY)
             look.shadowed(this)
             setOnClickListener { onClick() }
         }
         chipRow.addView(
             tv,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, chipHeight).apply {
+            LayoutParams(LayoutParams.WRAP_CONTENT, touchHeight).apply {
                 marginEnd = dp(6)
             },
         )

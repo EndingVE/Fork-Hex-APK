@@ -279,7 +279,9 @@ internal class KeyboardEngine(
         if (oldSelStart != newSelStart || oldSelEnd != newSelEnd) {
             if (searchTarget != null) return
             val matchesExpectedCaret = expectedCaret >= 0 && newSelStart == expectedCaret && newSelEnd == expectedCaret
-            if (expectedCaret >= 0 && !matchesExpectedCaret) {
+            if (matchesExpectedCaret) {
+                expectedCaret = -1
+            } else if (expectedCaret >= 0) {
                 // Editors may coalesce selection notifications. Compare the actual surrounding text
                 // before invalidating our own in-flight commit, not a stale intermediate offset.
                 val suffix = undo?.let { it.replacement + it.trailing } ?: word?.token?.takeIf { it.isNotEmpty() }?.let { prefix + it }
@@ -742,14 +744,13 @@ internal class KeyboardEngine(
         if (cands.isEmpty()) return
         val best = cands[0].text
         val winningLang = fd.lastWinningLanguage.ifEmpty { lang }
-        fd.confirmLanguage(winningLang)
-        w.langPrior = fd.langPrior
         val commitText = if (leadingSpace) " $best" else best
         val committed = withOwnMutation {
             activeTarget.beginBatch()
             try { activeTarget.commit(commitText) } finally { activeTarget.endBatch() }
         }
         if (!committed) return
+        w.langPrior = fd.langPrior
         flowState = FlowState(best, leadingSpace, cands.map { it.text })
         if (canLearn) learned?.recordWord(winningLang, best, prevText, sentenceStart = TypingWord.startsSentence(effectiveBefore))
         if (canLearnPersonal) {
@@ -1518,39 +1519,43 @@ internal class KeyboardEngine(
                 }
             }
             else -> {
-                val beforeText = activeTarget.before(maxOf(fullReplaced.length, snapshot.replacedText.length) + 16).orEmpty()
-                val trimmedEnd = beforeText.trimEnd { it == ' ' || it == '\t' }
-                when {
-                    beforeText.endsWith(fullReplaced) -> withOwnMutation {
-                        activeTarget.beginBatch()
-                        try {
-                            deleteBeforeExact(fullReplaced) && activeTarget.commit(fullOriginal)
-                        } finally {
-                            activeTarget.endBatch()
-                        }
-                    }.also { ok ->
-                        if (ok && savedSelStart >= 0) {
-                            newCaret = (savedSelStart - fullReplaced.length).coerceAtLeast(0) + fullOriginal.length
-                        }
-                    }
-                    snapshot.trailingWhitespace.isEmpty() && trimmedEnd.endsWith(snapshot.replacedText) -> {
-                        val trailing = beforeText.substring(trimmedEnd.length)
-                        val oldStr = snapshot.replacedText + trailing
-                        val newStr = snapshot.originalText + trailing
-                        withOwnMutation {
+                if (selected?.isNotEmpty() == true || (selStart >= 0 && selEnd >= 0 && selStart != selEnd)) {
+                    false
+                } else {
+                    val beforeText = activeTarget.before(maxOf(fullReplaced.length, snapshot.replacedText.length) + 16).orEmpty()
+                    val trimmedEnd = beforeText.trimEnd { it == ' ' || it == '\t' }
+                    when {
+                        beforeText.endsWith(fullReplaced) -> withOwnMutation {
                             activeTarget.beginBatch()
                             try {
-                                deleteBeforeExact(oldStr) && activeTarget.commit(newStr)
+                                deleteBeforeExact(fullReplaced) && activeTarget.commit(fullOriginal)
                             } finally {
                                 activeTarget.endBatch()
                             }
                         }.also { ok ->
                             if (ok && savedSelStart >= 0) {
-                                newCaret = (savedSelStart - oldStr.length).coerceAtLeast(0) + newStr.length
+                                newCaret = (savedSelStart - fullReplaced.length).coerceAtLeast(0) + fullOriginal.length
                             }
                         }
+                        snapshot.trailingWhitespace.isEmpty() && trimmedEnd.endsWith(snapshot.replacedText) -> {
+                            val trailing = beforeText.substring(trimmedEnd.length)
+                            val oldStr = snapshot.replacedText + trailing
+                            val newStr = snapshot.originalText + trailing
+                            withOwnMutation {
+                                activeTarget.beginBatch()
+                                try {
+                                    deleteBeforeExact(oldStr) && activeTarget.commit(newStr)
+                                } finally {
+                                    activeTarget.endBatch()
+                                }
+                            }.also { ok ->
+                                if (ok && savedSelStart >= 0) {
+                                    newCaret = (savedSelStart - oldStr.length).coerceAtLeast(0) + newStr.length
+                                }
+                            }
+                        }
+                        else -> false
                     }
-                    else -> false
                 }
             }
         }
@@ -1784,11 +1789,17 @@ internal class KeyboardEngine(
                 }
             }
             UndoKind.Dictation -> {
+                if (activeTarget.selected()?.isNotEmpty() == true || (selStart >= 0 && selEnd >= 0 && selStart != selEnd)) {
+                    return false
+                }
                 val fullBefore = activeTarget.before(entry.inserted.length + 4).orEmpty()
                 if (entry.inserted.isNotEmpty() && fullBefore.endsWith(entry.inserted)) {
+                    val savedSelStart = selStart
+                    val savedSelEnd = selEnd
                     val ok = withOwnMutation { deleteBeforeExact(entry.inserted) }
-                    if (ok && selStart >= 0) {
-                        val newCaret = (selStart - entry.inserted.length).coerceAtLeast(0)
+                    val base = if (savedSelStart >= 0 && savedSelEnd >= 0) minOf(savedSelStart, savedSelEnd) else savedSelStart
+                    if (ok && base >= 0) {
+                        val newCaret = (base - entry.inserted.length).coerceAtLeast(0)
                         selStart = newCaret
                         selEnd = newCaret
                         expectedCaret = newCaret
@@ -1952,9 +1963,11 @@ internal class KeyboardEngine(
             else SpokenText.continuing(text, before, language) { model.index(it) >= 0 && (model.capitals?.percent(it) ?: -1) < 50 }
         }
         val result = insertion(shaped, before?.lastOrNull(), after?.firstOrNull())
+        val savedSelStart = selStart
+        val savedSelEnd = selEnd
         if (result.isNotEmpty() && withOwnMutation { target.commit(result) }) {
-            if (selStart >= 0 && selEnd >= 0) {
-                val newCaret = minOf(selStart, selEnd) + result.length
+            if (savedSelStart >= 0 && savedSelEnd >= 0) {
+                val newCaret = minOf(savedSelStart, savedSelEnd) + result.length
                 selStart = newCaret
                 selEnd = newCaret
                 expectedCaret = newCaret
@@ -1991,6 +2004,9 @@ internal class KeyboardEngine(
 
     internal fun replaceLastDictation(oldText: String, newText: String): Boolean {
         if (isSecureActive || !activeTarget.connected || oldText.isEmpty() || newText.isEmpty()) return false
+        if (activeTarget.selected()?.isNotEmpty() == true || (selStart >= 0 && selEnd >= 0 && selStart != selEnd)) {
+            return false
+        }
         val beforeText = activeTarget.before(oldText.length + 4).orEmpty()
         if (!beforeText.endsWith(oldText)) return false
         val savedSelStart = selStart
@@ -2022,6 +2038,9 @@ internal class KeyboardEngine(
 
     internal fun undoLastDictation(oldText: String): Boolean {
         if (isSecureActive || !activeTarget.connected || oldText.isEmpty()) return false
+        if (activeTarget.selected()?.isNotEmpty() == true || (selStart >= 0 && selEnd >= 0 && selStart != selEnd)) {
+            return false
+        }
         val top = undoStack.peek()
         if (top != null && top.kind == UndoKind.Dictation && top.inserted == oldText) {
             return undoLast()

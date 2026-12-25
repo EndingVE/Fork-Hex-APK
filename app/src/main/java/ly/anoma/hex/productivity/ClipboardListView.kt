@@ -20,6 +20,7 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import ly.anoma.hex.R
@@ -64,6 +65,8 @@ internal class ClipboardListView(
     private var quickDataItems: List<LearnedModel.QuickData> = emptyList()
     private val visibleRows = ArrayList<RowItem>()
     private val expandedIds = HashSet<String>()
+    private val pinnedDrawable = PinDrawable(look.accent, filled = true)
+    private val unpinnedDrawable = PinDrawable(look.quiet, filled = false)
 
     private val topBar = LinearLayout(context).apply {
         orientation = HORIZONTAL
@@ -114,7 +117,7 @@ internal class ClipboardListView(
 
     private fun buildSearchBar() {
         searchRow.apply {
-            setPadding(dp(10), dp(5), dp(6), dp(5))
+            setPadding(dp(10), 0, 0, 0)
             setOnClickListener {
                 performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 onSearchFocus?.invoke()
@@ -134,7 +137,7 @@ internal class ClipboardListView(
         searchClearBtn.apply {
             setImageResource(R.drawable.ic_cancel)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(5), dp(5), dp(5), dp(5))
+            setPadding(dp(11), dp(11), dp(11), dp(11))
             contentDescription = context.getString(R.string.media_clear_search)
             visibility = GONE
             isFocusable = true
@@ -145,10 +148,10 @@ internal class ClipboardListView(
         }
         searchRow.addView(searchIcon, LayoutParams(dp(15), dp(15)).apply { marginEnd = dp(8) })
         searchRow.addView(searchText, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        searchRow.addView(searchClearBtn, LayoutParams(dp(26), dp(26)))
+        searchRow.addView(searchClearBtn, LayoutParams(dp(40), dp(40)))
         addView(
             searchRow,
-            LayoutParams(LayoutParams.MATCH_PARENT, dp(32)).apply {
+            LayoutParams(LayoutParams.MATCH_PARENT, dp(40)).apply {
                 marginStart = dp(8)
                 marginEnd = dp(8)
                 bottomMargin = dp(4)
@@ -266,6 +269,8 @@ internal class ClipboardListView(
 
     fun applyLook(nextLook: KeyboardLook) {
         look = nextLook
+        pinnedDrawable.setColor(look.accent)
+        unpinnedDrawable.setColor(look.quiet)
         paintChips()
         paintSearchBar()
         clearButton.setTextColor(look.accent)
@@ -314,7 +319,7 @@ internal class ClipboardListView(
     }
 
     private fun rebuildVisibleRows() {
-        visibleRows.clear()
+        val newRows = ArrayList<RowItem>()
         if (secureMode) {
             searchRow.visibility = GONE
             recycler.visibility = GONE
@@ -322,7 +327,7 @@ internal class ClipboardListView(
             noticeIcon.visibility = VISIBLE
             noticeText.text = context.getString(R.string.clipboard_hidden_secure)
             noticeContainer.visibility = VISIBLE
-            adapter.notifyDataSetChanged()
+            dispatchRows(newRows)
             return
         }
 
@@ -336,17 +341,17 @@ internal class ClipboardListView(
                     combined.addAll(recentsData)
                     combined.filter { it.text.contains(trimmedQuery, ignoreCase = true) }
                 }
-            matches.forEach { visibleRows.add(RowItem.Clip(it)) }
+            matches.forEach { newRows.add(RowItem.Clip(it)) }
         } else {
             when (activeFilter) {
-                Filter.Recents -> recentsData.forEach { visibleRows.add(RowItem.Clip(it)) }
-                Filter.Pinned -> pinnedData.forEach { visibleRows.add(RowItem.Clip(it)) }
+                Filter.Recents -> recentsData.forEach { newRows.add(RowItem.Clip(it)) }
+                Filter.Pinned -> pinnedData.forEach { newRows.add(RowItem.Clip(it)) }
                 Filter.QuickData -> {
                     val items = if (trimmedQuery.isEmpty()) quickDataItems else quickDataItems.filter {
                         it.label.contains(trimmedQuery, ignoreCase = true) ||
                             it.value.contains(trimmedQuery, ignoreCase = true)
                     }
-                    items.forEach { visibleRows.add(RowItem.Quick(it)) }
+                    items.forEach { newRows.add(RowItem.Quick(it)) }
                 }
             }
         }
@@ -354,7 +359,7 @@ internal class ClipboardListView(
         clearButton.visibility =
             if (trimmedQuery.isEmpty() && activeFilter == Filter.Recents && recentsData.isNotEmpty()) VISIBLE else GONE
 
-        if (visibleRows.isEmpty()) {
+        if (newRows.isEmpty()) {
             recycler.visibility = GONE
             noticeIcon.visibility = GONE
             noticeText.text = context.getString(
@@ -369,7 +374,34 @@ internal class ClipboardListView(
             noticeContainer.visibility = GONE
             recycler.visibility = VISIBLE
         }
-        adapter.notifyDataSetChanged()
+        dispatchRows(newRows)
+    }
+
+    private fun dispatchRows(newRows: List<RowItem>) {
+        val oldRows = ArrayList(visibleRows)
+        val diff = DiffUtil.calculateDiff(
+            object : DiffUtil.Callback() {
+                override fun getOldListSize(): Int = oldRows.size
+                override fun getNewListSize(): Int = newRows.size
+
+                override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean {
+                    val old = oldRows[oldItemPosition]
+                    val next = newRows[newItemPosition]
+                    return when {
+                        old is RowItem.Clip && next is RowItem.Clip -> old.entry.id == next.entry.id
+                        old is RowItem.Quick && next is RowItem.Quick ->
+                            old.data.label == next.data.label && old.data.value == next.data.value
+                        else -> false
+                    }
+                }
+
+                override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+                    oldRows[oldItemPosition] == newRows[newItemPosition]
+            },
+        )
+        visibleRows.clear()
+        visibleRows.addAll(newRows)
+        diff.dispatchUpdatesTo(adapter)
     }
 
     private fun formatAge(timestampMs: Long): String {
@@ -406,7 +438,7 @@ internal class ClipboardListView(
                 orientation = HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 background = cardBg
-                setPadding(dp(12), dp(8), dp(6), dp(8))
+                setPadding(dp(12), dp(6), dp(2), dp(6))
                 layoutParams = RecyclerView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -478,20 +510,20 @@ internal class ClipboardListView(
             }
             val pinBtn = ImageView(parent.context).apply {
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
-                setPadding(dp(8), dp(8), dp(8), dp(8))
+                setPadding(dp(11), dp(11), dp(11), dp(11))
                 isFocusable = true
             }
             val deleteBtn = ImageView(parent.context).apply {
                 setImageResource(R.drawable.ic_cancel)
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
-                setPadding(dp(8), dp(8), dp(8), dp(8))
+                setPadding(dp(11), dp(11), dp(11), dp(11))
                 contentDescription = context.getString(R.string.clipboard_delete)
                 isFocusable = true
             }
-            card.addView(expandBtn, LayoutParams(dp(30), dp(34)))
-            card.addView(snippetBtn, LayoutParams(dp(30), dp(34)))
-            card.addView(pinBtn, LayoutParams(dp(34), dp(34)))
-            card.addView(deleteBtn, LayoutParams(dp(34), dp(34)))
+            card.addView(expandBtn, LayoutParams(dp(40), dp(40)))
+            card.addView(snippetBtn, LayoutParams(dp(40), dp(40)))
+            card.addView(pinBtn, LayoutParams(dp(40), dp(40)))
+            card.addView(deleteBtn, LayoutParams(dp(40), dp(40)))
 
             return Holder(card, cardBg, metaRow, metaLabel, otpBadge, otpBg, preview, expandBtn, snippetBtn, pinBtn, deleteBtn)
         }
@@ -569,9 +601,8 @@ internal class ClipboardListView(
                         holder.pinBtn.visibility = GONE
                         holder.pinBtn.setOnClickListener(null)
                     } else {
-                        val pinColor = if (entry.pinned) look.accent else look.quiet
                         holder.pinBtn.visibility = VISIBLE
-                        holder.pinBtn.setImageDrawable(PinDrawable(pinColor, filled = entry.pinned))
+                        holder.pinBtn.setImageDrawable(if (entry.pinned) pinnedDrawable else unpinnedDrawable)
                         holder.pinBtn.contentDescription = context.getString(
                             if (entry.pinned) R.string.clipboard_unpin else R.string.clipboard_pin,
                         )
@@ -634,6 +665,13 @@ internal class ClipboardListView(
             strokeJoin = Paint.Join.ROUND
         }
         private val path = Path()
+
+        fun setColor(color: Int) {
+            if (paint.color != color) {
+                paint.color = color
+                invalidateSelf()
+            }
+        }
 
         override fun draw(canvas: Canvas) {
             val b = bounds

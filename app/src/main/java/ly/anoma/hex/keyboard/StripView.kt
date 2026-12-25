@@ -6,6 +6,7 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.Choreographer
@@ -189,16 +190,17 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         }
         buildPostDictationBar()
         leftSlot.addView(statusText, LayoutParams(-1, -1))
+        val stripChipTouchH = minOf(dp(40), (2 * centre).coerceAtLeast(dp(38)))
         leftSlot.addView(
             otpPill,
-            LayoutParams(LayoutParams.WRAP_CONTENT, px(28f * fit.strip), Gravity.START or Gravity.CENTER_VERTICAL).apply {
+            LayoutParams(LayoutParams.WRAP_CONTENT, stripChipTouchH, Gravity.START or Gravity.CENTER_VERTICAL).apply {
                 marginStart = dp(8)
                 marginEnd = dp(4)
             },
         )
         leftSlot.addView(
             actionChip,
-            LayoutParams(LayoutParams.WRAP_CONTENT, px(28f * fit.strip), Gravity.START or Gravity.CENTER_VERTICAL).apply {
+            LayoutParams(LayoutParams.WRAP_CONTENT, stripChipTouchH, Gravity.START or Gravity.CENTER_VERTICAL).apply {
                 marginStart = dp(8)
                 marginEnd = dp(4)
             },
@@ -266,7 +268,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         }
         idleRow.addView(
             liveTranslateChip,
-            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, px(26f * fit.strip)).apply {
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, stripChipTouchH).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 marginEnd = dp(2)
             },
@@ -763,16 +765,29 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         actionChip.setTextColor(look.active)
         look.shadowed(actionChip)
         val fill = if (look.flat) withAlpha(look.accent, 0x2E) else look.key
-        actionChip.background = GradientDrawable().apply {
-            cornerRadius = px(14f * fit.strip).toFloat()
-            setColor(fill)
-            setStroke(maxOf(1, dp(1)), look.accent)
-        }
+        val visualH = px(28f * fit.strip)
+        val touchH = minOf(dp(40), (2 * centre).coerceAtLeast(dp(38)))
+        val insetY = ((touchH - visualH) / 2).coerceAtLeast(0)
+        actionChip.minHeight = dp(40)
+        actionChip.background = InsetDrawable(
+            GradientDrawable().apply {
+                cornerRadius = px(14f * fit.strip).toFloat()
+                setColor(fill)
+                setStroke(maxOf(1, dp(1)), look.accent)
+            },
+            0,
+            insetY,
+            0,
+            insetY,
+        )
     }
 
     private fun buildPostDictationBar() {
         postDictationRow.removeAllViews()
-        postDictationRow.setPadding(dp(6), 0, dp(4), 0)
+        postDictationRow.setPadding(dp(6), 0, dp(2), 0)
+        val visualH = px(27f * fit.strip)
+        val touchH = minOf(dp(40), (2 * centre).coerceAtLeast(dp(38)))
+        val insetY = ((touchH - visualH) / 2).coerceAtLeast(0)
         fun addBtn(labelRes: Int, accented: Boolean = false, onClick: () -> Unit) {
             val tv = TextView(context).apply {
                 text = context.getString(labelRes)
@@ -782,19 +797,26 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
                 maxLines = 1
                 gravity = Gravity.CENTER
                 setPadding(dp(10), 0, dp(10), 0)
+                minHeight = dp(40)
                 setTextColor(if (accented) look.accent else look.active)
                 look.shadowed(this)
                 isFocusable = true
-                background = GradientDrawable().apply {
-                    cornerRadius = px(13f * fit.strip).toFloat()
-                    setColor(if (accented) withAlpha(look.accent, 0x26) else if (look.flat) withAlpha(look.active, 0x16) else look.key)
-                    setStroke(maxOf(1, dp(1)), if (accented) look.accent else look.panelEdge)
-                }
+                background = InsetDrawable(
+                    GradientDrawable().apply {
+                        cornerRadius = px(13f * fit.strip).toFloat()
+                        setColor(if (accented) withAlpha(look.accent, 0x26) else if (look.flat) withAlpha(look.active, 0x16) else look.key)
+                        setStroke(maxOf(1, dp(1)), if (accented) look.accent else look.panelEdge)
+                    },
+                    0,
+                    insetY,
+                    0,
+                    insetY,
+                )
                 setOnClickListener { onClick() }
             }
             postDictationRow.addView(
                 tv,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, px(27f * fit.strip)).apply {
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, touchH).apply {
                     marginEnd = dp(5)
                 },
             )
@@ -803,27 +825,66 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         addBtn(R.string.strip_post_formal) { host.runPostDictationFormal() }
         addBtn(R.string.strip_post_list) { host.runPostDictationList() }
         addBtn(R.string.strip_post_undo, accented = true) { host.runPostDictationUndo() }
+        val dismissBtn = ImageView(context).apply {
+            setImageResource(R.drawable.ic_cancel)
+            imageTintList = ColorStateList.valueOf(look.quiet)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(11), dp(11), dp(11), dp(11))
+            minimumWidth = dp(40)
+            minimumHeight = dp(40)
+            isFocusable = true
+            contentDescription = context.getString(R.string.strip_dismiss_post_dictation)
+            background = pressable(android.graphics.Color.TRANSPARENT)
+            setOnClickListener {
+                ime.clearLastDictation()
+                update()
+            }
+        }
+        postDictationRow.addView(
+            dismissBtn,
+            LinearLayout.LayoutParams(dp(40), touchH),
+        )
     }
 
     private fun paintOtpPill() {
         otpPill.setTextColor(look.active)
         look.shadowed(otpPill)
         val fill = if (look.flat) withAlpha(look.accent, 0x2A) else look.key
-        otpPill.background = GradientDrawable().apply {
-            cornerRadius = px(14f * fit.strip).toFloat()
-            setColor(fill)
-            setStroke(maxOf(1, dp(1)), look.accent)
-        }
+        val visualH = px(28f * fit.strip)
+        val touchH = minOf(dp(40), (2 * centre).coerceAtLeast(dp(38)))
+        val insetY = ((touchH - visualH) / 2).coerceAtLeast(0)
+        otpPill.minHeight = dp(40)
+        otpPill.background = InsetDrawable(
+            GradientDrawable().apply {
+                cornerRadius = px(14f * fit.strip).toFloat()
+                setColor(fill)
+                setStroke(maxOf(1, dp(1)), look.accent)
+            },
+            0,
+            insetY,
+            0,
+            insetY,
+        )
     }
 
     private fun paintLiveChip() {
         liveTranslateChip.setTextColor(look.active)
         look.shadowed(liveTranslateChip)
-        liveTranslateChip.background = GradientDrawable().apply {
-            cornerRadius = px(13f * fit.strip).toFloat()
-            setColor(withAlpha(look.accent, 0x2E))
-            setStroke(maxOf(1, dp(1)), look.accent)
-        }
+        val visualH = px(26f * fit.strip)
+        val touchH = minOf(dp(40), (2 * centre).coerceAtLeast(dp(38)))
+        val insetY = ((touchH - visualH) / 2).coerceAtLeast(0)
+        liveTranslateChip.minHeight = dp(40)
+        liveTranslateChip.background = InsetDrawable(
+            GradientDrawable().apply {
+                cornerRadius = px(13f * fit.strip).toFloat()
+                setColor(withAlpha(look.accent, 0x2E))
+                setStroke(maxOf(1, dp(1)), look.accent)
+            },
+            0,
+            insetY,
+            0,
+            insetY,
+        )
     }
 
     private fun paintRecordingWarning() {

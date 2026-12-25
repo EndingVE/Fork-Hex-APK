@@ -32,6 +32,7 @@ import ly.anoma.hex.ai.TranslateLanguage
 import ly.anoma.hex.productivity.ClipboardListView
 import ly.anoma.hex.productivity.ClipboardStore
 import ly.anoma.hex.productivity.EditPadView
+import ly.anoma.hex.productivity.SnippetStore
 import ly.anoma.hex.sensory.KeyRole
 import ly.anoma.hex.sensory.OneHandedMode
 import ly.anoma.hex.sensory.SensoryPreferences
@@ -446,7 +447,17 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
         val rawSlug = words.take(2).joinToString("") { w ->
             EmojiLexicon.foldAscii(w).orEmpty().filter { it in 'a'..'z' || it in '0'..'9' }
         }.take(12)
-        val trigger = if (rawSlug.length >= 2) rawSlug else "clip${System.currentTimeMillis() % 1000}"
+        val baseTrigger = if (rawSlug.length >= 2) rawSlug else "clip${System.currentTimeMillis() % 1000}"
+        val existingByTrigger = ime.snippetStore.list().associateBy { it.trigger }
+        var trigger = baseTrigger
+        var suffix = 2
+        while (true) {
+            val existing = existingByTrigger[trigger]
+            if (existing == null || existing.expansion.trimEnd() == cleaned.trimEnd()) break
+            val suffixStr = suffix.toString()
+            trigger = baseTrigger.take(SnippetStore.MAX_TRIGGER_LEN - suffixStr.length) + suffixStr
+            suffix++
+        }
         val saved = ime.snippetStore.upsertQuickSnippet(trigger, cleaned, words.take(3).joinToString(" "))
         val msg = if (saved) context.getString(R.string.ai_saved_snippet_notice, trigger)
         else context.getString(R.string.ai_saved_snippet_failed)
