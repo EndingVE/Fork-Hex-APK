@@ -3,6 +3,7 @@ package ly.anoma.hex.productivity
 import java.io.File
 import ly.anoma.hex.typing.LearnedModel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -112,5 +113,43 @@ class SnippetStoreTest {
         assertNull(store.match("https://example.com/a;correo", quickData))
         assertNull(store.match(";c", quickData))
         assertTrue(store.list().size == 1)
+    }
+
+    @Test
+    fun supportsSpanishBoundariesResolvePlaceholdersAndUpsertQuickSnippet() {
+        val store = SnippetStore(File(temp.root, "snippets_ext.tsv"))
+        assertTrue(store.upsertQuickSnippet(";saludo", "Hola {cursor}, hoy es {date} {time} [{clipboard}]", "Saludo"))
+        assertFalse(store.upsertQuickSnippet("a", "invalid"))
+        assertFalse(store.upsertQuickSnippet("ok", "   "))
+
+        assertEquals("Saludo", store.match("¿;saludo")?.label)
+        assertEquals("Saludo", store.match("¡;saludo")?.label)
+        assertEquals("Saludo", store.match("—;saludo")?.label)
+
+        val cal = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 25, 9, 5, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val resolved = SnippetStore.resolveExpansion(
+            expansion = "Hola {cursor}, hoy es {date} {time} [{clipboard}]",
+            nowMs = cal.timeInMillis,
+            clipboardText = "valor {cursor}",
+            secure = false,
+        )
+        assertEquals("Hola , hoy es 2026-12-25 09:05 [valor {cursor}]", resolved.text)
+        assertEquals(5, resolved.cursorOffset)
+
+        val secureResolved = SnippetStore.resolveExpansion(
+            expansion = "Token: {clipboard}",
+            nowMs = cal.timeInMillis,
+            clipboardText = "secreto",
+            secure = true,
+        )
+        assertEquals("Token: ", secureResolved.text)
+        assertEquals(secureResolved.text.length, secureResolved.cursorOffset)
+
+        val noCursor = SnippetStore.resolveExpansion("Simple texto")
+        assertEquals("Simple texto", noCursor.text)
+        assertEquals(12, noCursor.cursorOffset)
     }
 }

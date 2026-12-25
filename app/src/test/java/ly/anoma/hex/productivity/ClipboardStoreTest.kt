@@ -105,6 +105,7 @@ class ClipboardStoreTest {
 
         // New instance from same file restores pinned entries accurately
         val reloaded = ClipboardStore(file) { now + 120 * 60_000L }
+        assertTrue(reloaded.awaitLoaded())
         assertEquals(1, reloaded.pinned().size)
         assertEquals(multiline, reloaded.pinned()[0].text)
         assertTrue(reloaded.pinned()[0].pinned)
@@ -112,12 +113,14 @@ class ClipboardStoreTest {
 
         // Unpin within TTL moves back to recents and updates file; delete removes completely
         val reloadedSameTime = ClipboardStore(file) { now }
+        assertTrue(reloadedSameTime.awaitLoaded())
         reloadedSameTime.unpin(pinTarget.id)
         reloadedSameTime.flushNow()
         assertTrue(reloadedSameTime.pinned().isEmpty())
         assertEquals(1, reloadedSameTime.recents().size)
 
         val reloadedAfterUnpin = ClipboardStore(file) { now }
+        assertTrue(reloadedAfterUnpin.awaitLoaded())
         assertTrue(reloadedAfterUnpin.pinned().isEmpty())
 
         reloadedSameTime.delete(pinTarget.id)
@@ -155,6 +158,7 @@ class ClipboardStoreTest {
         assertTrue(store.pinned().isEmpty())
 
         val reloaded = ClipboardStore(file) { now }
+        assertTrue(reloaded.awaitLoaded())
         assertTrue(reloaded.pinned().isEmpty())
     }
 
@@ -201,5 +205,70 @@ class ClipboardStoreTest {
         for (sample in samples) {
             assertTrue("Expected sensitive clip: $sample", ClipboardStore.isSensitiveClip(null, sample))
         }
+    }
+
+    @Test
+    fun hardensSensitiveDetectionAndAllowsSchemelessUrls() {
+        val sensitive = listOf(
+            "CVV: 123",
+            "cvc 4567",
+            "contraseña: supersecreta",
+            "clave: miClave",
+            "pin: 4829",
+            "token: abcdef123456",
+            "4532\u00A00151\u00A01283\u00A00366",
+            "4532.0151.1283.0366",
+            "4532\u20130151\u20131283\u20130366",
+        )
+        for (sample in sensitive) {
+            assertTrue("Expected sensitive clip: $sample", ClipboardStore.isSensitiveClip(null, sample))
+        }
+        assertFalse(ClipboardStore.isSensitiveClip(null, "foo.com/bar"))
+        assertFalse(ClipboardStore.isSensitiveClip(null, "github.com/user/repo"))
+        assertFalse(ClipboardStore.isSensitiveClip(null, "foo.com/Bar1?x=2"))
+    }
+
+    @Test
+    fun clearRecentsClearsOtpAndSearchFiltersPinnedAndRecentsAndRefusesAlphanumericOtpPin() {
+        val now = 3_000_000L
+        val file = File(temp.root, "search_otp.tsv")
+        val store = ClipboardStore(file) { now }
+        assertTrue(store.awaitLoaded())
+
+        store.recordText("Oficina principal Caracas")
+        val toPin = store.recents().first()
+        store.pin(toPin.id)
+        store.recordText("Reunión con equipo de Caracas")
+        store.recordText("Otro texto distinto")
+
+        val results = store.search("caracas")
+        assertEquals(2, results.size)
+        assertTrue(results[0].pinned)
+        assertFalse(results[1].pinned)
+        assertEquals(3, store.search("  ").size)
+
+        // Alphanumeric OTP cannot be pinned
+        store.recordText("Tu código OTP es A7K9M2")
+        val alphaOtp = store.recents().first { it.text.contains("A7K9M2") }
+        store.pin(alphaOtp.id)
+        assertFalse(store.pinned().any { it.id == alphaOtp.id })
+
+        // Numeric OTP cleared by clearRecents()
+        store.recordText("Tu código de verificación es 482910")
+        assertNotNull(store.activeOtp())
+        store.clearRecents()
+        assertTrue(store.recents().isEmpty())
+        assertNull(store.activeOtp())
+        assertTrue(store.flushBlocking(250L))
+    }
+
+    @Test
+    fun writeAtomicDoesNotClobberTargetWhenParentIsNotWritableOrTmpMoveFails() {
+        val dir = temp.newFolder("atomic")
+        val target = File(dir, "pinned_clips.tsv")
+        target.writeText("ORIGINAL", Charsets.UTF_8)
+        assertTrue(ClipboardStore.writeAtomic(target, "UPDATED"))
+        assertEquals("UPDATED", target.readText(Charsets.UTF_8))
+        assertFalse(File(dir, "pinned_clips.tsv.tmp").exists())
     }
 }

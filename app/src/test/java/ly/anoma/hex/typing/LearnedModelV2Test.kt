@@ -223,4 +223,148 @@ class LearnedModelV2Test {
         lm.loadSync(force = true)
         assertTrue(lm.asrAliases().isEmpty())
     }
+
+    @Test fun loadSyncMergesAsrAliasSessionsLastSessionIdAndRequireRepeat() {
+        val file = File(temp.root, "alias_merge.dat")
+        var now = 1_000L
+        val writer = LearnedModel(file, clock = { now })
+        assertTrue(writer.recordAsrAlias("de casa", "DeKasa", isCommonFrom = true, sessionId = "s1"))
+        writer.flush()
+
+        // Existing in-memory alias at t=1000 with requireRepeat=true, sessions=1.
+        val lm = LearnedModel(file, clock = { now })
+        lm.loadSync()
+        assertTrue(lm.asrAliases().isEmpty())
+
+        // Newer disk copy promotes sessions=2, lastSessionId=s2, requireRepeat=false.
+        file.writeText(
+            "HXLM\t2\nA\tde casa\tde casa\tDeKasa\t2\t5000\t2\ts2\t0\n",
+            Charsets.UTF_8,
+        )
+        lm.loadSync(force = true)
+        assertEquals("DeKasa", lm.asrAliasMap()["de casa"])
+        // Verify merged metadata persisted accurately.
+        lm.setStyleProfile("Directo")
+        lm.flush()
+        val persisted = file.readText(Charsets.UTF_8)
+        assertTrue(persisted.contains("\nA\tde casa\tde casa\tDeKasa\t2\t5000\t2\ts2\t0\n"))
+    }
+
+    @Test fun removeCorrectionEventRemovesOnlyFirstExactMatchAndRedactsPiiOnDisk() {
+        val dir = temp.newFolder("events_pii")
+        val file = File(dir, "hex_learned_v1.dat")
+        val lm = LearnedModel(file)
+
+        val ev1 = LearnedModel.CorrectionEvent(1_000L, "edit", "es", "zorbeq", "zorbex")
+        val ev2 = LearnedModel.CorrectionEvent(1_000L, "dictation", "es", "open cote", "OpenCode")
+        val evSecret = LearnedModel.CorrectionEvent(
+            timestamp = 2_000L,
+            source = "dictation",
+            language = "es",
+            from = "open cote",
+            to = "OpenCode",
+            rawAsr = "usa sk-1234567890abcdef con pin 4829",
+            hexOutput = "Usa sk-1234567890abcdef",
+            userFinal = "Usa [ok] 4532-0151-1283-0366",
+        )
+        lm.recordCorrectionEvent(ev1)
+        lm.recordCorrectionEvent(ev2)
+        lm.recordCorrectionEvent(evSecret)
+        lm.flush()
+
+        val tsv = File(dir, "hex_corrections_v1.tsv").readText(Charsets.UTF_8)
+        assertFalse(tsv.contains("sk-1234567890abcdef"))
+        assertFalse(tsv.contains("4829"))
+        assertFalse(tsv.contains("4532-0151-1283-0366"))
+        assertTrue(tsv.contains("[REDACTED]"))
+
+        // Removing exact event keeps the other event sharing timestamp 1000.
+        lm.removeCorrectionEvent(ev1)
+        val remaining = lm.recentCorrections(10)
+        assertEquals(2, remaining.size)
+        assertTrue(remaining.any { it.source == "dictation" && it.from == "open cote" })
+
+        // Timestamp fallback also removes only the first matching event.
+        lm.recordCorrectionEvent(LearnedModel.CorrectionEvent(1_000L, "typing", "es", "kaza", "casa"))
+        assertEquals(2, lm.recentCorrections(10).count { it.timestamp == 1_000L })
+        lm.removeCorrectionEvent(1_000L)
+        assertEquals(1, lm.recentCorrections(10).count { it.timestamp == 1_000L })
+    }
+
+    @Test fun loadFailedRetriesWithBackoffInsteadOfPermanentLockout() {
+        val dir = temp.newFolder("backoff")
+        val file = File(dir, "hex_learned_v1.dat")
+        // Make the existing corrections log unreadable so loadSync hits an IOException and sets loadFailed.
+        val logFile = File(dir, "hex_corrections_v1.tsv")
+        logFile.writeText("500\tedit\tes\tzorbeq\tzorbex\n", Charsets.UTF_8)
+        assertTrue(logFile.setReadable(false))
+        try {
+            // Skip test cleanly if running with elevated privileges where chmod 000 stays readable.
+            if (logFile.canRead()) return
+
+            var now = 10_000L
+            val lm = LearnedModel(file, clock = { now })
+            lm.loadSync()
+            repeat(2) { lm.recordWord("es", "Zorbex") }
+            lm.flush()
+            assertFalse(file.exists()) // still locked by loadFailed within backoff
+
+            // Restore readability and advance past the 1s backoff window.
+            assertTrue(logFile.setReadable(true))
+            now += 1_500L
+            lm.flush()
+            assertTrue(file.isFile)
+            val reloaded = LearnedModel(file)
+            reloaded.loadSync()
+            assertTrue(reloaded.isLearned("es", "Zorbex"))
+        } finally {
+            logFile.setReadable(true)
+        }
+    }
+
+    @Test fun exportAndImportBackupJsonPreservesStateAndValidatesStrictly() {
+        val lm = LearnedModel(File(temp.root, "backup_src.dat"))
+        repeat(3) { lm.recordWord("es", "GanaderiAPP") }
+        lm.recordCorrection("es", "zorbeq", "zorbex", source = "edit", sessionId = "s1")
+        lm.recordCorrection("es", "zorbeq", "zorbex", source = "edit", sessionId = "s2")
+        lm.demoteWord("es", "malapalabra", penalty = 2)
+        assertTrue(lm.recordAsrAlias("bocalia", "Vocalia"))
+        lm.setStyleProfile("Directo y claro")
+        lm.recordEmail("private@example.com")
+        lm.putQuickData("Cedula", "V-12345678")
+
+        val json = lm.exportBackupJson()
+        assertFalse(json.contains("private@example.com"))
+        assertFalse(json.contains("V-12345678"))
+
+        val dst = LearnedModel(File(temp.root, "backup_dst.dat"))
+        val res = dst.importBackupJson(json)
+        assertTrue(res.ok)
+        assertTrue(res.importedCount >= 5)
+        assertTrue(dst.isLearned("es", "GanaderiAPP"))
+        assertEquals("zorbex", dst.correctionTarget("es", "zorbeq"))
+        assertTrue(dst.isDemoted("es", "malapalabra"))
+        assertEquals("Vocalia", dst.asrAliasMap()["bocalia"])
+        assertEquals("Directo y claro", dst.styleProfile())
+
+        // Strict schema rejections
+        assertFalse(dst.importBackupJson("not json").ok)
+        assertFalse(dst.importBackupJson("""{"schema":"other","version":1}""").ok)
+        assertFalse(dst.importBackupJson("""{"schema":"hex_learned_backup","version":2}""").ok)
+        assertFalse(dst.importBackupJson("""{"schema":"hex_learned_backup","version":1,"extra":true}""").ok)
+    }
+
+    @Test fun multilingualSensitiveEditorAndAutofillHints() {
+        assertTrue(LearnedModel.isSensitiveEditor(EditorInfo().apply { hintText = "Passwort" }))
+        assertTrue(LearnedModel.isSensitiveEditor(EditorInfo().apply { hintText = "Mot de passe" }))
+        assertTrue(LearnedModel.isSensitiveEditor(EditorInfo().apply { hintText = "Codice" }))
+        assertTrue(LearnedModel.isSensitiveEditor(EditorInfo().apply { hintText = "Passord" }))
+        assertTrue(LearnedModel.isSensitiveEditor(EditorInfo().apply { hintText = "Numéro de carte" }))
+        assertTrue(LearnedModel.hasSensitiveAutofillHints(arrayOf("password")))
+        assertTrue(LearnedModel.hasSensitiveAutofillHints(arrayOf("creditCardNumber")))
+        assertTrue(LearnedModel.hasSensitiveAutofillHints(arrayOf("oneTimeCode")))
+        assertTrue(LearnedModel.hasSensitiveAutofillHints(arrayOf("iban")))
+        assertFalse(LearnedModel.hasSensitiveAutofillHints(null))
+        assertFalse(LearnedModel.hasSensitiveAutofillHints(arrayOf("emailAddress", "postalAddress")))
+    }
 }

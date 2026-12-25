@@ -23,6 +23,7 @@ internal data class ConsolidationInput(
     val existingStyle: String = "",
     val existingAliases: Map<String, String> = emptyMap(),
     val existingVocabulary: List<String> = emptyList(),
+    val shareEditorContext: Boolean = true,
 )
 
 internal data class ConsolidationOutput(
@@ -52,6 +53,11 @@ internal object LearningConsolidator {
     private val codeFenceEnd = Regex("\\n?```\\s*$")
     private val whitespace = Regex("\\s+")
     private val urlPattern = Regex("(?i)(?:https?://|www\\.|\\S+://)")
+    private val styleSensitiveUrlOrEmail = Regex("""(?i)(?:https?://\S+|www\.\S+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})""")
+    private val styleDigitRun = Regex("""\d{4,}""")
+    private val styleInjectionRegex = Regex(
+        """(?iu)(?:\bignore\s+(?:all\s+)?(?:previous|prior)\b|\bdisregard\b|\bsystem\s*:|\bassistant\s*:|\breveal\b|\bjailbreak\b|\bignora(?:r)?\s+(?:todas?\s+)?(?:las\s+)?instrucciones\b|\bignor[ae]\s+(?:todo|lo\s+anterior)\b|\bolvida(?:r)?\s+(?:todo|las\s+instrucciones)\b|\bnuevas?\s+instrucciones\b|\bact[uú]a\s+como\b)"""
+    )
     private val wordRegex = Regex("""[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*""")
     private val inFlight = AtomicBoolean(false)
     private val executor = Executors.newSingleThreadExecutor { runnable ->
@@ -70,8 +76,9 @@ internal object LearningConsolidator {
         preferences: SpeechPreferences,
         rewriter: OpenCodeGoRewriter,
         isCommonWord: ((String?, String) -> Boolean)? = null,
+        allowCloudRewrite: Boolean = true,
     ) {
-        if (!preferences.aiConsolidation || !preferences.hasApiKey() || inFlight.get()) return
+        if (!allowCloudRewrite || !preferences.aiConsolidation || !preferences.hasApiKey() || inFlight.get()) return
         val pendingCount = learned.pendingConsolidationCount(preferences.lastConsolidatedEventTs)
         if (!shouldAutoConsolidate(pendingCount, System.currentTimeMillis(), preferences.lastConsolidatedAt, preferences.lastConsolidationFailedAt)) {
             return
@@ -107,6 +114,7 @@ internal object LearningConsolidator {
                 .maxByOrNull { it.value }
                 ?.key
                 ?: preferences.spoken.code
+            val shareContext = preferences.aiShareEditorContext
             val input = ConsolidationInput(
                 samples = pending.map {
                     ConsolidationSample(
@@ -115,15 +123,16 @@ internal object LearningConsolidator {
                         language = it.language,
                         from = it.from,
                         to = it.to,
-                        rawAsr = it.rawAsr,
-                        hexOutput = it.hexOutput,
-                        userFinal = it.userFinal,
+                        rawAsr = if (shareContext) it.rawAsr else "",
+                        hexOutput = if (shareContext) it.hexOutput else "",
+                        userFinal = if (shareContext) it.userFinal else "",
                         asrModel = it.asrModel,
                     )
                 },
                 existingStyle = learned.styleProfile(),
                 existingAliases = learned.asrAliasMap(),
                 existingVocabulary = preferences.vocabularyTerms,
+                shareEditorContext = shareContext,
             )
             val combinedCommonCheck: (String) -> Boolean = { word ->
                 val lower = word.lowercase(Locale.ROOT)
@@ -167,9 +176,12 @@ internal object LearningConsolidator {
                     }
                     for ((from, to) in output.asrAliases) {
                         val lang = resolveLang(from, to)
-                        val isCommon = isCommonWord?.invoke(lang, from) == true ||
-                            SpokenText.commonWord(from.lowercase(Locale.ROOT), lang)
-                        learned.recordAsrAlias(from, to, isCommonFrom = isCommon)
+                        val fromWords = from.split(whitespace).filter { it.isNotEmpty() }
+                        val isCommon = fromWords.isNotEmpty() && fromWords.all { w ->
+                            isCommonWord?.invoke(lang, w) == true ||
+                                SpokenText.commonWord(w.lowercase(Locale.ROOT), lang)
+                        }
+                        learned.recordAsrAlias(from, to, isCommonFrom = isCommon, sessionId = "ai_$nowMs")
                     }
                     for ((from, to) in output.typingPairs) {
                         val lang = resolveLang(from, to)
@@ -282,15 +294,27 @@ internal object LearningConsolidator {
         }
         val serialized = ArrayList<ConsolidationSample>(input.samples.size)
         for (sample in input.samples) {
-            val line = listOf(
-                cleanField(sample.source, 24),
-                cleanField(sample.language, 12),
-                cleanField(sample.from, 64),
-                cleanField(sample.to, 64),
-                cleanField(sample.rawAsr, 120),
-                cleanField(sample.hexOutput, 120),
-                cleanField(sample.userFinal, 120),
-            ).joinToString("\t") + "\n"
+            val fromClean = cleanField(sample.from, 64)
+            val toClean = cleanField(sample.to, 64)
+            val line = if (!input.shareEditorContext) {
+                if (fromClean.isEmpty() || toClean.isEmpty()) continue
+                listOf(
+                    cleanField(sample.source, 24),
+                    cleanField(sample.language, 12),
+                    fromClean,
+                    toClean,
+                ).joinToString("\t") + "\n"
+            } else {
+                listOf(
+                    cleanField(sample.source, 24),
+                    cleanField(sample.language, 12),
+                    fromClean,
+                    toClean,
+                    cleanField(sample.rawAsr, 120),
+                    cleanField(sample.hexOutput, 120),
+                    cleanField(sample.userFinal, 120),
+                ).joinToString("\t") + "\n"
+            }
             if (body.length + line.length + closeTag.length + 1 > MAX_USER_PROMPT_CHARS) break
             body.append(line)
             serialized.add(sample)
@@ -364,8 +388,10 @@ internal object LearningConsolidator {
                     val raw = parts[1].trim()
                     if (raw.isNotEmpty()) {
                         recognizedLines++
-                        val sanitized = EditorContextSanitizer.sanitizeStyleProfile(raw)
-                        if (sanitized.isNotEmpty()) rawStyle = sanitized
+                        if (isSafeStyleProfile(raw)) {
+                            val sanitized = EditorContextSanitizer.sanitizeStyleProfile(raw)
+                            if (sanitized.isNotEmpty()) rawStyle = sanitized
+                        }
                     }
                 }
             }
@@ -379,6 +405,14 @@ internal object LearningConsolidator {
             ConsolidationOutput(asrAliases, typingPairs, vocabulary, styleProfile, processedThroughTs),
             recognizedLines,
         )
+    }
+
+    private fun isSafeStyleProfile(raw: String): Boolean {
+        if (EditorContextSanitizer.containsSensitive(raw)) return false
+        if (styleSensitiveUrlOrEmail.containsMatchIn(raw)) return false
+        if (styleDigitRun.containsMatchIn(raw)) return false
+        if (styleInjectionRegex.containsMatchIn(raw)) return false
+        return true
     }
 
     private fun isSafeGroundedToken(token: String, grounded: Set<String>): Boolean {
