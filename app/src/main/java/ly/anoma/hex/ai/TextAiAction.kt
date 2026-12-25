@@ -1,5 +1,6 @@
 package ly.anoma.hex.ai
 
+import ly.anoma.hex.speech.EditorContextSanitizer
 import ly.anoma.hex.speech.RewritePolicy
 
 internal enum class TranslateLanguage(
@@ -114,8 +115,6 @@ internal enum class LiveTranslateMode(
 }
 
 internal object TextAiOutputCleaner {
-    private val thinkBlock = Regex("(?is)<think>.*?</think>")
-    private val unclosedThink = Regex("(?is)<think>.*$")
     private val codeFence = Regex("^```[^\\n]*\\n([\\s\\S]*?)\\n?```$")
     private val preambleAndCodeFence = Regex(
         "^(?:[^`\\n]{0,160}\\n){1,3}\\s*```[^\\n]*\\n([\\s\\S]*?)\\n?```\\s*$",
@@ -203,10 +202,8 @@ internal object TextAiOutputCleaner {
         return text
     }
 
-    internal fun stripThinking(rawOutput: String): String {
-        val withoutBlocks = thinkBlock.replace(rawOutput, "")
-        return unclosedThink.replace(withoutBlocks, "").trim()
-    }
+    internal fun stripThinking(rawOutput: String): String =
+        EditorContextSanitizer.stripTagBlocks(rawOutput, "<think>", "</think>", dropUnclosed = true).trim()
 
     private fun maxAllowedLength(origLen: Int, action: TextAiAction): Int = when (action) {
         TextAiAction.Continue,

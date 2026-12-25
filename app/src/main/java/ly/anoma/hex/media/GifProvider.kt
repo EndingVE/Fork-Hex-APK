@@ -241,7 +241,6 @@ internal class AndroidGifSecretStore(context: Context) : GifSecretStore {
                 cachedByKey.remove(key, entry)
                 return null
             }
-            cachedByKey.replace(key, entry, entry.copy(cachedAtMs = nowMs))
             return entry.plaintext
         }
 

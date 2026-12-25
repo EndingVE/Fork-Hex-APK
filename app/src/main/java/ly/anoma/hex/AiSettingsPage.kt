@@ -60,6 +60,8 @@ internal fun aiPreviewModeSummaryRes(mode: String): Int = when (normalizeAiPrevi
 @StringRes
 internal fun FallbackReason.errorLabelRes(): Int = when (this) {
     FallbackReason.MissingKey -> R.string.ai_err_missing_key
+    FallbackReason.KeystoreLocked -> R.string.ai_err_server_error
+    FallbackReason.KeystoreInvalidated -> R.string.ai_err_missing_key
     FallbackReason.AuthRejected -> R.string.ai_err_auth_rejected
     FallbackReason.Forbidden -> R.string.ai_err_forbidden
     FallbackReason.ModelNotFound -> R.string.ai_err_model_not_found
