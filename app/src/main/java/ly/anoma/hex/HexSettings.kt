@@ -52,6 +52,7 @@ import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -70,6 +71,7 @@ import ly.anoma.hex.sensory.SensoryPreferences
 import ly.anoma.hex.speech.DictationLanguage
 import ly.anoma.hex.speech.ModelStore
 import ly.anoma.hex.speech.SpeechModel
+import ly.anoma.hex.speech.SpeechModelRouter
 import ly.anoma.hex.speech.SpeechPhase
 import ly.anoma.hex.speech.SpeechPreferences
 import ly.anoma.hex.speech.Spoken
@@ -125,6 +127,7 @@ internal fun HexSettings(
     systemSettings: () -> Unit,
 ) {
     var page by rememberSaveable { mutableStateOf(Page.Home) }
+    var aiReturnPage by rememberSaveable { mutableStateOf(Page.Dictation) }
     var practice by remember { mutableStateOf("") }
     val context = LocalContext.current
 
@@ -171,7 +174,14 @@ internal fun HexSettings(
     }
 
     val automatic = remember(speechRevision, typingRevision, LocalConfiguration.current) { speech.spoken }
-    val activeModel = remember(speechRevision, modelStates) { speech.effectiveSpeechModel(context) }
+    val activeModel = remember(speechRevision, modelStates) {
+        SpeechModelRouter.defaultSelected(
+            speech.speechModel,
+            modelStates[SpeechModel.WhisperSmall] == ModelStore.State.Ready,
+            modelStates[SpeechModel.Orukeet] == ModelStore.State.Ready,
+            modelStates[SpeechModel.CohereNano] == ModelStore.State.Ready,
+        )
+    }
     var confirmDeleteModel by remember(page) { mutableStateOf<SpeechModel?>(null) }
     val selectedLanguage = remember(speechRevision) { speech.language }
     val bilingualDictation = remember(speechRevision) { speech.bilingualDictation }
@@ -270,10 +280,14 @@ internal fun HexSettings(
     val oneHandedMode = remember(sensoryRevision) { sensoryPrefs.oneHandedMode }
 
     var gifOpen by rememberSaveable { mutableStateOf(false) }
-    val customKlipyKey = remember(gifRevision) { gifPreferences.customKlipyKey }
-    val customGiphyKey = remember(gifRevision) { gifPreferences.customGiphyKey }
-    val effectiveKlipyKey = remember(gifRevision) { gifPreferences.effectiveKlipyKey }
-    val effectiveGiphyKey = remember(gifRevision) { gifPreferences.effectiveGiphyKey }
+    val hasCustomKlipyKey = remember(gifRevision) { gifPreferences.hasCustomKlipyKey() }
+    val hasCustomGiphyKey = remember(gifRevision) { gifPreferences.hasCustomGiphyKey() }
+    val hasEffectiveKlipyKey = remember(hasCustomKlipyKey) {
+        hasCustomKlipyKey || BuildConfig.KLIPY_API_KEY.isNotBlank()
+    }
+    val hasEffectiveGiphyKey = remember(hasCustomGiphyKey) {
+        hasCustomGiphyKey || BuildConfig.GIPHY_API_KEY.isNotBlank()
+    }
     var klipyKeyDraft by remember { mutableStateOf("") }
     var giphyKeyDraft by remember { mutableStateOf("") }
 
@@ -306,11 +320,15 @@ internal fun HexSettings(
         }
     }
 
+    fun backTarget(): Page = if (page == Page.AiStructuring) aiReturnPage else page.parent
     fun open(next: Page) {
         if (phase != SpeechPhase.Idle) cancel()
+        if (next == Page.AiStructuring && (page == Page.Keyboard || page == Page.Dictation)) {
+            aiReturnPage = page
+        }
         page = next
     }
-    BackHandler(page != Page.Home) { open(page.parent) }
+    BackHandler(page != Page.Home) { open(backTarget()) }
 
     Box(
         Modifier.fillMaxSize().background(colorResource(R.color.page)).safeDrawingPadding(),
@@ -333,7 +351,7 @@ internal fun HexSettings(
                             )
                         } else {
                             Box(
-                                Modifier.size(44.dp).clickable(role = Role.Button) { open(page.parent) },
+                                Modifier.size(48.dp).clickable(role = Role.Button) { open(backTarget()) },
                                 contentAlignment = Alignment.CenterStart,
                             ) {
                                 Image(
@@ -347,9 +365,9 @@ internal fun HexSettings(
                         if (page == Page.Home) Spacer(Modifier.width(10.dp))
                         Label(
                             stringResource(page.titleRes),
+                            modifier = Modifier.semantics { heading() },
                             size = 26,
                             weight = FontWeight.SemiBold,
-                            mod = Modifier.semantics { heading() },
                         )
                     }
                     if (page == Page.Home) {
@@ -361,7 +379,7 @@ internal fun HexSettings(
                         }
                         Row(
                             (if (steps > 0) Modifier.clickable(role = Role.Button) { setupPage(1) } else Modifier)
-                                .heightIn(min = if (steps > 0) 44.dp else 26.dp),
+                                .heightIn(min = if (steps > 0) 48.dp else 26.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (steps == 0) {
@@ -374,7 +392,7 @@ internal fun HexSettings(
                             }
                             Spacer(Modifier.width(4.dp))
                             Label(status, muted = true, size = 14)
-                            if (steps > 0) Label("  ›", muted = true)
+                            if (steps > 0) Label("  ›", modifier = Modifier.clearAndSetSemantics {}, muted = true)
                         }
                     }
                 }
@@ -461,10 +479,10 @@ internal fun HexSettings(
                         gifPreferences = gifPreferences,
                         gifOpen = gifOpen,
                         onGifOpenToggle = { gifOpen = !gifOpen },
-                        customKlipyKey = customKlipyKey,
-                        customGiphyKey = customGiphyKey,
-                        effectiveKlipyKey = effectiveKlipyKey,
-                        effectiveGiphyKey = effectiveGiphyKey,
+                        hasCustomKlipyKey = hasCustomKlipyKey,
+                        hasCustomGiphyKey = hasCustomGiphyKey,
+                        hasEffectiveKlipyKey = hasEffectiveKlipyKey,
+                        hasEffectiveGiphyKey = hasEffectiveGiphyKey,
                         klipyKeyDraft = klipyKeyDraft,
                         onKlipyKeyDraftChange = { klipyKeyDraft = it },
                         giphyKeyDraft = giphyKeyDraft,
@@ -636,7 +654,7 @@ private fun SettingsHomePage(
         }
     }
     if (transcript.isNotEmpty()) {
-        Card { SelectionContainer { Label(transcript, mod = Modifier.padding(16.dp), lines = Int.MAX_VALUE) } }
+        Card { SelectionContainer { Label(transcript, modifier = Modifier.padding(16.dp), lines = Int.MAX_VALUE) } }
     }
     if (notice != null) Label(notice, muted = true, size = 14)
     Card {

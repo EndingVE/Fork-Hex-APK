@@ -3,7 +3,6 @@ package ly.anoma.hex
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.os.Build
 import android.util.LruCache
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -39,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
@@ -54,8 +54,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -76,16 +81,16 @@ import ly.anoma.hex.keyboard.ThemeSettings
 @Composable
 internal fun Label(
     text: String,
+    modifier: Modifier = Modifier,
     size: Int = 16,
     weight: FontWeight = FontWeight.Normal,
     muted: Boolean = false,
     inverted: Boolean = false,
     lines: Int = 1,
-    mod: Modifier = Modifier,
 ) {
     BasicText(
         text,
-        mod,
+        modifier,
         style = TextStyle(
             fontFamily = inter,
             fontWeight = weight,
@@ -97,6 +102,32 @@ internal fun Label(
         overflow = TextOverflow.Ellipsis,
     )
 }
+
+@Deprecated(
+    message = "Use modifier parameter instead of mod.",
+    replaceWith = ReplaceWith(
+        "Label(text, modifier = mod, size = size, weight = weight, muted = muted, inverted = inverted, lines = lines)",
+    ),
+)
+@Suppress("ModifierParameter")
+@Composable
+internal fun Label(
+    text: String,
+    size: Int = 16,
+    weight: FontWeight = FontWeight.Normal,
+    muted: Boolean = false,
+    inverted: Boolean = false,
+    lines: Int = 1,
+    mod: Modifier,
+) = Label(
+    text = text,
+    modifier = mod,
+    size = size,
+    weight = weight,
+    muted = muted,
+    inverted = inverted,
+    lines = lines,
+)
 
 @Composable
 internal fun Card(content: @Composable ColumnScope.() -> Unit) {
@@ -133,7 +164,51 @@ internal fun Entry(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         RowTitle(title, note)
-        if (action != null && value.isNotEmpty()) Label(value, muted = true, size = if (value == "›") 22 else 15)
+        if (action != null && value.isNotEmpty()) {
+            when {
+                value == "›" || value == "↗" -> {
+                    Label(
+                        text = value,
+                        modifier = Modifier.clearAndSetSemantics {},
+                        muted = true,
+                        size = if (value == "›") 22 else 15,
+                    )
+                }
+                value.endsWith("  ›") -> {
+                    val labelPart = value.removeSuffix("  ›")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Label(labelPart, muted = true, size = 15)
+                        Label("›", modifier = Modifier.clearAndSetSemantics {}, muted = true, size = 22)
+                    }
+                }
+                else -> Label(value, muted = true, size = 15)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SelectableEntry(
+    title: String,
+    selected: Boolean,
+    note: String? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        RowTitle(title, note)
+        if (selected) {
+            Label("✓", modifier = Modifier.clearAndSetSemantics {}, muted = true, size = 15)
+        }
     }
 }
 
@@ -146,8 +221,11 @@ internal fun Toggle(
     change: (Boolean) -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = change)
-            .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f)
+            .toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = change)
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -169,14 +247,15 @@ internal fun ActionButton(
     modifier: Modifier = Modifier.fillMaxWidth(),
     primary: Boolean = false,
     enabled: Boolean = true,
-    height: Dp = 44.dp,
+    height: Dp = 48.dp,
     fontSize: Int = 15,
     horizontalPadding: Dp = 0.dp,
     onClick: () -> Unit,
 ) {
     val activePrimary = primary && enabled
+    val targetHeight = if (height < 48.dp) 48.dp else height
     Box(
-        modifier.height(height).clip(RoundedCornerShape(10.dp))
+        modifier.height(targetHeight).clip(RoundedCornerShape(10.dp))
             .background(colorResource(if (activePrimary) R.color.ink else R.color.modifier))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .let { if (horizontalPadding > 0.dp) it.padding(horizontal = horizontalPadding) else it },
@@ -211,7 +290,7 @@ internal fun InputBox(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
-    modifier: Modifier = Modifier.fillMaxWidth(),
+    modifier: Modifier = Modifier,
     singleLine: Boolean = false,
     maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
     fontSize: Int = 14,
@@ -223,7 +302,6 @@ internal fun InputBox(
             .background(colorResource(R.color.modifier))
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
-        if (value.isEmpty()) Label(placeholder, size = fontSize.coerceAtMost(14), muted = true)
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
@@ -233,6 +311,12 @@ internal fun InputBox(
             textStyle = TextStyle(color = ink, fontFamily = inter, fontSize = fontSize.sp),
             cursorBrush = SolidColor(ink),
             modifier = Modifier.fillMaxWidth(),
+            decorationBox = { field ->
+                Box {
+                    if (value.isEmpty()) Label(placeholder, size = fontSize.coerceAtMost(14), muted = true)
+                    field()
+                }
+            },
         )
     }
 }
@@ -280,14 +364,25 @@ internal fun ThinLevelSlider(
     onDragStartFraction: (Float) -> Unit,
     onDragFraction: (Float) -> Unit,
     onDragFinish: () -> Unit,
+    label: String? = null,
+    steps: Int = 0,
 ) {
     val currentOnTap by rememberUpdatedState(onTapFraction)
     val currentOnDragStart by rememberUpdatedState(onDragStartFraction)
     val currentOnDrag by rememberUpdatedState(onDragFraction)
     val currentOnDragFinish by rememberUpdatedState(onDragFinish)
+    val clampedFraction = fraction.coerceIn(0f, 1f)
     Canvas(
-        Modifier.fillMaxWidth().height(32.dp)
-            .semantics { stateDescription = description }
+        Modifier.fillMaxWidth().height(48.dp)
+            .semantics {
+                if (label != null) contentDescription = label
+                stateDescription = description
+                progressBarRangeInfo = ProgressBarRangeInfo(clampedFraction, 0f..1f, steps)
+                setProgress { target ->
+                    currentOnTap(target.coerceIn(0f, 1f))
+                    true
+                }
+            }
             .pointerInput(Unit) {
                 detectTapGestures { pos -> currentOnTap((pos.x / size.width).coerceIn(0f, 1f)) }
             }
@@ -324,7 +419,6 @@ internal object PreviewBitmaps {
 
 private fun resolveMaterialYouPalette(context: Context, darkTheme: Boolean): ThemePalette {
     val fallback = ThemePalette.of(KeyboardTheme.MaterialYou, ThemeOpacity.DEFAULT, false, 0f)!!
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return fallback
     return runCatching {
         fun sys(resId: Int) = context.getColor(resId)
         if (darkTheme) {
@@ -583,11 +677,11 @@ internal fun ChoiceListPage(
     Card {
         choices.forEachIndexed { i, (label, chosen, pick) ->
             if (i != 0) Rule()
-            Entry(
+            SelectableEntry(
                 title = label ?: autoLabel,
                 note = if (label != null) null else automaticDetail,
-                value = if (chosen) "✓" else "",
-                action = {
+                selected = chosen,
+                onClick = {
                     pick()
                     onPicked()
                 },

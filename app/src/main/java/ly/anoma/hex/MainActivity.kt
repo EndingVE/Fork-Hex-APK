@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -73,6 +74,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) {
+            transcript = savedInstanceState.getString(STATE_TRANSCRIPT).orEmpty()
+            notice = savedInstanceState.getString(STATE_NOTICE)
+        }
         enableEdgeToEdge()
         capture = MicCapture(LocalSpeech(applicationContext),
             update = { next, reason -> phase = next; notice = reason },
@@ -163,6 +168,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_TRANSCRIPT, transcript)
+        outState.putString(STATE_NOTICE, notice)
+    }
+
     override fun onResume() { super.onResume(); refreshFromLifecycle(); refreshModelStore() }
     override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus) refreshFromLifecycle() }
     override fun onStop() { capture.cancel(); super.onStop() }
@@ -171,6 +182,11 @@ class MainActivity : ComponentActivity() {
         contentResolver.unregisterContentObserver(changed)
         modelRefreshExecutor.shutdown()
         super.onDestroy()
+    }
+
+    private companion object {
+        const val STATE_TRANSCRIPT = "state_transcript"
+        const val STATE_NOTICE = "state_notice"
     }
 }
 
@@ -188,7 +204,7 @@ private fun HexTheme(content: @Composable () -> Unit) {
 private fun SetupScreen(page: Int, setup: Setup, go: (Int) -> Unit, ask: () -> Unit,
                         enable: () -> Unit, choose: () -> Unit, model: ModelStore.State, download: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    var text by remember(page) { mutableStateOf("") }
+    var text by rememberSaveable(page) { mutableStateOf("") }
     val keyboard = LocalSoftwareKeyboardController.current
     Surface(Modifier.fillMaxSize()) {
         Box(Modifier.safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {

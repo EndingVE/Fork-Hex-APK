@@ -1,6 +1,8 @@
 package ly.anoma.hex
 
 import ly.anoma.hex.emoji.EmojiPack
+import ly.anoma.hex.keyboard.KeyStyle
+import ly.anoma.hex.keyboard.KeyboardTheme
 import ly.anoma.hex.sensory.HapticIntensity
 import ly.anoma.hex.sensory.KeyFont
 import ly.anoma.hex.sensory.OneHandedMode
@@ -189,5 +191,13 @@ class FlagshipSettingsHelperTest {
             true to HapticIntensity.System,
             reconcileHapticIntensity(HapticIntensity.System),
         )
+    }
+
+    @Test
+    fun `theme and key style expose unique localized string resources`() {
+        val styleResIds = KeyStyle.entries.map { it.labelRes() }
+        assertEquals(KeyStyle.entries.size, styleResIds.toSet().size)
+        val themeResIds = KeyboardTheme.entries.map { it.titleRes() }
+        assertEquals(KeyboardTheme.entries.size, themeResIds.toSet().size)
     }
 }

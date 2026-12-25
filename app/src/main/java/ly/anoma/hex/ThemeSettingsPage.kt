@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,6 +47,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,13 +68,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ly.anoma.hex.keyboard.FlatChrome
 import ly.anoma.hex.keyboard.HexColor
@@ -102,6 +112,7 @@ internal fun ThemePage(
     onPictureFailedChange: (Boolean) -> Unit,
     picker: ActivityResultLauncher<PickVisualMediaRequest>,
 ) {
+    val scope = rememberCoroutineScope()
     ThemePagePreview(
         settings = typing.theme,
         revision = themeRevision,
@@ -136,7 +147,7 @@ internal fun ThemePage(
     if (themeChoice == KeyboardTheme.Classic) {
         Card {
             Entry(
-                KeyboardTheme.Classic.title,
+                stringResource(KeyboardTheme.Classic.titleRes()),
                 stringResource(R.string.theme_classic_note),
                 value = "",
             )
@@ -156,8 +167,10 @@ internal fun ThemePage(
                     stringResource(R.string.theme_bg_image_remove),
                     value = "",
                     action = {
-                        ThemeImage.remove(context, typing.theme)
-                        onPictureFailedChange(false)
+                        scope.launch {
+                            withContext(Dispatchers.IO) { ThemeImage.remove(context, typing.theme) }
+                            onPictureFailedChange(false)
+                        }
                     },
                 )
             }
@@ -173,7 +186,7 @@ internal fun ThemePage(
                     ThemeOpacity.LEVELS.forEach { level ->
                         val on = level == themeOpacity
                         Box(
-                            Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
+                            Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
                                 .background(colorResource(if (on) R.color.ink else R.color.modifier))
                                 .selectable(selected = on, role = Role.RadioButton) { typing.theme.opacity = level },
                             contentAlignment = Alignment.Center,
@@ -197,9 +210,15 @@ internal fun ThemePage(
                         Label(stringResource(R.string.theme_key_style_title), weight = FontWeight.Medium)
                         Label(
                             if (customKeyStyle == null) {
-                                stringResource(R.string.theme_key_style_default, defaultKeyStyle.label)
+                                stringResource(
+                                    R.string.theme_key_style_default,
+                                    stringResource(defaultKeyStyle.labelRes()),
+                                )
                             } else {
-                                stringResource(R.string.theme_key_style_custom, customKeyStyle.label)
+                                stringResource(
+                                    R.string.theme_key_style_custom,
+                                    stringResource(customKeyStyle.labelRes()),
+                                )
                             },
                             size = 13,
                             muted = true,
@@ -208,11 +227,11 @@ internal fun ThemePage(
                     if (customKeyStyle != null) {
                         Label(
                             stringResource(R.string.common_reset),
-                            size = 13,
-                            weight = FontWeight.Medium,
-                            mod = Modifier.clip(RoundedCornerShape(8.dp))
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp))
                                 .clickable(role = Role.Button) { typing.theme.setKeyStyle(themeChoice, null) }
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
+                            size = 13,
+                            weight = FontWeight.Medium,
                         )
                     }
                 }
@@ -220,7 +239,7 @@ internal fun ThemePage(
                     KeyStyle.entries.forEach { option ->
                         val on = option == effectiveKeyStyle
                         Box(
-                            Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
+                            Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
                                 .background(colorResource(if (on) R.color.ink else R.color.modifier))
                                 .selectable(selected = on, role = Role.RadioButton) {
                                     typing.theme.setKeyStyle(
@@ -230,7 +249,12 @@ internal fun ThemePage(
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Label(option.label, size = 13, inverted = on, weight = if (on) FontWeight.Medium else FontWeight.Normal)
+                            Label(
+                                stringResource(option.labelRes()),
+                                size = 13,
+                                inverted = on,
+                                weight = if (on) FontWeight.Medium else FontWeight.Normal,
+                            )
                         }
                     }
                 }
@@ -247,7 +271,7 @@ internal fun ThemePage(
                         ThemeSettings.BLUR_LEVELS.forEach { level ->
                             val on = level == blurRadiusDp
                             Box(
-                                Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
+                                Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
                                     .background(colorResource(if (on) R.color.ink else R.color.modifier))
                                     .selectable(selected = on, role = Role.RadioButton) {
                                         typing.theme.blurRadiusDp = level
@@ -410,14 +434,18 @@ private fun ThemeCarouselCard(
             Modifier.fillMaxWidth().padding(horizontal = 9.dp).padding(bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Label(choice.title, size = 12, weight = FontWeight.Medium, lines = 1)
+            Label(stringResource(choice.titleRes()), size = 12, weight = FontWeight.Medium, lines = 1)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Label(
-                    if (choice == KeyboardTheme.Classic) stringResource(R.string.theme_classic_card_subtitle) else keyStyle.label,
+                    if (choice == KeyboardTheme.Classic) {
+                        stringResource(R.string.theme_classic_card_subtitle)
+                    } else {
+                        stringResource(keyStyle.labelRes())
+                    },
+                    modifier = Modifier.weight(1f),
                     size = 11,
                     muted = true,
                     lines = 1,
-                    mod = Modifier.weight(1f),
                 )
                 if (selected) {
                     Image(
@@ -438,9 +466,16 @@ private enum class ColorTarget(@StringRes val labelRes: Int) {
 }
 
 private val SWATCHES = listOf(
-    0xFFFFFFFF.toInt(), 0xFF8A8A8A.toInt(), 0xFF5A5A5A.toInt(), 0xFF000000.toInt(),
-    0xFFE5322D.toInt(), 0xFFFF9500.toInt(), 0xFF34C759.toInt(), 0xFF38BDF8.toInt(),
-    0xFFA78BFA.toInt(), 0xFFF472B6.toInt(),
+    0xFFFFFFFF.toInt() to R.string.theme_swatch_white,
+    0xFF8A8A8A.toInt() to R.string.theme_swatch_gray,
+    0xFF5A5A5A.toInt() to R.string.theme_swatch_charcoal,
+    0xFF000000.toInt() to R.string.theme_swatch_black,
+    0xFFE5322D.toInt() to R.string.theme_swatch_red,
+    0xFFFF9500.toInt() to R.string.theme_swatch_orange,
+    0xFF34C759.toInt() to R.string.theme_swatch_green,
+    0xFF38BDF8.toInt() to R.string.theme_swatch_sky,
+    0xFFA78BFA.toInt() to R.string.theme_swatch_lavender,
+    0xFFF472B6.toInt() to R.string.theme_swatch_pink,
 )
 
 /** Per-theme custom colour card: target tabs, 2D saturation/value box, hue slider, #RRGGBB input, swatches, live row preview and WCAG warning. */
@@ -541,7 +576,7 @@ private fun ThemeColorCard(
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column {
                 Label(stringResource(R.string.theme_custom_colors_title), weight = FontWeight.Medium)
-                Label(stringResource(R.string.theme_custom_colors_detail, theme.title), size = 13, muted = true)
+                Label(stringResource(R.string.theme_custom_colors_detail, stringResource(theme.titleRes())), size = 13, muted = true)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ColorTarget.entries.forEach { option ->
@@ -552,9 +587,9 @@ private fun ThemeColorCard(
                         else -> customAccent ?: basePalette.accent
                     }
                     Row(
-                        Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
+                        Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
                             .background(colorResource(if (selected) R.color.ink else R.color.modifier))
-                            .clickable(role = Role.RadioButton) { target = option }
+                            .selectable(selected = selected, role = Role.RadioButton) { target = option }
                             .padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -572,8 +607,19 @@ private fun ThemeColorCard(
 
             // 2D Saturation / Value box
             val hueColor = remember(hsv[0]) { Color(HexColor.fromHsv(hsv[0], 1f, 1f)) }
+            val svDesc = stringResource(R.string.theme_sv_picker_desc)
+            val svState = stringResource(
+                R.string.theme_sv_picker_state,
+                (hsv[1] * 100f).toInt(),
+                (hsv[2] * 100f).toInt(),
+                HexColor.format(liveColorInt),
+            )
             Canvas(
                 Modifier.fillMaxWidth().height(160.dp).clip(RoundedCornerShape(12.dp))
+                    .semantics {
+                        contentDescription = svDesc
+                        stateDescription = svState
+                    }
                     .pointerInput(target, theme) {
                         detectTapGestures { pos ->
                             isDragging = false
@@ -610,12 +656,26 @@ private fun ThemeColorCard(
                 drawCircle(Color.White, 8.dp.toPx(), Offset(px, py), style = Stroke(2.dp.toPx()))
             }
 
-            // Hue slider
+            // Hue slider (48dp touch target, 22dp drawn track)
             val hueColors = remember {
                 listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)
             }
-            Canvas(
-                Modifier.fillMaxWidth().height(22.dp).clip(RoundedCornerShape(11.dp))
+            val hueDesc = stringResource(R.string.theme_hue_slider_desc)
+            val hueState = stringResource(R.string.theme_hue_slider_state, hsv[0].toInt())
+            Box(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .semantics {
+                        contentDescription = hueDesc
+                        stateDescription = hueState
+                        progressBarRangeInfo = ProgressBarRangeInfo(hsv[0].coerceIn(0f, 360f), 0f..360f)
+                        setProgress { targetHue ->
+                            val h = targetHue.coerceIn(0f, 360f)
+                            isDragging = false
+                            hsv = floatArrayOf(h, hsv[1], hsv[2])
+                            applyColor(HexColor.fromHsv(h, hsv[1], hsv[2]), updateHsv = false)
+                            true
+                        }
+                    }
                     .pointerInput(target, theme) {
                         detectTapGestures { pos ->
                             isDragging = false
@@ -640,10 +700,13 @@ private fun ThemeColorCard(
                             },
                         )
                     },
+                contentAlignment = Alignment.Center,
             ) {
-                drawRect(Brush.horizontalGradient(hueColors))
-                val hx = (hsv[0].coerceIn(0f, 360f) / 360f) * size.width
-                drawCircle(Color.White, 9.dp.toPx(), Offset(hx, size.height / 2f), style = Stroke(2.5.dp.toPx()))
+                Canvas(Modifier.fillMaxWidth().height(22.dp).clip(RoundedCornerShape(11.dp))) {
+                    drawRect(Brush.horizontalGradient(hueColors))
+                    val hx = (hsv[0].coerceIn(0f, 360f) / 360f) * size.width
+                    drawCircle(Color.White, 9.dp.toPx(), Offset(hx, size.height / 2f), style = Stroke(2.5.dp.toPx()))
+                }
             }
 
             // #RRGGBB field + current swatch
@@ -682,15 +745,37 @@ private fun ThemeColorCard(
                 )
             }
 
-            // Suggested swatches
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                SWATCHES.forEach { swatch ->
-                    val selected = (swatch and 0x00FFFFFF) == (liveColorInt and 0x00FFFFFF)
-                    Box(
-                        Modifier.size(26.dp).clip(CircleShape).background(Color(swatch))
-                            .border(if (selected) 2.dp else 1.dp, if (selected) ink else colorResource(R.color.rule), CircleShape)
-                            .clickable(role = Role.Button) { applyColor(swatch, updateHsv = true) },
-                    )
+            // Suggested swatches (2 rows of 5 for >= 48dp touch targets)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                SWATCHES.chunked(5).forEach { rowSwatches ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        rowSwatches.forEach { (swatch, nameRes) ->
+                            val selected = (swatch and 0x00FFFFFF) == (liveColorInt and 0x00FFFFFF)
+                            val swatchDesc = stringResource(
+                                R.string.theme_swatch_desc,
+                                stringResource(nameRes),
+                                HexColor.format(swatch),
+                            )
+                            Box(
+                                Modifier.weight(1f).heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .selectable(selected = selected, role = Role.RadioButton) {
+                                        applyColor(swatch, updateHsv = true)
+                                    }
+                                    .semantics { contentDescription = swatchDesc },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    Modifier.size(30.dp).clip(CircleShape).background(Color(swatch))
+                                        .border(
+                                            if (selected) 2.dp else 1.dp,
+                                            if (selected) ink else colorResource(R.color.rule),
+                                            CircleShape,
+                                        ),
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -731,7 +816,10 @@ private fun ThemeColorCard(
 
             if (lowContrast) {
                 Label(
-                    stringResource(R.string.theme_low_contrast_warning, String.format("%.1f", contrastRatio)),
+                    stringResource(
+                        R.string.theme_low_contrast_warning,
+                        String.format(Locale.getDefault(), "%.1f", contrastRatio),
+                    ),
                     size = 13,
                     muted = true,
                     lines = 2,
