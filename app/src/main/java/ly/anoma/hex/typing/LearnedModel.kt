@@ -1996,7 +1996,7 @@ internal class LearnedModel(
         private val BACKUP_DEMOTION_KEYS = setOf("lang", "word", "count", "lastUsed")
         private val BACKUP_ALIAS_KEYS = setOf("from", "to", "count", "lastUsed", "sessions", "lastSessionId", "requireRepeat")
         private val FULL_REDACT_FIELD_REGEX = Regex(
-            """(?is)(?:-----BEGIN [A-Z0-9 -]*PRIVATE KEY|\b(?:set-)?cookie\s*:\s*[^=\r\n;,\s]+\s*=|\bauthorization\s*:|\bx-api-key\s*:|\b(?:seed\s+phrase|mnemonic\s*[:=]|passphrase\s*[:=]|recovery\s+(?:code|key|phrase)|frase\s+semilla)\b)"""
+            """(?is)(?:-----BEGIN [A-Z0-9 -]*PRIVATE KEY|\b(?:set-)?cookie\s*:\s*(?:[^=\r\n;,\s]+\s*=|(?:PHPSESSID|JSESSIONID|SESSIONID|SID|CSRF|XSRF|__Host-|__Secure-|auth|session|token)\b)|\bauthorization\s*:|\bx-api-key\s*:|\b(?:seed\s+(?:phrases?|words?)|mnemonic(?:\s+(?:phrases?|words?)|\s*[:=])|passphrase(?:\s*[:=]|\s+\S+\s+\S+)|recovery\s+(?:backup\s+)?(?:codes?|keys?|phrases?|words?)|frase\s+semilla)\b)""",
         )
         val EMAIL_REGEX = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
         private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -2030,12 +2030,16 @@ internal class LearnedModel(
         )
         val DEFAULT_DOMAINS = listOf("gmail.com", "outlook.com", "hotmail.com", "icloud.com", "yahoo.com")
         private val TOKEN_WRAPPERS = charArrayOf('(', ')', '<', '>', '[', ']', '?', '!', ',', ';', ':', '"', '\'')
+        private val SENSITIVE_SEPARATORS = Regex("[_-]+")
+        private val CAMEL_LOWER_UPPER = Regex("""([\p{Ll}])([\p{Lu}])""")
+        private val CAMEL_ACRONYM_WORD = Regex("""([\p{Lu}]+)([\p{Lu}][\p{Ll}])""")
+        private val LETTER_DIGIT = Regex("""([\p{L}])(\d)""")
+        private val DIGIT_LETTER = Regex("""(\d)([\p{L}])""")
         private val SENSITIVE = Regex(
-            """(?iu)(?:\b(?:password|passwort|mot\s+de\s+passe|codice|passord|carte|kreditkarte|senha|wachtwoord|has[lł]o|passcode|pin|otp|cvv|cvc|2fa|token|clave|c[oó]digo|secret|tarjeta|card|contrase[nñ]a|nip|totp|mfa|seed|mnemonic|passphrase|iban|ccv|recovery|one[- ]time|ssn|routing|swift|bearer|api[- ]key)\b|\bverif\w*|\bauth(?:enticat\w*|oriz\w*|\s+code|\s+token)?\b|\b(?:(?:backup|respaldo)\s+(?:code|key|phrase|c[oó]digo|clave|frase)|(?:code|key|c[oó]digo|clave)\s+de\s+respaldo)\b)""",
+            """(?iu)(?:\b(?:password|passwort|mot\s+de\s+passe|codice|passord|carte|kreditkarte|senha|wachtwoord|has[lł]o|passcode|pin|otp|cvv|cvc|2\s*fa|token|clave|c[oó]digo|secret|tarjeta|credit\s*card|card|contrase[nñ]a|contrasena|nip|totp|mfa|seed(?:\s+(?:phrases?|words?))?|mnemonic|passphrase|iban|ccv|recovery(?:\s+(?:backup\s+)?(?:codes?|keys?|phrases?|words?))?|one[- ]time|ssn|routing|swift|bearer|api\s+key)\b|\bverif\w*|\bauth(?:enticat\w*|oriz\w*|\s+code|\s+token)?\b|\b(?:(?:backup|respaldo)\s+(?:codes?|keys?|phrases?|words?|c[oó]digos?|claves?|frases?)|(?:codes?|keys?|c[oó]digos?|claves?)\s+de\s+respaldo)\b)""",
         )
         private val SENSITIVE_AUTOFILL_HINTS = Regex(
-            "(password|passwort|mot[-_ ]?de[-_ ]?passe|codice|passord|otp|one[-_ ]?time|2fa|mfa|totp|pin|cvv|cvc|csc|creditcard|cardnumber|cardexpiration|carte|iban|bankaccount|routing|secret|passcode|securitycode)",
-            RegexOption.IGNORE_CASE,
+            """(?i)(?:password|passwort|mot[-_ ]?de[-_ ]?passe|codice|passord|one[-_ ]?time|creditcard|cardnumber|cardexpiration|bankaccount|passcode|securitycode|\b(?:otp|2\s*fa|mfa|totp|pin|cvv|cvc|csc|carte|iban|routing|secret)\b)""",
         )
         private val EMAIL_TRIGGERS = setOf("correo", "email", "mail", "e-mail")
         private val ID_TRIGGERS = setOf("cedula", "ci", "dni", "rut", "rif", "documento")
@@ -2229,11 +2233,23 @@ internal class LearnedModel(
             return d.toLong()
         }
 
+        private fun normalizeSensitiveFieldText(raw: CharSequence): String =
+            raw.toString()
+                .replace(SENSITIVE_SEPARATORS, " ")
+                .replace(CAMEL_LOWER_UPPER, "$1 $2")
+                .replace(CAMEL_ACRONYM_WORD, "$1 $2")
+                .replace(LETTER_DIGIT, "$1 $2")
+                .replace(DIGIT_LETTER, "$1 $2")
+
         /** Whether autofill hints indicate a credential, payment card, bank account, or OTP field. */
         fun hasSensitiveAutofillHints(hints: Array<String>?): Boolean {
             if (hints.isNullOrEmpty()) return false
             return hints.any { hint ->
-                hint.isNotBlank() && (SENSITIVE_AUTOFILL_HINTS.containsMatchIn(hint) || SENSITIVE.containsMatchIn(hint))
+                if (hint.isBlank()) return@any false
+                val normalized = normalizeSensitiveFieldText(hint)
+                SENSITIVE_AUTOFILL_HINTS.containsMatchIn(hint) ||
+                    SENSITIVE_AUTOFILL_HINTS.containsMatchIn(normalized) ||
+                    SENSITIVE.containsMatchIn(normalized)
             }
         }
 
@@ -2247,8 +2263,7 @@ internal class LearnedModel(
             info.fieldName?.let(pieces::add)
             info.privateImeOptions?.let(pieces::add)
             return pieces.any { piece ->
-                val text = if ('_' in piece) piece.toString().replace('_', ' ') else piece
-                SENSITIVE.containsMatchIn(text)
+                SENSITIVE.containsMatchIn(normalizeSensitiveFieldText(piece))
             }
         }
     }

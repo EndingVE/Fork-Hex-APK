@@ -110,7 +110,11 @@ class HexKeyboard : InputMethodService() {
     private var currentEditorPackage = ""
     private var currentEditorFieldId = 0
     private var currentEditorHintText = ""
+    private var currentEditorLabel = ""
+    private var currentEditorFieldName = ""
     private var currentEditorInputType = 0
+    private var currentEditorImeOptions = 0
+    private var currentEditorActionId = 0
     internal var pendingDictation: PendingDictation? = null
         private set
     internal var lastDictation: LastDictation? = null
@@ -292,19 +296,32 @@ class HexKeyboard : InputMethodService() {
         val nextPackage = attribute.packageName.orEmpty()
         val nextFieldId = attribute.fieldId
         val nextHintText = attribute.hintText?.toString().orEmpty()
+        val nextLabel = attribute.label?.toString().orEmpty()
+        val nextFieldName = attribute.fieldName.orEmpty()
         val nextInputType = attribute.inputType
+        val nextImeOptions = attribute.imeOptions
+        val nextActionId = attribute.actionId
         val packageChanged = nextPackage != currentEditorPackage
-        if (packageChanged ||
+        if (!restarting ||
+            packageChanged ||
             nextFieldId != currentEditorFieldId ||
             nextHintText != currentEditorHintText ||
-            nextInputType != currentEditorInputType
+            nextLabel != currentEditorLabel ||
+            nextFieldName != currentEditorFieldName ||
+            nextInputType != currentEditorInputType ||
+            nextImeOptions != currentEditorImeOptions ||
+            nextActionId != currentEditorActionId
         ) {
             editorInputSessionSeq++
         }
         currentEditorPackage = nextPackage
         currentEditorFieldId = nextFieldId
         currentEditorHintText = nextHintText
+        currentEditorLabel = nextLabel
+        currentEditorFieldName = nextFieldName
         currentEditorInputType = nextInputType
+        currentEditorImeOptions = nextImeOptions
+        currentEditorActionId = nextActionId
         editorIncognito = (attribute.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
         lastDictation = null
         nextEnglish = null
@@ -318,10 +335,19 @@ class HexKeyboard : InputMethodService() {
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         editorActive = true
-        currentEditorPackage = info.packageName.orEmpty()
+        val nextPackage = info.packageName.orEmpty()
+        if (nextPackage != currentEditorPackage) {
+            pendingDictation = null
+            editorInputSessionSeq++
+        }
+        currentEditorPackage = nextPackage
         currentEditorFieldId = info.fieldId
         currentEditorHintText = info.hintText?.toString().orEmpty()
+        currentEditorLabel = info.label?.toString().orEmpty()
+        currentEditorFieldName = info.fieldName.orEmpty()
         currentEditorInputType = info.inputType
+        currentEditorImeOptions = info.imeOptions
+        currentEditorActionId = info.actionId
         editorIncognito = (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
         refreshTheme()
         refreshSensory()

@@ -5,6 +5,8 @@ import android.view.inputmethod.EditorInfo
 import java.io.File
 import java.util.concurrent.Executors
 import ly.anoma.hex.ai.TargetAnchor
+import ly.anoma.hex.ai.TextAiAction
+import ly.anoma.hex.ai.TextAiOutputCleaner
 import ly.anoma.hex.ai.TextRewriteController
 import ly.anoma.hex.productivity.SnippetStore
 import ly.anoma.hex.speech.CompletionOutcome
@@ -918,5 +920,53 @@ class WritingErgonomicsTest {
         assertEquals(1, activityCount)
         engine.updateSelection(2, 2, 10, 10)
         assertEquals(2, activityCount)
+    }
+
+    @Test fun bilingualPairControlsAiLanguageAndPreservesEnglishOnce() {
+        val surface = object : KeyboardSurface {
+            override fun showPage(page: KeyboardPage) {}
+            override fun suggestions(slots: List<Suggestion>) {}
+        }
+
+        val bilingual = KeyboardEngine(
+            target = BufferTarget(),
+            feedback = TrackConfig(),
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(model(it)) },
+            clock = { 1000L },
+            secondaryLanguage = { "en" },
+        ).apply {
+            this.surface = surface
+            startInput(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT })
+            configureTyping()
+        }
+        assertNotNull(bilingual.activeBilingualPair)
+        assertEquals("es" to "en", bilingual.activeBilingualPair)
+
+        val monolingual = KeyboardEngine(
+            target = BufferTarget(),
+            feedback = TrackConfig(),
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(model(it)) },
+            clock = { 1000L },
+            secondaryLanguage = { null },
+        ).apply {
+            this.surface = surface
+            startInput(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT })
+            configureTyping()
+        }
+        assertNull(monolingual.activeBilingualPair)
+
+        val original = "Call me once you finish."
+        val rewritten = "Please call me when you finish."
+        val bilingualLang = if (bilingual.activeBilingualPair != null) null else "es"
+        val monolingualLang = if (monolingual.activeBilingualPair != null) null else "es"
+        assertEquals(
+            rewritten,
+            TextAiOutputCleaner.clean(rewritten, original, TextAiAction.Polish, language = bilingualLang),
+        )
+        assertNull(
+            TextAiOutputCleaner.clean(rewritten, original, TextAiAction.Polish, language = monolingualLang),
+        )
     }
 }

@@ -96,8 +96,6 @@ internal class AiTextBarView(
     }
     private val previewDiffText = TextView(context).apply {
         includeFontPadding = false
-        maxLines = 4
-        ellipsize = TextUtils.TruncateAt.END
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
     }
     private val bottomDivider = View(context)
