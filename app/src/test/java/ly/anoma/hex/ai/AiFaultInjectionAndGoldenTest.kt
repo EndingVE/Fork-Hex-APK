@@ -528,15 +528,41 @@ class AiFaultInjectionAndGoldenTest {
             assertTrue(states.any { it is TextRewriteController.UiState.Working })
         }
 
-        // 5. onApply failure clears undo and returns false cleanly (no phantom ReadyUndo)
+        // 5. onApply failure preserves prior undo stack and returns false cleanly (no phantom undo)
         checkCase("on_apply_failure") {
-            val controller = TextRewriteController(
+            // Case A: empty undo stack -> remains null / Idle
+            val fresh = TextRewriteController(
                 completeFn = { _, _, _, _ -> CompletionOutcome.Ok("Hola mundo, quiero probar.") },
                 executor = immediateExecutor,
                 mainPost = immediateMain,
             )
             val target = TextTargetExtractor.extract(selectedText = null, beforeCursor = "hola mundo quiero probar")!!
-            // Direct apply failure
+            fresh.rewrite(
+                target = target,
+                action = TextAiAction.Polish,
+                allowCloud = true,
+                secure = false,
+                previewMode = AiPreviewMode.Direct,
+            ) { _, _ -> false }
+            assertNull("onApply failure must not leave a bogus undo snapshot", fresh.peekUndo())
+            assertEquals(TextRewriteController.UiState.Idle, fresh.state)
+
+            // Case B: prior valid UndoSnapshot MUST be preserved on subsequent direct or preview apply failure
+            val controller = TextRewriteController(
+                completeFn = { _, _, _, _ -> CompletionOutcome.Ok("Hola mundo, quiero probar.") },
+                executor = immediateExecutor,
+                mainPost = immediateMain,
+            )
+            controller.rewrite(
+                target = target,
+                action = TextAiAction.Polish,
+                allowCloud = true,
+                secure = false,
+                previewMode = AiPreviewMode.Direct,
+            ) { _, _ -> true }
+            val priorSnapshot = controller.peekUndo()
+            assertNotNull("First successful rewrite must record an undo snapshot", priorSnapshot)
+
             controller.rewrite(
                 target = target,
                 action = TextAiAction.Polish,
@@ -544,10 +570,12 @@ class AiFaultInjectionAndGoldenTest {
                 secure = false,
                 previewMode = AiPreviewMode.Direct,
             ) { _, _ -> false }
-            assertNull("onApply failure must not leave a bogus undo snapshot", controller.peekUndo())
-            assertEquals(TextRewriteController.UiState.Idle, controller.state)
+            assertEquals("Failed direct rewrite must preserve prior undo snapshot", priorSnapshot, controller.peekUndo())
+            val afterDirect = controller.state as? TextRewriteController.UiState.ReadyUndo
+            assertNotNull("Failed direct rewrite must restore ReadyUndo when prior undo exists", afterDirect)
+            assertEquals(1, afterDirect!!.undoDepth)
 
-            // Preview confirm failure
+            // Preview confirm failure must also preserve prior undo snapshot
             controller.rewrite(
                 target = target,
                 action = TextAiAction.Formal,
@@ -558,8 +586,10 @@ class AiFaultInjectionAndGoldenTest {
             assertTrue(controller.state is TextRewriteController.UiState.Preview)
             val confirmed = controller.confirmPreview { _, _ -> false }
             assertFalse(confirmed)
-            assertNull("Failed confirmPreview must not record undo", controller.peekUndo())
-            assertEquals(TextRewriteController.UiState.Idle, controller.state)
+            assertEquals("Failed confirmPreview must preserve prior undo snapshot", priorSnapshot, controller.peekUndo())
+            val afterPreview = controller.state as? TextRewriteController.UiState.ReadyUndo
+            assertNotNull("Failed confirmPreview must restore ReadyUndo when prior undo exists", afterPreview)
+            assertEquals(1, afterPreview!!.undoDepth)
         }
 
         return failures
