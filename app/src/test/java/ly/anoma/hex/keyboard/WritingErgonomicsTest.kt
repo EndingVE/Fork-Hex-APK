@@ -749,4 +749,174 @@ class WritingErgonomicsTest {
         engine.updateSelection(12, 12, target.buf.length, target.buf.length)
         assertEquals(0, activityCount)
     }
+
+    private fun intField(instance: Any, name: String): Int {
+        val f = instance.javaClass.getDeclaredField(name)
+        f.isAccessible = true
+        return f.getInt(instance)
+    }
+
+    private fun wordLangPrior(engine: KeyboardEngine): Double {
+        val wordField = engine.javaClass.getDeclaredField("word")
+        wordField.isAccessible = true
+        val word = checkNotNull(wordField.get(engine)) { "Engine word must be initialized" }
+        val priorField = word.javaClass.getDeclaredField("langPrior")
+        priorField.isAccessible = true
+        return priorField.getDouble(word)
+    }
+
+    @Test fun flowConfirmsLanguageOnceAndDoesNotMutateLangPriorOnFailedCommit() {
+        val target = BufferTarget()
+        val engine = KeyboardEngine(
+            target = target,
+            feedback = TrackConfig(),
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(model(it)) },
+            clock = { 1000L },
+            secondaryLanguage = { "en" },
+        )
+        engine.surface = object : KeyboardSurface {
+            override fun showPage(page: KeyboardPage) {}
+            override fun suggestions(slots: List<Suggestion>) {}
+        }
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            initialSelStart = 0
+            initialSelEnd = 0
+        })
+        engine.configureTyping()
+
+        val grid = EmailSuggestionsTest.grid("es")
+        val points = "hola".map { grid.centres.getValue(it) }
+
+        // Failed commit must NOT mutate w.langPrior.
+        target.failCommit = true
+        engine.flow(points, grid)
+        assertEquals("", target.buf.toString())
+        assertEquals(0.0, wordLangPrior(engine), 1e-6)
+
+        // Successful commit updates w.langPrior by exactly +-0.5 (single confirmLanguage call inside decode).
+        target.failCommit = false
+        engine.flow(points, grid)
+        assertTrue("Expected non-empty flow commit", target.buf.isNotEmpty())
+        assertEquals(
+            "Expected single confirmLanguage delta of 0.5, not double 1.0",
+            0.5,
+            kotlin.math.abs(wordLangPrior(engine)),
+            1e-6,
+        )
+    }
+
+    @Test fun dictationInsertAndUndoHandleSyncUpdateSelectionWithoutDoubleCountingCaret() {
+        lateinit var engine: KeyboardEngine
+        val target = object : KeyboardTextTarget {
+            val buf = StringBuilder("Hola")
+            var selStart = buf.length
+            var selEnd = buf.length
+            override val connected = true
+            override fun before(length: Int) = buf.substring((selStart - length).coerceAtLeast(0), selStart)
+            override fun after(length: Int) = buf.substring(selEnd, (selEnd + length).coerceAtMost(buf.length))
+            override fun selected() = if (selStart == selEnd) "" else buf.substring(selStart, selEnd)
+            override fun capsMode(mask: Int) = 0
+            override fun commit(text: String): Boolean {
+                val oldS = selStart
+                val oldE = selEnd
+                buf.replace(minOf(selStart, selEnd), maxOf(selStart, selEnd), text)
+                val caret = minOf(oldS, oldE) + text.length
+                selStart = caret
+                selEnd = caret
+                engine.updateSelection(oldS, oldE, selStart, selEnd)
+                return true
+            }
+            override fun deleteBefore(length: Int): Boolean {
+                val oldS = selStart
+                val oldE = selEnd
+                val from = (minOf(selStart, selEnd) - length).coerceAtLeast(0)
+                buf.delete(from, minOf(oldS, oldE))
+                selStart = from
+                selEnd = from
+                engine.updateSelection(oldS, oldE, selStart, selEnd)
+                return true
+            }
+            override fun deleteCodePointsBefore(count: Int) = deleteBefore(count)
+            override fun beginBatch() {}
+            override fun endBatch() {}
+            override fun setSelection(start: Int, end: Int): Boolean {
+                val oldS = selStart
+                val oldE = selEnd
+                selStart = start.coerceIn(0, buf.length)
+                selEnd = end.coerceIn(0, buf.length)
+                engine.updateSelection(oldS, oldE, selStart, selEnd)
+                return true
+            }
+            override fun performEditorAction(id: Int) = true
+            override fun defaultEditorAction() = true
+            override fun sendKey(code: Int) {}
+        }
+        engine = KeyboardEngine(
+            target = target,
+            feedback = TrackConfig(),
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(model(it)) },
+            clock = { 1000L },
+        )
+        engine.surface = object : KeyboardSurface {
+            override fun showPage(page: KeyboardPage) {}
+            override fun suggestions(slots: List<Suggestion>) {}
+        }
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            initialSelStart = target.buf.length
+            initialSelEnd = target.buf.length
+        })
+        engine.configureTyping()
+
+        val inserted = engine.insertDictation("Mundo", "es", aiUsedBeforeCursor = true)
+        assertEquals(" Mundo", inserted)
+        assertEquals("Hola Mundo", target.buf.toString())
+        assertEquals(target.buf.length, intField(engine, "selStart"))
+        assertEquals(target.buf.length, intField(engine, "selEnd"))
+
+        engine.editUndo()
+        assertEquals("Hola", target.buf.toString())
+        assertEquals(target.buf.length, intField(engine, "selStart"))
+        assertEquals(target.buf.length, intField(engine, "selEnd"))
+    }
+
+    @Test fun expectedCaretIsConsumedOnMatchingUpdateSelection() {
+        var activityCount = 0
+        val target = BufferTarget("Hola")
+        val engine = KeyboardEngine(
+            target = target,
+            feedback = TrackConfig(),
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(model(it)) },
+            clock = { 1000L },
+            onTextActivity = { activityCount++ },
+        )
+        engine.surface = object : KeyboardSurface {
+            override fun showPage(page: KeyboardPage) {}
+            override fun suggestions(slots: List<Suggestion>) {}
+        }
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            initialSelStart = target.buf.length
+            initialSelEnd = target.buf.length
+        })
+        engine.configureTyping()
+
+        engine.insertDictation("Mundo", "es", aiUsedBeforeCursor = true)
+        assertEquals(10, intField(engine, "expectedCaret"))
+
+        // First matching IPC consumes expectedCaret and suppresses onTextActivity.
+        engine.updateSelection(4, 4, 10, 10)
+        assertEquals(0, activityCount)
+        assertEquals(-1, intField(engine, "expectedCaret"))
+
+        // Moving away and back to offset 10 must now fire onTextActivity each time.
+        engine.updateSelection(10, 10, 2, 2)
+        assertEquals(1, activityCount)
+        engine.updateSelection(2, 2, 10, 10)
+        assertEquals(2, activityCount)
+    }
 }

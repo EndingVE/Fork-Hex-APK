@@ -214,7 +214,7 @@
 
     <!-- Wave C2: Dictation bilingual & VAD -->
     <string name="dictation_bilingual_title">Bilingual dictation (ES/EN)</string>
-    <string name="dictation_bilingual_detail">Preserve English technical terms and names inside Spanish speech</string>
+    <string name="dictation_bilingual_detail">Local Whisper uses a bilingual initial prompt; full ES/EN preservation happens with AI rewrite</string>
     <string name="dictation_vad_title">Auto-stop on silence (VAD)</string>
     <string name="dictation_vad_detail">Automatically finish dictation after continuous silence</string>
     <string name="dictation_vad_off">Off</string>

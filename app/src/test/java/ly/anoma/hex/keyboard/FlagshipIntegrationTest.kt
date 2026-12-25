@@ -562,4 +562,56 @@ class FlagshipIntegrationTest {
         engine.pickSuggestion("VAL:{clipboard}")
         assertEquals("otp VAL:", target.buffer.toString())
     }
+
+    @Test fun activeSelectionBlocksDictationReplaceUndoAndAiNonSelectionUndo() {
+        val learned = LearnedModel(File(temp.root, "learned_sel_guard.bin"))
+        val snippets = SnippetStore(File(temp.root, "snippets_sel_guard.tsv"))
+        val target = EditorFakeTarget("Hola")
+        val engine = buildEngine(target, learned, snippets) {}
+
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            initialSelStart = target.buffer.length
+            initialSelEnd = target.buffer.length
+        })
+        engine.configureTyping()
+
+        val inserted = engine.insertDictation("Mundo", "es", aiUsedBeforeCursor = true)
+        assertEquals(" Mundo", inserted)
+        assertEquals("Hola Mundo", target.buffer.toString())
+
+        // Simulate active selection via EditorFakeTarget.selected()
+        target.selectedText = "Ho"
+        assertFalse(engine.replaceLastDictation(inserted, " planeta"))
+        assertFalse(engine.undoLastDictation(inserted))
+        assertEquals("Hola Mundo", target.buffer.toString())
+
+        // Non-matching active selection also blocks undoAiTextReplacement else branch
+        assertFalse(
+            engine.undoAiTextReplacement(
+                TextRewriteController.UndoSnapshot(
+                    originalText = "Viejo",
+                    replacedText = "Mundo",
+                    isSelection = false,
+                ),
+            ),
+        )
+        assertEquals("Hola Mundo", target.buffer.toString())
+
+        // Simulate active selection via selStart != selEnd even when selected() is empty
+        target.selectedText = ""
+        engine.updateSelection(10, 10, 2, 6)
+        assertFalse(engine.replaceLastDictation(inserted, " planeta"))
+        assertFalse(engine.undoLastDictation(inserted))
+        assertFalse(
+            engine.undoAiTextReplacement(
+                TextRewriteController.UndoSnapshot(
+                    originalText = "Viejo",
+                    replacedText = "Mundo",
+                    isSelection = false,
+                ),
+            ),
+        )
+        assertEquals("Hola Mundo", target.buffer.toString())
+    }
 }

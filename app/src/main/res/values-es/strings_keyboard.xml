@@ -108,6 +108,7 @@
     <string name="edit_pad_cut">Cortar</string>
     <string name="edit_pad_paste">Pegar</string>
     <string name="edit_pad_undo">Deshacer</string>
+    <string name="edit_pad_redo">Rehacer</string>
     <string name="edit_pad_home">Inicio</string>
     <string name="edit_pad_end">Fin</string>
     <string name="edit_pad_delete">Borrar</string>
@@ -145,6 +146,7 @@
     <string name="strip_post_formal">Formal</string>
     <string name="strip_post_list">Lista</string>
     <string name="strip_post_undo">Deshacer</string>
+    <string name="strip_dismiss_post_dictation">Cerrar acciones de dictado</string>
     <string name="strip_word_forgotten">Se olvidó «%1$s»</string>
     <string name="keyboard_dictation_near_limit">Quedan 10 segundos</string>
     <string name="keyboard_ai_missing_key_notice">Agrega una API key de OpenCode Go en Ajustes</string>

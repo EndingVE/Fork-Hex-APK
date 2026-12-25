@@ -214,7 +214,7 @@
 
     <!-- Wave C2: Dictado bilingüe y VAD -->
     <string name="dictation_bilingual_title">Dictado bilingüe (ES/EN)</string>
-    <string name="dictation_bilingual_detail">Preserva términos técnicos y nombres en inglés dentro del español</string>
+    <string name="dictation_bilingual_detail">En modo local Whisper usa un prompt inicial bilingüe; la preservación completa ES/EN ocurre con reescritura IA</string>
     <string name="dictation_vad_title">Detención por silencio (VAD)</string>
     <string name="dictation_vad_detail">Finaliza el dictado automáticamente tras silencio continuo</string>
     <string name="dictation_vad_off">No</string>
