@@ -1359,7 +1359,7 @@ internal class LearnedModel(
         if (hasInvalidBackupStructure(raw)) {
             return BackupImportResult(ok = false, error = "Invalid backup structure")
         }
-        val root = runCatching { JsonLite.parse(raw) }.getOrElse {
+        val root = runCatching { JsonLite.parse(raw, maxNodes = 50_000) }.getOrElse {
             return BackupImportResult(ok = false, error = "Invalid JSON: ${it.message}")
         } as? Map<*, *> ?: return BackupImportResult(ok = false, error = "Backup root must be an object")
 
@@ -2195,48 +2195,8 @@ internal class LearnedModel(
             return false
         }
 
-        private fun hasControlOrBidi(s: String): Boolean {
-            var i = 0
-            val len = s.length
-            while (i < len) {
-                val c = s[i]
-                val cp: Int
-                if (c.isHighSurrogate()) {
-                    if (i + 1 >= len || !s[i + 1].isLowSurrogate()) return true
-                    cp = Character.toCodePoint(c, s[i + 1])
-                    i += 2
-                } else if (c.isLowSurrogate()) {
-                    return true
-                } else {
-                    cp = c.code
-                    i += 1
-                }
-                if (cp <= 0x001F ||
-                    cp in 0x007F..0x009F ||
-                    cp == 0x00AD ||
-                    cp == 0x034F ||
-                    cp == 0x061C ||
-                    cp == 0x115F ||
-                    cp == 0x1160 ||
-                    cp == 0x17B4 ||
-                    cp == 0x17B5 ||
-                    cp == 0x180E ||
-                    cp in 0x200B..0x200F ||
-                    cp in 0x202A..0x202E ||
-                    cp in 0x2060..0x206F ||
-                    cp == 0x2800 ||
-                    cp == 0x3164 ||
-                    cp in 0xFE00..0xFE0F ||
-                    cp == 0xFEFF ||
-                    cp == 0xFFA0 ||
-                    cp in 0xE0000..0xE007F ||
-                    cp in 0xE0100..0xE01EF
-                ) {
-                    return true
-                }
-            }
-            return false
-        }
+        private fun hasControlOrBidi(s: String): Boolean =
+            EditorContextSanitizer.containsInvisibleOrControl(s)
 
         private fun redactEventField(text: String): String {
             if (text.isEmpty()) return ""
