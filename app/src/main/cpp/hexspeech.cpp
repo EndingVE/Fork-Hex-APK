@@ -184,6 +184,7 @@ Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jobject assets, js
                                          jshortArray samples, jint offset, jint count, jint min_samples,
                                          jint threads, jstring language, jboolean translate, jstring prompt,
                                          jlong generation) {
+    if (!samples) return nullptr;
     const jsize available = env->GetArrayLength(samples);
     if (count < 1 || offset < 0 || count > available - offset || min_samples < 0) return nullptr;
     const int input_count = std::max(count, min_samples);
@@ -198,7 +199,17 @@ Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jobject assets, js
     (void)quiet;
 #endif
 
+    struct ScratchShrinkGuard {
+        std::vector<float> &buf;
+        ~ScratchShrinkGuard() {
+            constexpr size_t kMaxRetainedSamples = 16000 * 15;
+            if (buf.capacity() > kMaxRetainedSamples) {
+                std::vector<float>().swap(buf);
+            }
+        }
+    };
     thread_local std::vector<float> g_pcm_scratch;
+    ScratchShrinkGuard scratch_guard{g_pcm_scratch};
     if (static_cast<int>(g_pcm_scratch.size()) < input_count) {
         g_pcm_scratch.resize(input_count);
     }

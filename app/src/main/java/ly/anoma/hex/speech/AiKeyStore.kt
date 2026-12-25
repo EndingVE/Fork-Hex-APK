@@ -6,7 +6,6 @@ import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.GeneralSecurityException
-import java.security.InvalidKeyException
 import java.security.KeyStore
 import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.AEADBadTagException
@@ -86,7 +85,7 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
             val plain = trimmed.toByteArray(Charsets.UTF_8)
             try {
                 encryptAndSave(plain, ApiKeyMask.mask(trimmed), regenerate = false)
-            } catch (_: InvalidKeyException) {
+            } catch (_: KeyPermanentlyInvalidatedException) {
                 // Only regenerate the alias on permanent invalidation; keep the existing ciphertext
                 // intact on transient keystore failures.
                 runCatching {

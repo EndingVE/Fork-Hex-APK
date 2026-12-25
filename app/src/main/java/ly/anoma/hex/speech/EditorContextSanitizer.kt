@@ -5,7 +5,7 @@ import java.util.Locale
 
 /** Privacy and prompt-injection guardrails for editor context. Pure JVM so every rule is unit-testable. */
 internal object EditorContextSanitizer {
-    private val invisibleAndBidi = Regex("""[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF\u061C]""")
+    private val invisibleAndBidi = Regex("""[\u00AD\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u2800\u3164\uFE00-\uFE0F\uFEFF]""")
     private val controlCharsKeepNewlineTab = Regex("""[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]""")
     private val controlCharsAll = Regex("""[\u0000-\u001F\u007F-\u009F]""")
     private val tokenPatterns = listOf(
@@ -22,18 +22,22 @@ internal object EditorContextSanitizer {
         // JWE (5 dot-separated parts) before JWT (2-3 parts).
         Regex("""eyJ[A-Za-z0-9_=-]{8,}\.[A-Za-z0-9_=-]*\.[A-Za-z0-9_=-]+\.[A-Za-z0-9_=-]+\.[A-Za-z0-9_=-]+"""),
         Regex("""eyJ[A-Za-z0-9_=-]{10,}\.[A-Za-z0-9_=-]{10,}(?:\.[A-Za-z0-9_=-]+)?"""),
-        Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+        Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"),
         Regex("""(?i)Bearer\s+\S{8,}"""),
         Regex("""(?i)Basic\s+[A-Za-z0-9+/=]{8,}"""),
-        Regex("""(?i)Cookie:\s*\S+"""),
-        Regex("""(?i)x-api-key:\s*\S+"""),
+        Regex("""(?i)(?:Set-)?Cookie:[^\r\n]*"""),
+        Regex("""(?i)Authorization:[^\r\n]*"""),
+        Regex("""(?i)x-api-key:[^\r\n]*"""),
     )
     private val ibanCandidate = Regex(
-        """\b[A-Za-z]{2}\d{2}(?:[ \u00A0](?=[A-Za-z0-9]*\d)[A-Za-z0-9]{4}){2,7}(?:[ \u00A0](?=[A-Za-z0-9]*\d)[A-Za-z0-9]{1,4})?\b|\b[A-Za-z]{2}\d{2}[A-Za-z0-9]{11,30}\b"""
+        """\b[A-Za-z]{2}\d{2}(?:[ \u00A0-](?=[A-Za-z0-9]*\d)[A-Za-z0-9]{4}){2,7}(?:[ \u00A0-](?=[A-Za-z0-9]*\d)[A-Za-z0-9]{1,4})?\b|\b[A-Za-z]{2}\d{2}[A-Za-z0-9]{11,30}\b"""
     )
     private val ssnPattern = Regex("""\b\d{3}-\d{2}-\d{4}\b""")
-    private val dniNieCandidate = Regex("""(?i)\b(?:[XYZ]\d{7}|\d{8})[-\s]?[TRWAGMYFPDXBNJZSQVHLCKE]\b""")
+    private val dniNieCandidate = Regex("""(?i)\b(?:[XYZ]\.?(?:\d\.?){6}\d|\d{1,2}\.?\d{3}\.?\d{3})[-\s]?[TRWAGMYFPDXBNJZSQVHLCKE]\b""")
     private val rutCandidate = Regex("""(?i)\b(?:\d{1,2}\.?\d{3}\.?\d{3}|\d{7,8})-[\dK]\b""")
+    private val sensitiveRecoveryLine = Regex(
+        """(?iu)\b(?:seed|mnemonic|passphrase|recovery)\b[^\r\n]*"""
+    )
     private val sensitiveBankingValue = Regex(
         """(?iu)\b(?:iban|ssn|routing|swift)\b\s*(?::|=|-|\bes\b|\bis\b)?\s*(?:[A-Z0-9]{2,}(?:[ \u00A0-]+[0-9][A-Z0-9]*)+|\S+)"""
     )
@@ -56,9 +60,113 @@ internal object EditorContextSanitizer {
     private const val DNI_LETTERS = "TRWAGMYFPDXBNJZSQVHLCKE"
 
     private fun normalizeText(text: String, keepNewlineTab: Boolean): String {
-        val nfkc = Normalizer.normalize(text, Normalizer.Form.NFKC)
+        val preStripped = invisibleAndBidi.replace(text, "")
+        val nfkc = Normalizer.normalize(preStripped, Normalizer.Form.NFKC)
         val noInvisible = invisibleAndBidi.replace(nfkc, "")
         return (if (keepNewlineTab) controlCharsKeepNewlineTab else controlCharsAll).replace(noInvisible, "")
+    }
+
+    internal fun normalizeForPrompt(text: String): String = normalizeText(text, keepNewlineTab = true)
+
+    /** 1:1 Cyrillic/Greek lookalike folding used strictly for matching and span locating so
+     * legitimate non-Latin text is never rewritten unless it matches a sensitive rule. */
+    private fun foldHomoglyphs(text: String): String {
+        var out: StringBuilder? = null
+        for (i in text.indices) {
+            val c = text[i]
+            val mapped = when (c) {
+                '\u0430' -> 'a' // Cyrillic а
+                '\u0410' -> 'A' // Cyrillic А
+                '\u0435' -> 'e' // Cyrillic е
+                '\u0415' -> 'E' // Cyrillic Е
+                '\u043E' -> 'o' // Cyrillic о
+                '\u041E' -> 'O' // Cyrillic О
+                '\u0440' -> 'p' // Cyrillic р
+                '\u0420' -> 'P' // Cyrillic Р
+                '\u0441' -> 'c' // Cyrillic с
+                '\u0421' -> 'C' // Cyrillic С
+                '\u0445' -> 'x' // Cyrillic х
+                '\u0425' -> 'X' // Cyrillic Х
+                '\u0456' -> 'i' // Cyrillic і
+                '\u0406' -> 'I' // Cyrillic І
+                '\u0443' -> 'y' // Cyrillic у
+                '\u0423' -> 'Y' // Cyrillic У
+                '\u03B1' -> 'a' // Greek α
+                '\u0391' -> 'A' // Greek Α
+                '\u03BF' -> 'o' // Greek ο
+                '\u039F' -> 'O' // Greek Ο
+                '\u03B5' -> 'e' // Greek ε
+                '\u0395' -> 'E' // Greek Ε
+                '\u03B9' -> 'i' // Greek ι
+                '\u0399' -> 'I' // Greek Ι
+                '\u03C1' -> 'p' // Greek ρ
+                '\u03A1' -> 'P' // Greek Ρ
+                '\u03C4' -> 't' // Greek τ
+                '\u03A4' -> 'T' // Greek Τ
+                else -> c
+            }
+            if (mapped != c) {
+                if (out == null) out = StringBuilder(text.length).append(text, 0, i)
+                out.append(mapped)
+            } else {
+                out?.append(c)
+            }
+        }
+        return out?.toString() ?: text
+    }
+
+    /** Linear-time removal of `<openTag>...<closeTag>` blocks (case-insensitive) with no regex
+     * backtracking. When [dropUnclosed] is true, an unmatched [openTag] drops through EOF. */
+    internal fun stripTagBlocks(
+        text: String,
+        openTag: String,
+        closeTag: String,
+        dropUnclosed: Boolean = true,
+    ): String {
+        if (text.isEmpty() || openTag.isEmpty()) return text
+        var pos = 0
+        var out: StringBuilder? = null
+        while (pos < text.length) {
+            val start = text.indexOf(openTag, startIndex = pos, ignoreCase = true)
+            if (start < 0) {
+                out?.append(text, pos, text.length)
+                break
+            }
+            val end = if (closeTag.isEmpty()) {
+                -1
+            } else {
+                text.indexOf(closeTag, startIndex = start + openTag.length, ignoreCase = true)
+            }
+            if (end < 0) {
+                if (dropUnclosed) {
+                    if (out == null) out = StringBuilder(start)
+                    out.append(text, pos, start)
+                } else {
+                    out?.append(text, pos, text.length)
+                }
+                break
+            }
+            if (out == null) out = StringBuilder(text.length)
+            out.append(text, pos, start)
+            pos = end + closeTag.length
+        }
+        return out?.toString() ?: text
+    }
+
+    private fun replaceFolded(text: String, regex: Regex, shouldRedact: (String) -> Boolean = { true }): String {
+        val folded = foldHomoglyphs(text)
+        var out: StringBuilder? = null
+        var cursor = 0
+        for (match in regex.findAll(folded)) {
+            if (!shouldRedact(match.value)) continue
+            if (out == null) out = StringBuilder(text.length)
+            out.append(text, cursor, match.range.first)
+            out.append("[REDACTED]")
+            cursor = match.range.last + 1
+        }
+        if (out == null) return text
+        out.append(text, cursor, text.length)
+        return out.toString()
     }
 
     internal fun sanitizeStyleProfile(raw: String, maxChars: Int = 320): String {
@@ -76,7 +184,7 @@ internal object EditorContextSanitizer {
         if (styleUrlOrEmail.containsMatchIn(collapsed)) return ""
         if (styleDigitRun.containsMatchIn(collapsed)) return ""
         if (containsSensitive(collapsed)) return ""
-        val folded = VocabularySpelling.foldDiacritics(collapsed)
+        val folded = foldHomoglyphs(VocabularySpelling.foldDiacritics(collapsed))
         if (styleInjectionPhrase.containsMatchIn(folded)) return ""
         return collapsed.take(maxChars).trim()
     }
@@ -142,32 +250,34 @@ internal object EditorContextSanitizer {
      * key/value pairs, independent of whether the text already contains the literal "[REDACTED]" marker. */
     fun containsSensitive(text: String): Boolean {
         if (text.isEmpty()) return false
-        val normalized = normalizeText(text, keepNewlineTab = true)
+        val normalized = foldHomoglyphs(normalizeText(text, keepNewlineTab = true))
         if (containsLuhnCard(normalized)) return true
         if (ibanCandidate.findAll(normalized).any { isValidIban(it.value) }) return true
         if (ssnPattern.containsMatchIn(normalized)) return true
         if (dniNieCandidate.findAll(normalized).any { isValidDniNie(it.value) }) return true
         if (rutCandidate.findAll(normalized).any { isValidChileanRut(it.value) }) return true
         if (tokenPatterns.any { it.containsMatchIn(normalized) }) return true
+        if (sensitiveRecoveryLine.containsMatchIn(normalized)) return true
         if (sensitiveBankingValue.containsMatchIn(normalized)) return true
         if (sensitiveValue.containsMatchIn(normalized)) return true
         return sensitiveAmbiguousEs.containsMatchIn(normalized)
     }
 
-    private fun redactSensitive(text: String): String {
+    internal fun redactSensitive(text: String): String {
         var out = redactCards(text)
-        out = ibanCandidate.replace(out) { m -> if (isValidIban(m.value)) "[REDACTED]" else m.value }
-        out = ssnPattern.replace(out, "[REDACTED]")
-        out = dniNieCandidate.replace(out) { m -> if (isValidDniNie(m.value)) "[REDACTED]" else m.value }
-        out = rutCandidate.replace(out) { m -> if (isValidChileanRut(m.value)) "[REDACTED]" else m.value }
-        for (pattern in tokenPatterns) out = pattern.replace(out, "[REDACTED]")
-        out = sensitiveBankingValue.replace(out, "[REDACTED]")
-        out = sensitiveValue.replace(out, "[REDACTED]")
-        return sensitiveAmbiguousEs.replace(out, "[REDACTED]")
+        out = replaceFolded(out, ibanCandidate, ::isValidIban)
+        out = replaceFolded(out, ssnPattern)
+        out = replaceFolded(out, dniNieCandidate, ::isValidDniNie)
+        out = replaceFolded(out, rutCandidate, ::isValidChileanRut)
+        for (pattern in tokenPatterns) out = replaceFolded(out, pattern)
+        out = replaceFolded(out, sensitiveRecoveryLine)
+        out = replaceFolded(out, sensitiveBankingValue)
+        out = replaceFolded(out, sensitiveValue)
+        return replaceFolded(out, sensitiveAmbiguousEs)
     }
 
     internal fun isValidIban(raw: String): Boolean {
-        val compact = raw.filter { !it.isWhitespace() }.uppercase(Locale.ROOT)
+        val compact = raw.filter { !it.isWhitespace() && it != '-' }.uppercase(Locale.ROOT)
         if (compact.length !in 15..34) return false
         if (!compact[0].isLetter() || !compact[1].isLetter() || !compact[2].isDigit() || !compact[3].isDigit()) return false
         val rearranged = compact.substring(4) + compact.substring(0, 4)

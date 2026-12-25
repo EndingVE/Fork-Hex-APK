@@ -232,7 +232,7 @@ internal class AiTextBarView(
                     onDiscardPreviewClick?.invoke()
                 }
                 val diff = buildWordDiff(state.target.text, state.proposal)
-                addStatusText(diff, look.active, liveRegion = true)
+                addStatusText(diff, look.active, liveRegion = true, maxLines = 4)
                 configureTrailing(isCancel = false)
             }
 
@@ -244,9 +244,6 @@ internal class AiTextBarView(
                 }
                 addChip(label = undoLabel, accented = true, bold = true) {
                     onUndoClick?.invoke()
-                }
-                addChip(label = context.getString(R.string.ai_bar_reroll), accented = false) {
-                    onRerollClick?.invoke()
                 }
                 addStatusText(context.getString(R.string.ai_bar_ready), look.quiet)
                 IDLE_ACTIONS.filter { it != state.action }.forEach { action ->
@@ -433,6 +430,7 @@ internal class AiTextBarView(
         text: CharSequence,
         color: Int,
         liveRegion: Boolean = false,
+        maxLines: Int = 1,
     ): TextView {
         val fit = look.fit(context)
         val tv = TextView(context).apply {
@@ -441,7 +439,7 @@ internal class AiTextBarView(
             useInter(500)
             includeFontPadding = false
             setTextColor(color)
-            maxLines = 1
+            this.maxLines = maxLines
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(2), 0, dp(8), 0)

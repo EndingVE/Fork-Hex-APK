@@ -194,7 +194,17 @@ Java_ly_anoma_hex_speech_CohereNative_decode(JNIEnv *env, jobject, jstring file,
     int64_t ticket_generation = static_cast<int64_t>(generation);
     if (generation_is_cancelled(ticket_generation)) return nullptr;
 
+    struct ScratchShrinkGuard {
+        std::vector<float> &buf;
+        ~ScratchShrinkGuard() {
+            constexpr size_t kMaxRetainedSamples = 16000 * 15;
+            if (buf.capacity() > kMaxRetainedSamples) {
+                std::vector<float>().swap(buf);
+            }
+        }
+    };
     thread_local std::vector<float> g_pcm_scratch;
+    ScratchShrinkGuard scratch_guard{g_pcm_scratch};
     if (static_cast<int>(g_pcm_scratch.size()) < input_count) {
         g_pcm_scratch.resize(input_count);
     }

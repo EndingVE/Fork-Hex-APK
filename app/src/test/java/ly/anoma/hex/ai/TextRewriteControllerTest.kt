@@ -178,6 +178,12 @@ class TextRewriteControllerTest {
             "Abc12345",
             "xK9!mP2q",
             "Password12",
+            "Pass2024",
+            "Clave2025",
+            "Wifi2026",
+            "Bank2025",
+            "Admin2025",
+            "Secret2025",
         )
         for (secret in blockedInputs) {
             controller.rewrite(
@@ -641,11 +647,12 @@ class TextRewriteControllerTest {
 
         val sys = capturedPrompts[0]
         val usr = capturedPrompts[1]
-        assertTrue(sys.contains("Breve y técnico"))
+        assertFalse(sys.contains("Breve y técnico"))
         assertTrue(sys.contains("PostgreSQL"))
         assertTrue(sys.contains("HexIME"))
         assertTrue(sys.contains("Anoma‹Tag›"))
         assertFalse(sys.contains("sk-secret1234567890"))
+        assertTrue(usr.contains("<style_preference>\nBreve y técnico\n</style_preference>"))
         assertTrue(usr.contains("<user_instruction>"))
         assertTrue(usr.contains("‹/user_instruction›"))
         assertTrue(usr.contains("hola ‹mundo›"))
@@ -766,5 +773,79 @@ class TextRewriteControllerTest {
         assertEquals(0, calls.get())
         assertFalse(applied)
         assertEquals(RewriteErrorKind.TooLong, (controller.state as TextRewriteController.UiState.Error).kind)
+    }
+
+    @Test fun failedOnApplyPreservesExistingUndoStack() {
+        var idx = 0
+        val controller = TextRewriteController(
+            completeFn = { _, _, _, _ -> CompletionOutcome.Ok("Versión ${++idx}") },
+            executor = immediateExecutor,
+            mainPost = immediateMain,
+        )
+
+        controller.rewrite(sampleTarget("orig 1"), TextAiAction.Polish, allowCloud = true, secure = false) { _, _ -> true }
+        controller.rewrite(sampleTarget("orig 2"), TextAiAction.Polish, allowCloud = true, secure = false) { _, _ -> true }
+        assertEquals(2, (controller.state as TextRewriteController.UiState.ReadyUndo).undoDepth)
+
+        // Third apply fails (stale target); previous two undo entries MUST survive.
+        controller.rewrite(sampleTarget("orig 3"), TextAiAction.Polish, allowCloud = true, secure = false) { _, _ -> false }
+        val restored = controller.state as TextRewriteController.UiState.ReadyUndo
+        assertEquals(2, restored.undoDepth)
+        assertEquals("orig 2", restored.snapshot.originalText)
+        assertEquals("orig 2", controller.commitUndoPop()?.originalText)
+        assertEquals("orig 1", controller.commitUndoPop()?.originalText)
+        assertEquals(TextRewriteController.UiState.Idle, controller.state)
+    }
+
+    @Test fun smartReplyBlocksSensitiveClipboardHintAndSanitizesCustomInstruction() {
+        val capturedUserPrompts = mutableListOf<String>()
+        val controller = TextRewriteController(
+            completeFn = { _, userPrompt, _, _ ->
+                capturedUserPrompts.add(userPrompt)
+                CompletionOutcome.Ok("Ok, recibido.")
+            },
+            executor = immediateExecutor,
+            mainPost = immediateMain,
+        )
+
+        for (secretHint in listOf("Pass2024", "sk-abcd1234efgh5678", "otp: 123456", "4111 1111 1111 1111")) {
+            controller.rewrite(
+                target = sampleTarget("ok gracias"),
+                action = TextAiAction.SmartReply,
+                allowCloud = true,
+                secure = false,
+                clipboardHint = secretHint,
+                previewMode = AiPreviewMode.Direct,
+            ) { _, _ -> true }
+            assertFalse("Sensitive clipboardHint leaked: $secretHint", capturedUserPrompts.last().contains("<reply_context>"))
+        }
+
+        controller.rewrite(
+            target = sampleTarget("ok gracias"),
+            action = TextAiAction.SmartReply,
+            allowCloud = true,
+            secure = false,
+            clipboardHint = "¿Nos vemos a las 5?",
+            customInstruction = "\u200B\u00ADusa sk-abcd1234efgh5678",
+            previewMode = AiPreviewMode.Direct,
+        ) { _, _ -> true }
+        val prompt = capturedUserPrompts.last()
+        assertTrue(prompt.contains("<reply_context>\n¿Nos vemos a las 5?\n</reply_context>"))
+        assertFalse("Sensitive custom instruction must be dropped", prompt.contains("<user_instruction>"))
+    }
+
+    @Test fun mapsKeystoreFallbackReasonsAndStripsThinkingLinearly() {
+        val reasons = ArrayDeque(listOf(FallbackReason.KeystoreLocked, FallbackReason.KeystoreInvalidated))
+        val controller = TextRewriteController(
+            completeFn = { _, _, _, _ -> CompletionOutcome.Failed(0, "ks", reasons.removeFirst()) },
+            executor = immediateExecutor,
+            mainPost = immediateMain,
+        )
+        controller.rewrite(sampleTarget(), TextAiAction.Polish, allowCloud = true, secure = false) { _, _ -> true }
+        assertEquals(RewriteErrorKind.KeystoreLocked, (controller.state as TextRewriteController.UiState.Error).kind)
+        controller.rewrite(sampleTarget(), TextAiAction.Polish, allowCloud = true, secure = false) { _, _ -> true }
+        assertEquals(RewriteErrorKind.KeystoreInvalidated, (controller.state as TextRewriteController.UiState.Error).kind)
+
+        assertEquals("", TextAiOutputCleaner.stripThinking("<think>".repeat(20_000) + "tail"))
     }
 }
