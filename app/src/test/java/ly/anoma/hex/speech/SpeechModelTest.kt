@@ -338,6 +338,55 @@ class SpeechModelTest {
         assertFalse(SpeechMemoryPolicy.retainOrukeetForWhisper(threshold))
     }
 
+    @Test fun prewarmThresholdsAlignWithComfortableEvictionThreshold() {
+        val comfortable = SpeechMemoryPolicy.COMFORTABLE_MEMORY_BYTES
+        assertEquals(comfortable, SpeechMemoryPolicy.ORUKEET_PREWARM_MIN_AVAIL_BYTES)
+        assertEquals(comfortable, SpeechMemoryPolicy.COHERE_NANO_PREWARM_MIN_AVAIL_BYTES)
+        assertFalse(SpeechMemoryPolicy.canPrewarm(SpeechModel.Orukeet, 1_536L * 1024 * 1024, lowMemory = false))
+        assertFalse(SpeechMemoryPolicy.canPrewarm(SpeechModel.CohereNano, 1_000L * 1024 * 1024, lowMemory = false))
+        assertFalse(SpeechMemoryPolicy.canPrewarm(SpeechModel.Orukeet, comfortable, lowMemory = false))
+        assertTrue(SpeechMemoryPolicy.canPrewarm(SpeechModel.Orukeet, comfortable + 1, lowMemory = false))
+        assertFalse(SpeechMemoryPolicy.canPrewarm(SpeechModel.Orukeet, comfortable + 1, lowMemory = true))
+        assertTrue(SpeechMemoryPolicy.canPrewarm(SpeechModel.CohereNano, comfortable + 1, lowMemory = false))
+        assertFalse(SpeechMemoryPolicy.canPrewarm(SpeechModel.WhisperSmall, SpeechMemoryPolicy.WHISPER_PREWARM_MIN_AVAIL_BYTES, lowMemory = false))
+        assertTrue(SpeechMemoryPolicy.canPrewarm(SpeechModel.WhisperSmall, SpeechMemoryPolicy.WHISPER_PREWARM_MIN_AVAIL_BYTES + 1, lowMemory = false))
+        assertFalse(SpeechMemoryPolicy.canPrewarm(SpeechModel.WhisperTiny, SpeechMemoryPolicy.WHISPER_PREWARM_MIN_AVAIL_BYTES + 1, lowMemory = true))
+    }
+
+    @Test fun resolveForDecodeSupportsAutoLanguage() {
+        assertEquals(
+            SpeechModel.Orukeet,
+            SpeechModelRouter.resolveForDecode(
+                selected = SpeechModel.Orukeet,
+                language = "auto",
+                translate = false,
+                whisperSmallInstalled = true,
+                orukeetInstalled = true,
+            ),
+        )
+        assertEquals(
+            SpeechModel.CohereNano,
+            SpeechModelRouter.resolveForDecode(
+                selected = SpeechModel.CohereNano,
+                language = "auto",
+                translate = false,
+                whisperSmallInstalled = true,
+                orukeetInstalled = false,
+                cohereNanoInstalled = true,
+            ),
+        )
+        assertEquals(
+            SpeechModel.WhisperSmall,
+            SpeechModelRouter.resolveForDecode(
+                selected = SpeechModel.WhisperSmall,
+                language = "auto",
+                translate = false,
+                whisperSmallInstalled = true,
+                orukeetInstalled = true,
+            ),
+        )
+    }
+
     @Test fun modelStoreCompleteJobUpdatesStateOnlyForActiveJob() {
         val model = SpeechModel.Orukeet
         val staleJob = ModelStore.DownloadJob()

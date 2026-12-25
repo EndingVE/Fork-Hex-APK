@@ -10,6 +10,7 @@ import android.os.Process
 import android.os.SystemClock
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
 internal enum class SpeechPhase { Idle, Opening, Listening, Transcribing, Structuring }
@@ -25,8 +26,10 @@ internal class MicCapture(
     private val onResult: (RewriteResult) -> Unit = { result -> result.text?.let(insert) },
     private val isCommonWord: (String?, String) -> Boolean = { _, _ -> false },
     private val onWarmupCloud: (() -> Unit)? = null,
+    private val vadAutoStopMs: () -> Long = { 0L },
+    private val onNearLimit: (() -> Unit)? = null,
 ) {
-    private class Ticket(val options: SpeechOptions, val generation: Long) {
+    private class Ticket(val options: SpeechOptions, val generation: Long, val speechModel: SpeechModel?) {
         @Volatile var finish = false
         @Volatile var cancelled = false
         @Volatile var cloudWarmed = false
@@ -40,31 +43,44 @@ internal class MicCapture(
         private set
     private val modelLifecycle = CaptureModelLifecycle(recognizer, ::submitModelWork) { phase == SpeechPhase.Idle }
     private val idleUnload = Runnable { modelLifecycle.trimMemory(respectSharedClients = true) }
+    private val workerBusy = AtomicBoolean(false)
     private var active: Ticket? = null
     private var capturePcm: ShortArray? = null
     private val clientRegistration = CaptureClients.register { phase == SpeechPhase.Idle }
 
     fun start(options: SpeechOptions) {
         if (closed || active != null) return
+        if (!workerBusy.compareAndSet(false, true)) {
+            publish(SpeechPhase.Idle, "Still stopping previous capture. Try again.")
+            return
+        }
         cancelIdleUnload()
-        val ticket = Ticket(options, modelLifecycle.start())
+        val frozenModel = recognizer.resolveSelectedModel()
+        val ticket = Ticket(options, modelLifecycle.start(frozenModel), frozenModel)
         active = ticket
         publish(SpeechPhase.Opening)
-        worker.execute {
-            try {
+        try {
+            worker.execute {
                 try {
-                    Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+                    try {
+                        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+                    } catch (_: SecurityException) {
+                    } catch (_: IllegalArgumentException) {
+                    }
+                    recordAndDecode(ticket)
                 } catch (_: SecurityException) {
-                } catch (_: IllegalArgumentException) {
+                    complete(ticket, "Allow the microphone in Hex")
+                } catch (_: Exception) {
+                    complete(ticket, "Microphone unavailable. Try again.")
+                } catch (_: UnsatisfiedLinkError) {
+                    complete(ticket, "Speech model unavailable")
+                } finally {
+                    workerBusy.set(false)
                 }
-                recordAndDecode(ticket)
-            } catch (_: SecurityException) {
-                complete(ticket, "Allow the microphone in Hex")
-            } catch (_: Exception) {
-                complete(ticket, "Microphone unavailable. Try again.")
-            } catch (_: UnsatisfiedLinkError) {
-                complete(ticket, "Speech model unavailable")
             }
+        } catch (_: RejectedExecutionException) {
+            workerBusy.set(false)
+            complete(ticket, "Microphone unavailable. Try again.")
         }
     }
 
@@ -188,6 +204,8 @@ internal class MicCapture(
                     main.post { if (active === ticket && !ticket.finish) publish(SpeechPhase.Listening) }
                 }
                 var consecutiveZeroReads = 0
+                val autoStopMs = vadAutoStopMs().coerceAtLeast(0L)
+                var nearLimitFired = false
                 while (!ticket.finish && !ticket.cancelled && count < MAX_CAPTURE_SAMPLES) {
                     val pcm = captureBuffer(count)
                     if (count >= pcm.size) break
@@ -208,6 +226,16 @@ internal class MicCapture(
                     val energy = voice.accept(pcm, count, n)
                     val rms = sqrt(energy.toDouble() / n) / 32768.0
                     count += n
+                    val elapsedMs = count * 1000L / rate
+                    if (!nearLimitFired && onNearLimit != null && VoiceActivityTracker.isNearLimit(elapsedMs)) {
+                        nearLimitFired = true
+                        main.post { if (active === ticket && !ticket.cancelled && !ticket.finish) onNearLimit.invoke() }
+                    }
+                    if (VoiceActivityTracker.shouldAutoStop(elapsedMs, voice.silenceAfterVoiceMs, autoStopMs, voice.heardVoice)) {
+                        ticket.finish = true
+                        main.post { enterTranscribing(ticket) }
+                        break
+                    }
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastUpdate >= 40) {
                         lastUpdate = now
@@ -230,8 +258,10 @@ internal class MicCapture(
             val pcm = capturePcm ?: return
             val options = ticket.options
             val prompt = WhisperPromptBuilder.build(options)
-            val decoded = recognizer.decodeDetailed(pcm, trimmed.first, rawCount, rate, options.spoken.code, options.translate,
-                prompt, ticket.generation)
+            val decoded = recognizer.decodeDetailed(
+                pcm, trimmed.first, rawCount, rate, options.spoken.code, options.translate,
+                prompt, ticket.generation, ticket.speechModel,
+            )
             if (ticket.cancelled) return
             if (decoded == null) {
                 complete(ticket, "Couldn’t transcribe. Try again.")

@@ -27,7 +27,12 @@ internal interface Recognizer {
                        prompt: String?, generation: Long): DecodeResult? =
         decode(pcm, offset, count, minSamples, language, translate, prompt, generation)
             ?.let { DecodeResult(it, SpeechModel.WhisperTiny) }
+    fun decodeDetailed(pcm: ShortArray, offset: Int, count: Int, minSamples: Int, language: String, translate: Boolean,
+                       prompt: String?, generation: Long, speechModel: SpeechModel?): DecodeResult? =
+        decodeDetailed(pcm, offset, count, minSamples, language, translate, prompt, generation)
+    fun resolveSelectedModel(): SpeechModel? = null
     fun prewarm(generation: Long): Boolean = true
+    fun prewarmWithModel(generation: Long, speechModel: SpeechModel?): Boolean = prewarm(generation)
     fun prewarm(): Boolean = prewarm(Long.MAX_VALUE)
     fun cancel(generation: Long) {}
     fun release() {}
@@ -70,14 +75,21 @@ internal class LocalSpeech(private val app: Context) : Recognizer {
                         translate: Boolean, prompt: String?, generation: Long): String? =
         decodeDetailed(pcm, offset, count, minSamples, language, translate, prompt, generation)?.text
 
+    override fun resolveSelectedModel(): SpeechModel = SpeechPreferences(app).effectiveSpeechModel(app)
+
     override fun decodeDetailed(pcm: ShortArray, offset: Int, count: Int, minSamples: Int, language: String,
-                                translate: Boolean, prompt: String?, generation: Long): DecodeResult? {
+                                translate: Boolean, prompt: String?, generation: Long): DecodeResult? =
+        decodeDetailed(pcm, offset, count, minSamples, language, translate, prompt, generation, speechModel = null)
+
+    override fun decodeDetailed(pcm: ShortArray, offset: Int, count: Int, minSamples: Int, language: String,
+                                translate: Boolean, prompt: String?, generation: Long,
+                                speechModel: SpeechModel?): DecodeResult? {
         if (count < 1 || offset < 0 || count > pcm.size - offset || SpeechGenerationCancel.isCancelled(generation)) return null
         val threads = PerformanceCores.count()
         val whisperSmall = ModelStore.whisperSmallFile(app)
         val orukeetDir = ModelStore.orukeetDir(app)
         val cohereNano = ModelStore.cohereNanoFile(app)
-        val selected = SpeechPreferences(app).effectiveSpeechModel(app)
+        val selected = speechModel ?: SpeechPreferences(app).effectiveSpeechModel(app)
         val target = SpeechModelRouter.resolveForDecode(
             selected = selected,
             language = language,
@@ -86,11 +98,12 @@ internal class LocalSpeech(private val app: Context) : Recognizer {
             orukeetInstalled = orukeetDir != null,
             cohereNanoInstalled = cohereNano != null,
         )
-        val retainOrukeet = shouldRetainSecondary(selected, SpeechModel.Orukeet, language, translate, orukeetDir != null)
-        val retainCohereNano = shouldRetainSecondary(selected, SpeechModel.CohereNano, language, translate, cohereNano != null)
+        val memory = memoryState()
+        val retainOrukeet = shouldRetainSecondary(selected, SpeechModel.Orukeet, language, translate, orukeetDir != null, memory.availMem)
+        val retainCohereNano = shouldRetainSecondary(selected, SpeechModel.CohereNano, language, translate, cohereNano != null, memory.availMem)
+        val deferWhisperRelease = SpeechMemoryPolicy.retainOrukeetForWhisper(memory.availMem)
         return when (target) {
             SpeechModel.Orukeet -> {
-                val deferWhisperRelease = SpeechMemoryPolicy.retainOrukeetForWhisper(memoryState().availMem)
                 if (!deferWhisperRelease) Whisper.release()
                 CohereEngine.release()
                 if (orukeetDir != null) {
@@ -104,7 +117,6 @@ internal class LocalSpeech(private val app: Context) : Recognizer {
                 decodeWhisperDetailed(whisperSmall, pcm, offset, count, minSamples, threads, language, translate, prompt, generation)
             }
             SpeechModel.CohereNano -> {
-                val deferWhisperRelease = SpeechMemoryPolicy.retainOrukeetForWhisper(memoryState().availMem)
                 if (!deferWhisperRelease) Whisper.release()
                 OrukeetEngine.release()
                 if (cohereNano != null) {
@@ -132,14 +144,24 @@ internal class LocalSpeech(private val app: Context) : Recognizer {
 
     override fun prewarm(generation: Long): Boolean = prewarm(generation, null)
 
-    fun prewarm(generation: Long, options: SpeechOptions? = null): Boolean {
+    override fun prewarmWithModel(generation: Long, speechModel: SpeechModel?): Boolean =
+        prewarmInternal(generation, options = null, speechModel = speechModel)
+
+    fun prewarm(generation: Long, options: SpeechOptions? = null): Boolean =
+        prewarmInternal(generation, options = options, speechModel = null)
+
+    private fun prewarmInternal(
+        generation: Long,
+        options: SpeechOptions?,
+        speechModel: SpeechModel?,
+    ): Boolean {
         if (SpeechGenerationCancel.isCancelled(generation)) return false
         val threads = PerformanceCores.count()
         val prefs = SpeechPreferences(app)
         val whisperSmall = ModelStore.whisperSmallFile(app)
         val orukeetDir = ModelStore.orukeetDir(app)
         val cohereNano = ModelStore.cohereNanoFile(app)
-        val selected = prefs.effectiveSpeechModel(app)
+        val selected = speechModel ?: prefs.effectiveSpeechModel(app)
         val language = options?.spoken?.code ?: prefs.spoken.code
         val translate = options?.translate ?: prefs.translation
         val target = SpeechModelRouter.resolveForPrewarm(
@@ -150,31 +172,37 @@ internal class LocalSpeech(private val app: Context) : Recognizer {
             orukeetInstalled = orukeetDir != null,
             cohereNanoInstalled = cohereNano != null,
         )
-        val retainOrukeet = shouldRetainSecondary(selected, SpeechModel.Orukeet, language, translate, orukeetDir != null)
-        val retainCohereNano = shouldRetainSecondary(selected, SpeechModel.CohereNano, language, translate, cohereNano != null)
+        val memory = memoryState()
+        val retainWhisper = SpeechMemoryPolicy.retainOrukeetForWhisper(memory.availMem)
+        val retainOrukeet = shouldRetainSecondary(selected, SpeechModel.Orukeet, language, translate, orukeetDir != null, memory.availMem)
+        val retainCohereNano = shouldRetainSecondary(selected, SpeechModel.CohereNano, language, translate, cohereNano != null, memory.availMem)
         return when (target) {
             SpeechModel.Orukeet -> {
-                Whisper.release()
+                if (!retainWhisper) Whisper.release()
                 CohereEngine.release()
                 if (SpeechGenerationCancel.isCancelled(generation)) return false
+                if (!SpeechMemoryPolicy.canPrewarm(SpeechModel.Orukeet, memory.availMem, memory.lowMemory)) return false
                 if (orukeetDir != null && OrukeetEngine.prewarm(orukeetDir, threads, generation)) true
                 else prewarmWhisper(whisperSmall, generation)
             }
             SpeechModel.CohereNano -> {
-                Whisper.release()
+                if (!retainWhisper) Whisper.release()
                 OrukeetEngine.release()
                 if (SpeechGenerationCancel.isCancelled(generation)) return false
+                if (!SpeechMemoryPolicy.canPrewarm(SpeechModel.CohereNano, memory.availMem, memory.lowMemory)) return false
                 if (cohereNano != null && CohereEngine.prewarm(cohereNano, threads, generation)) true
                 else prewarmWhisper(whisperSmall, generation)
             }
             SpeechModel.WhisperSmall -> {
                 if (!retainOrukeet) OrukeetEngine.release()
                 if (!retainCohereNano) CohereEngine.release()
+                if (!SpeechMemoryPolicy.canPrewarm(SpeechModel.WhisperSmall, memory.availMem, memory.lowMemory)) return false
                 prewarmWhisper(whisperSmall, generation)
             }
             SpeechModel.WhisperTiny -> {
                 if (!retainOrukeet) OrukeetEngine.release()
                 if (!retainCohereNano) CohereEngine.release()
+                if (!SpeechMemoryPolicy.canPrewarm(SpeechModel.WhisperTiny, memory.availMem, memory.lowMemory)) return false
                 prewarmWhisper(null, generation)
             }
         }
@@ -205,12 +233,13 @@ internal class LocalSpeech(private val app: Context) : Recognizer {
         prompt: String?,
         generation: Long,
     ): DecodeResult? {
+        val nativeLanguage = if (language.equals("auto", ignoreCase = true)) "" else language
         val preferredBytes = preferred?.let {
-            Whisper.decode(app.assets, it.absolutePath, pcm, offset, count, minSamples, threads, language, translate, prompt, generation)
+            Whisper.decode(app.assets, it.absolutePath, pcm, offset, count, minSamples, threads, nativeLanguage, translate, prompt, generation)
         }
         if (preferredBytes != null) return DecodeResult(preferredBytes.decodeToString().trim(), SpeechModel.WhisperSmall)
         if (preferred != null && SpeechGenerationCancel.isCancelled(generation)) return null
-        val tinyBytes = Whisper.decode(app.assets, null, pcm, offset, count, minSamples, threads, language, translate, prompt, generation)
+        val tinyBytes = Whisper.decode(app.assets, null, pcm, offset, count, minSamples, threads, nativeLanguage, translate, prompt, generation)
         return tinyBytes?.let { DecodeResult(it.decodeToString().trim(), SpeechModel.WhisperTiny) }
     }
 
@@ -228,9 +257,10 @@ internal class LocalSpeech(private val app: Context) : Recognizer {
         language: String,
         translate: Boolean,
         installed: Boolean,
+        availMem: Long,
     ): Boolean =
         selected == secondary && installed && (translate || language == "no") &&
-            SpeechMemoryPolicy.retainOrukeetForWhisper(memoryState().availMem)
+            SpeechMemoryPolicy.retainOrukeetForWhisper(availMem)
 
     private fun memoryState(): MemoryState = try {
         val manager = app.getSystemService(ActivityManager::class.java)
