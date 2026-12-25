@@ -82,7 +82,7 @@ internal class VoiceActivityTracker(private val sampleRate: Int) {
             calibrationWindows.add(PendingWindow(windowStart, end, windowCount, windowEnergy))
             if (calibrationWindows.size >= CALIBRATION_WINDOW_COUNT) finalizeCalibration()
         } else {
-            classifyWindow(windowStart, end, windowCount, windowEnergy)
+            classifyWindow(windowStart, end, windowCount, windowEnergy, allowDownwardAdjust = true)
         }
         windowStart = end
         windowCount = 0
@@ -102,26 +102,46 @@ internal class VoiceActivityTracker(private val sampleRate: Int) {
         noiseFloorPower = ambientPower
         voiceThresholdPower = maxOf(AudioTrim.VOICE_THRESHOLD_POWER, ambientPower * NOISE_FLOOR_MULTIPLIER)
         for (w in calibrationWindows) {
-            classifyWindow(w.start, w.end, w.count, w.energy)
+            classifyWindow(w.start, w.end, w.count, w.energy, allowDownwardAdjust = false)
         }
         calibrationWindows.clear()
     }
 
-    private fun classifyWindow(start: Int, end: Int, count: Int, energy: Long) {
+    private fun classifyWindow(
+        start: Int,
+        end: Int,
+        count: Int,
+        energy: Long,
+        allowDownwardAdjust: Boolean,
+    ) {
         if (AudioTrim.isVoicedWindow(energy, count, voiceThresholdPower)) {
             if (firstVoice < 0) firstVoice = start
             lastVoiceEnd = end
             voicedSamples += count
             silenceSamples = 0
-        } else if (firstVoice >= 0) {
-            silenceSamples += count
+        } else {
+            if (allowDownwardAdjust && count > 0) {
+                val windowPower = energy.toDouble() / count.toDouble()
+                if (windowPower < noiseFloorPower) {
+                    noiseFloorPower = noiseFloorPower * (1.0 - NOISE_FLOOR_DOWNWARD_ALPHA) +
+                        windowPower * NOISE_FLOOR_DOWNWARD_ALPHA
+                    voiceThresholdPower = maxOf(
+                        AudioTrim.VOICE_THRESHOLD_POWER,
+                        noiseFloorPower * NOISE_FLOOR_MULTIPLIER,
+                    )
+                }
+            }
+            if (firstVoice >= 0) {
+                silenceSamples += count
+            }
         }
     }
 
     companion object {
         internal const val CALIBRATION_WINDOW_COUNT = 10
         internal const val NOISE_FLOOR_MULTIPLIER = 4.0
-        internal const val MAX_NOISE_FLOOR_POWER = 360_000.0
+        internal const val MAX_NOISE_FLOOR_POWER = 90_000.0
+        internal const val NOISE_FLOOR_DOWNWARD_ALPHA = 0.2
         internal const val NEAR_LIMIT_MS = 55_000L
 
         fun shouldAutoStop(

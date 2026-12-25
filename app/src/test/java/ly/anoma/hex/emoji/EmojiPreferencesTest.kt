@@ -11,11 +11,15 @@ class EmojiPreferencesTest {
 
     private class FakeSharedPreferences : SharedPreferences {
         private val data = LinkedHashMap<String, Any?>()
+        private val listeners = LinkedHashSet<SharedPreferences.OnSharedPreferenceChangeListener>()
+        var skinTonesReads = 0
 
         override fun getAll(): MutableMap<String, *> = LinkedHashMap(data)
 
-        override fun getString(key: String, defValue: String?): String? =
-            (data[key] as? String) ?: defValue
+        override fun getString(key: String, defValue: String?): String? {
+            if (key == EmojiPreferences.KEY_SKIN_TONES) skinTonesReads++
+            return (data[key] as? String) ?: defValue
+        }
 
         @Suppress("UNCHECKED_CAST")
         override fun getStringSet(key: String, defValues: MutableSet<String>?): MutableSet<String>? =
@@ -37,9 +41,19 @@ class EmojiPreferencesTest {
 
         override fun edit(): SharedPreferences.Editor = EditorImpl()
 
-        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {
+            if (listener != null) listeners.add(listener)
+        }
 
-        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {
+            if (listener != null) listeners.remove(listener)
+        }
+
+        fun notifyChange(key: String?) {
+            for (listener in listeners.toList()) {
+                listener.onSharedPreferenceChanged(this, key)
+            }
+        }
 
         private inner class EditorImpl : SharedPreferences.Editor {
             private val pending = LinkedHashMap<String, Any?>()
@@ -63,6 +77,7 @@ class EmojiPreferencesTest {
                 if (clearAll) data.clear()
                 for ((k, v) in pending) {
                     if (v == null) data.remove(k) else data[k] = v
+                    notifyChange(k)
                 }
             }
         }
@@ -145,6 +160,28 @@ class EmojiPreferencesTest {
         // Overwrite existing preference
         reloaded.setPreferredSkinTone("👍", "👍🏻")
         assertEquals("👍🏻", EmojiPreferences(store).preferredSkinTone("👍"))
+    }
+
+    @Test fun skinToneMapIsCachedAndInvalidatedOnWriteOrExternalChange() {
+        val store = FakeSharedPreferences()
+        val prefs = EmojiPreferences(store)
+        prefs.setPreferredSkinTone("👍", "👍🏽")
+        store.skinTonesReads = 0
+
+        assertEquals("👍🏽", prefs.preferredSkinTone("👍"))
+        assertEquals("👍🏽", prefs.preferredSkinTone("👍"))
+        assertNull(prefs.preferredSkinTone("🙏"))
+        assertEquals("Expected single SharedPreferences read for cached skin_tones", 1, store.skinTonesReads)
+
+        // Write invalidates cache
+        prefs.setPreferredSkinTone("👍", "👍🏿")
+        assertEquals("👍🏿", prefs.preferredSkinTone("👍"))
+        assertEquals(2, store.skinTonesReads)
+
+        // External update invalidates cache via listener
+        store.edit().putString(EmojiPreferences.KEY_SKIN_TONES, "").apply()
+        assertNull(prefs.preferredSkinTone("👍"))
+        assertEquals(3, store.skinTonesReads)
     }
 
     @Test fun favoritesToggleAndEnforceCapOf32() {

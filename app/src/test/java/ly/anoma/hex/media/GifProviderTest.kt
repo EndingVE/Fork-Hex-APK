@@ -11,6 +11,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -333,5 +335,87 @@ class GifProviderTest {
             assertArrayEquals("GIF89a".toByteArray(Charsets.UTF_8), GifCache.downloadBytes(url, allowLoopbackHttp = true))
             assertNull(GifCache.downloadBytes(url, allowLoopbackHttp = true, maxBytes = 3))
         }
+    }
+
+    @Test fun shareUrlValidatorAndProvidersRejectUntrustedShareUrls() {
+        val giphyHosts = setOf("giphy.com")
+        assertTrue(GifUrlValidator.isTrustedShareUrl("https://giphy.com/gifs/abc", giphyHosts))
+        assertTrue(GifUrlValidator.isTrustedShareUrl("https://media0.giphy.com/a.gif", giphyHosts))
+        assertTrue(GifUrlValidator.isTrustedShareUrl("https://giphy.com:443/gifs/abc", giphyHosts))
+        assertFalse(GifUrlValidator.isTrustedShareUrl("http://giphy.com/gifs/abc", giphyHosts))
+        assertFalse(GifUrlValidator.isTrustedShareUrl("https://user@giphy.com/gifs/abc", giphyHosts))
+        assertFalse(GifUrlValidator.isTrustedShareUrl("https://giphy.com:8443/gifs/abc", giphyHosts))
+        assertFalse(GifUrlValidator.isTrustedShareUrl("https://evilgiphy.com/gifs/abc", giphyHosts))
+        assertFalse(GifUrlValidator.isTrustedShareUrl("https://evil.com/phish", giphyHosts))
+
+        assertEquals(
+            "https://media0.giphy.com/original.gif",
+            GifUrlValidator.validatedShareUrl("https://evil.com/phish", "https://media0.giphy.com/original.gif", giphyHosts),
+        )
+        assertEquals(
+            "",
+            GifUrlValidator.validatedShareUrl("https://evil.com/phish", "https://evil-cdn.example/a.gif", giphyHosts),
+        )
+
+        val evilGiphyBody = """
+            {
+              "data": [{
+                "id": "x1",
+                "title": "Evil",
+                "url": "https://evil.example/steal",
+                "images": {
+                  "original": {"url": "https://media1.giphy.com/ok.gif", "width": "10", "height": "10", "size": "100"}
+                }
+              }]
+            }
+        """.trimIndent()
+        val evilKlipyBody = """
+            {
+              "result": true,
+              "data": [{
+                "id": "k1",
+                "slug": "bad-link",
+                "itemurl": "https://phish.example/steal",
+                "file": {
+                  "hd": {"gif": {"url": "https://static.klipy.com/ok.gif", "width": 10, "height": 10, "size": 100}}
+                }
+              }]
+            }
+        """.trimIndent()
+        LoopbackServer { path ->
+            if (path.startsWith("/v1/gifs/")) 200 to evilGiphyBody else 200 to evilKlipyBody
+        }.use { server ->
+            val giphy = GiphyGifProvider({ "k" }, server.baseUrl, allowLoopbackHttp = true)
+            assertEquals("https://media1.giphy.com/ok.gif", giphy.trending()!!.items.single().shareUrl)
+            val klipy = KlipyGifProvider({ "k" }, server.baseUrl, allowLoopbackHttp = true)
+            assertEquals("https://static.klipy.com/ok.gif", klipy.trending()!!.items.single().shareUrl)
+        }
+    }
+
+    @Test fun gifPreferencesPresenceAndFingerprintAvoidDecryptingKeys() {
+        val raw = mutableMapOf<String, String>()
+        val noDecryptStore = object : GifSecretStore {
+            override fun read(key: String): String? = throw AssertionError("UI checks must not decrypt keys")
+            override fun write(key: String, value: String?) {
+                if (value == null) raw.remove(key) else raw[key] = value
+            }
+            override fun hasKey(key: String): Boolean = !raw[key].isNullOrEmpty()
+            override fun rawToken(key: String): String? = raw[key]
+        }
+        val prefs = GifPreferences(noDecryptStore)
+        assertFalse(prefs.hasCustomKlipyKey())
+        assertFalse(prefs.hasCustomGiphyKey())
+        val emptyFp = prefs.customKeyFingerprint()
+        assertTrue(emptyFp.length == 64)
+
+        prefs.customKlipyKey = "enc-klipy-1"
+        assertTrue(prefs.hasCustomKlipyKey())
+        assertFalse(prefs.hasCustomGiphyKey())
+        val withKlipyFp = prefs.customKeyFingerprint()
+        assertNotEquals(emptyFp, withKlipyFp)
+
+        prefs.customGiphyKey = "enc-giphy-1"
+        assertTrue(prefs.hasCustomGiphyKey())
+        assertNotEquals(withKlipyFp, prefs.customKeyFingerprint())
     }
 }

@@ -172,14 +172,16 @@ internal class SpeechPreferences internal constructor(
             prefs.edit().putString("aiPreviewMode", clean).apply()
         }
 
-    fun saveApiKey(raw: String?) {
+    fun saveApiKey(raw: String?): Boolean {
         val trimmed = raw?.trim().orEmpty()
-        keyStore.write(trimmed.ifEmpty { null })
+        val persisted = keyStore.writeChecked(trimmed.ifEmpty { null })
+        if (!persisted) return false
         if (trimmed.isEmpty() || !keyStore.hasKey()) {
             prefs.edit().putBoolean("aiRewrite", false).putLong("aiKeyRevision", aiKeyRevision + 1L).apply()
         } else {
             aiKeyRevision += 1L
         }
+        return true
     }
 
     fun readApiKey(): String? = keyStore.read()

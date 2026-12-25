@@ -102,7 +102,42 @@ object HapticPlanner {
         )
     }
 
-    private fun clampScale(value: Float): Float = value.coerceIn(MIN_SCALE, MAX_SCALE)
+    fun clampScale(value: Float): Float = value.coerceIn(MIN_SCALE, MAX_SCALE)
+
+    internal fun resolvePrimitiveId(
+        requested: Int,
+        tickSupported: Boolean,
+        lowTickSupported: Boolean,
+        clickSupported: Boolean,
+    ): Int? = when (requested) {
+        VibrationEffect.Composition.PRIMITIVE_LOW_TICK -> when {
+            lowTickSupported -> VibrationEffect.Composition.PRIMITIVE_LOW_TICK
+            tickSupported -> VibrationEffect.Composition.PRIMITIVE_TICK
+            else -> null
+        }
+        VibrationEffect.Composition.PRIMITIVE_TICK ->
+            if (tickSupported) VibrationEffect.Composition.PRIMITIVE_TICK else null
+        VibrationEffect.Composition.PRIMITIVE_CLICK -> when {
+            clickSupported -> VibrationEffect.Composition.PRIMITIVE_CLICK
+            tickSupported -> VibrationEffect.Composition.PRIMITIVE_TICK
+            else -> null
+        }
+        else -> null
+    }
+
+    internal fun fallbackOneShotDurationMs(role: KeyRole): Long = when (role) {
+        KeyRole.WordDelete -> 22L
+        KeyRole.LongPress, KeyRole.Action, KeyRole.Enter -> 18L
+        KeyRole.Space, KeyRole.Modifier, KeyRole.Delete -> 14L
+        KeyRole.Letter, KeyRole.Emoji -> 10L
+    }
+
+    internal fun fallbackOneShotAmplitude(scale: Float, hasAmplitudeControl: Boolean): Int =
+        if (hasAmplitudeControl) {
+            (scale * 255f).toInt().coerceIn(1, 255)
+        } else {
+            VibrationEffect.DEFAULT_AMPLITUDE
+        }
 }
 
 /**
@@ -134,15 +169,31 @@ class HapticEngine(context: Context) {
 
     private val effectCache = ConcurrentHashMap<EffectKey, VibrationEffect>()
 
-    private val primitivesSupported: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        val v = vibrator ?: return@lazy false
+    private data class VibratorCapabilities(
+        val hasVibrator: Boolean,
+        val tickSupported: Boolean,
+        val lowTickSupported: Boolean,
+        val clickSupported: Boolean,
+        val hasAmplitudeControl: Boolean,
+    )
+
+    private val capabilities: VibratorCapabilities by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val v = vibrator ?: return@lazy VibratorCapabilities(false, false, false, false, false)
         runCatching {
-            v.hasVibrator() && v.areAllPrimitivesSupported(
+            if (!v.hasVibrator()) return@runCatching VibratorCapabilities(false, false, false, false, false)
+            val support = v.arePrimitivesSupported(
                 VibrationEffect.Composition.PRIMITIVE_TICK,
                 VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
                 VibrationEffect.Composition.PRIMITIVE_CLICK,
             )
-        }.getOrDefault(false)
+            VibratorCapabilities(
+                hasVibrator = true,
+                tickSupported = support.getOrElse(0) { false },
+                lowTickSupported = support.getOrElse(1) { false },
+                clickSupported = support.getOrElse(2) { false },
+                hasAmplitudeControl = v.hasAmplitudeControl(),
+            )
+        }.getOrDefault(VibratorCapabilities(false, false, false, false, false))
     }
 
     @Volatile
@@ -162,8 +213,9 @@ class HapticEngine(context: Context) {
         val fallback = fallbackConstant ?: spec.fallbackFeedbackConstant
 
         val activeVibrator = vibrator
+        val caps = capabilities
         if (intensity == HapticIntensity.System ||
-            !primitivesSupported ||
+            !caps.hasVibrator ||
             permissionDenied ||
             activeVibrator == null
         ) {
@@ -173,11 +225,27 @@ class HapticEngine(context: Context) {
 
         try {
             val effect = effectCache.getOrPut(EffectKey(role, intensity)) {
-                val composition = VibrationEffect.startComposition()
-                for (step in spec.primitives) {
-                    composition.addPrimitive(step.primitiveId, step.scale, step.delayMs)
+                val resolved = spec.primitives.map { step ->
+                    HapticPlanner.resolvePrimitiveId(
+                        requested = step.primitiveId,
+                        tickSupported = caps.tickSupported,
+                        lowTickSupported = caps.lowTickSupported,
+                        clickSupported = caps.clickSupported,
+                    )?.let { resolvedId -> step.copy(primitiveId = resolvedId) }
                 }
-                composition.compose()
+                if (resolved.all { it != null }) {
+                    val composition = VibrationEffect.startComposition()
+                    for (step in resolved) {
+                        step!!
+                        composition.addPrimitive(step.primitiveId, step.scale, step.delayMs)
+                    }
+                    composition.compose()
+                } else {
+                    VibrationEffect.createOneShot(
+                        HapticPlanner.fallbackOneShotDurationMs(role),
+                        HapticPlanner.fallbackOneShotAmplitude(spec.primaryScale, caps.hasAmplitudeControl),
+                    )
+                }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 activeVibrator.vibrate(effect, vibrationAttributes!!)

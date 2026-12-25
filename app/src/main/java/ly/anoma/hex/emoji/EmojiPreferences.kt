@@ -13,6 +13,20 @@ internal class EmojiPreferences internal constructor(
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
     )
 
+    @Volatile
+    private var cachedSkinTones: Map<String, String>? = null
+
+    // Held strongly because SharedPreferences stores listeners weakly.
+    private val changeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == KEY_SKIN_TONES || key == null) {
+            cachedSkinTones = null
+        }
+    }
+
+    init {
+        prefs.registerOnSharedPreferenceChangeListener(changeListener)
+    }
+
     var selectedPack: EmojiPack
         get() = EmojiPack.fromId(prefs.getString(KEY_SELECTED_PACK, null)) ?: EmojiPack.System
         set(value) {
@@ -49,6 +63,7 @@ internal class EmojiPreferences internal constructor(
         val encoded = updated.entries.joinToString("\n") { (k, v) ->
             "${encode(k)}=${encode(v)}"
         }
+        cachedSkinTones = null
         prefs.edit().putString(KEY_SKIN_TONES, encoded).apply()
     }
 
@@ -85,8 +100,13 @@ internal class EmojiPreferences internal constructor(
     fun isFavorite(emoji: String): Boolean = emoji.isNotEmpty() && emoji in favorites
 
     private fun loadSkinTones(): Map<String, String> {
-        val raw = prefs.getString(KEY_SKIN_TONES, null) ?: return emptyMap()
-        if (raw.isEmpty()) return emptyMap()
+        cachedSkinTones?.let { return it }
+        val raw = prefs.getString(KEY_SKIN_TONES, null) ?: run {
+            return emptyMap<String, String>().also { cachedSkinTones = it }
+        }
+        if (raw.isEmpty()) {
+            return emptyMap<String, String>().also { cachedSkinTones = it }
+        }
         val map = LinkedHashMap<String, String>()
         for (line in raw.split('\n')) {
             if (line.isEmpty()) continue
@@ -98,6 +118,7 @@ internal class EmojiPreferences internal constructor(
                 map[key] = value
             }
         }
+        cachedSkinTones = map
         return map
     }
 

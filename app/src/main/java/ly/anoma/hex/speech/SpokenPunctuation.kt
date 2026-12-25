@@ -176,13 +176,12 @@ internal object SpokenPunctuation {
                 // Attached to something said before it on the line; an open quote or bracket
                 // closes after any word ("hello, their close quote").
                 if (previous == null) return false
-                if (!closes && nounPhrase(previous, index, family)) return false
+                if (!closes && !command.exemptFromNounPhrase && nounPhrase(previous, index, family)) return false
             } else if (mark is Prefix && previous != null && nounPhrase(previous, index, family)) return false
 
             if (mark is Open) {
                 // "The open quote was missing."
                 if (previous != null && previous.folded in table.blockers) return false
-                if (nextDirect && next!!.folded in table.followers) return false
                 return next != null
             }
             if (mark is ToggleQuote && opens) return true
@@ -192,8 +191,9 @@ internal object SpokenPunctuation {
 
             if (nextDirect) {
                 val word = next!!.folded
-                if (word in table.followers || table.familyFollowers[family]?.contains(word) == true ||
-                    table.followerPrefixes.any { word.startsWith(it) }) return false
+                if ((command.checksGlobalFollowers && word in table.followers) ||
+                    table.familyFollowers[family]?.contains(word) == true ||
+                    (command.checksGlobalFollowers && table.followerPrefixes.any { word.startsWith(it) })) return false
             }
 
             when (mark) {
@@ -326,16 +326,30 @@ internal object SpokenPunctuation {
     private val numeric = setOf(Family.Comma, Family.Period, Family.Colon)
     private val sentenceEnds = setOf(Family.Question, Family.Exclamation, Family.Period)
 
+    private val ambiguousFollowerWords = setOf("punto", "period", "point", "dash", "colon")
+
     /** Strict: needs the line's end, a mark after it, or a clause start. Following: needs words after it. */
     private enum class Placement { Lenient, Strict, Following, StrictFollowing }
 
-    private class Command(phrase: String, val mark: Mark, val family: Family, placement: Placement) {
+    private class Command(
+        phrase: String,
+        val mark: Mark,
+        val family: Family,
+        placement: Placement,
+        val exemptFromNounPhrase: Boolean = false,
+    ) {
         val words = fold(phrase).split(' ', '-').filter(String::isNotEmpty)
         val strict = placement == Placement.Strict || placement == Placement.StrictFollowing
         val needsFollowing = placement == Placement.Following || placement == Placement.StrictFollowing
+        val checksGlobalFollowers = words.size == 1 && words[0] in ambiguousFollowerWords
     }
-    private fun c(phrase: String, mark: Mark, family: Family, placement: Placement = Placement.Lenient) =
-        Command(phrase, mark, family, placement)
+    private fun c(
+        phrase: String,
+        mark: Mark,
+        family: Family,
+        placement: Placement = Placement.Lenient,
+        exemptFromNounPhrase: Boolean = false,
+    ) = Command(phrase, mark, family, placement, exemptFromNounPhrase)
 
     private fun words(s: String) = s.split(' ').filter(String::isNotEmpty).map(::fold)
 
@@ -490,15 +504,15 @@ internal object SpokenPunctuation {
                 c("punto final", Attach("."), Family.Period),
                 c("punto", Attach("."), Family.Period, Placement.Strict),
                 c("coma", Attach(","), Family.Comma),
-                c("dos puntos", Attach(":"), Family.Colon, Placement.StrictFollowing),
+                c("dos puntos", Attach(":"), Family.Colon, Placement.Following),
                 c("abrir signo de interrogación", Open("¿"), Family.Question),
                 c("abre signo de interrogación", Open("¿"), Family.Question),
                 c("signo de interrogación de apertura", Open("¿"), Family.Question),
                 c("abrir interrogación", Open("¿"), Family.Question),
-                c("cerrar signo de interrogación", Attach("?"), Family.Question),
-                c("cierra signo de interrogación", Attach("?"), Family.Question),
-                c("signo de interrogación de cierre", Attach("?"), Family.Question),
-                c("cerrar interrogación", Attach("?"), Family.Question),
+                c("cerrar signo de interrogación", Attach("?"), Family.Question, exemptFromNounPhrase = true),
+                c("cierra signo de interrogación", Attach("?"), Family.Question, exemptFromNounPhrase = true),
+                c("signo de interrogación de cierre", Attach("?"), Family.Question, exemptFromNounPhrase = true),
+                c("cerrar interrogación", Attach("?"), Family.Question, exemptFromNounPhrase = true),
                 c("signo de interrogación", Attach("?"), Family.Question, Placement.Strict),
                 c("abrir signo de exclamación", Open("¡"), Family.Exclamation),
                 c("abre signo de exclamación", Open("¡"), Family.Exclamation),
@@ -509,15 +523,15 @@ internal object SpokenPunctuation {
                 c("signo de admiración de apertura", Open("¡"), Family.Exclamation),
                 c("abrir admiración", Open("¡"), Family.Exclamation),
                 c("abre admiración", Open("¡"), Family.Exclamation),
-                c("cerrar signo de exclamación", Attach("!"), Family.Exclamation),
-                c("cierra signo de exclamación", Attach("!"), Family.Exclamation),
-                c("signo de exclamación de cierre", Attach("!"), Family.Exclamation),
-                c("cerrar exclamación", Attach("!"), Family.Exclamation),
-                c("cerrar signo de admiración", Attach("!"), Family.Exclamation),
-                c("cierra signo de admiración", Attach("!"), Family.Exclamation),
-                c("signo de admiración de cierre", Attach("!"), Family.Exclamation),
-                c("cerrar admiración", Attach("!"), Family.Exclamation),
-                c("cierra admiración", Attach("!"), Family.Exclamation),
+                c("cerrar signo de exclamación", Attach("!"), Family.Exclamation, exemptFromNounPhrase = true),
+                c("cierra signo de exclamación", Attach("!"), Family.Exclamation, exemptFromNounPhrase = true),
+                c("signo de exclamación de cierre", Attach("!"), Family.Exclamation, exemptFromNounPhrase = true),
+                c("cerrar exclamación", Attach("!"), Family.Exclamation, exemptFromNounPhrase = true),
+                c("cerrar signo de admiración", Attach("!"), Family.Exclamation, exemptFromNounPhrase = true),
+                c("cierra signo de admiración", Attach("!"), Family.Exclamation, exemptFromNounPhrase = true),
+                c("signo de admiración de cierre", Attach("!"), Family.Exclamation, exemptFromNounPhrase = true),
+                c("cerrar admiración", Attach("!"), Family.Exclamation, exemptFromNounPhrase = true),
+                c("cierra admiración", Attach("!"), Family.Exclamation, exemptFromNounPhrase = true),
                 c("signo de exclamación", Attach("!"), Family.Exclamation, Placement.Strict),
                 c("signo de admiración", Attach("!"), Family.Exclamation, Placement.Strict),
                 c("abrir comillas angulares", Open("«"), Family.Quote),

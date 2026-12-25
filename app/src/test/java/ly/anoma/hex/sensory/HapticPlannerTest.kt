@@ -111,4 +111,52 @@ class HapticPlannerTest {
             HapticPlanner.plan(KeyRole.Space, HapticIntensity.System).fallbackFeedbackConstant,
         )
     }
+
+    @Test
+    fun primitiveFallbackDegradesLowTickToTickOrNull() {
+        assertEquals(
+            VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
+            HapticPlanner.resolvePrimitiveId(
+                VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
+                tickSupported = true,
+                lowTickSupported = true,
+                clickSupported = true,
+            ),
+        )
+        assertEquals(
+            VibrationEffect.Composition.PRIMITIVE_TICK,
+            HapticPlanner.resolvePrimitiveId(
+                VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
+                tickSupported = true,
+                lowTickSupported = false,
+                clickSupported = false,
+            ),
+        )
+        assertEquals(
+            null,
+            HapticPlanner.resolvePrimitiveId(
+                VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
+                tickSupported = false,
+                lowTickSupported = false,
+                clickSupported = false,
+            ),
+        )
+        assertEquals(
+            VibrationEffect.Composition.PRIMITIVE_TICK,
+            HapticPlanner.resolvePrimitiveId(
+                VibrationEffect.Composition.PRIMITIVE_CLICK,
+                tickSupported = true,
+                lowTickSupported = false,
+                clickSupported = false,
+            ),
+        )
+        assertEquals(
+            128,
+            HapticPlanner.fallbackOneShotAmplitude(0.502f, hasAmplitudeControl = true),
+        )
+        assertEquals(
+            VibrationEffect.DEFAULT_AMPLITUDE,
+            HapticPlanner.fallbackOneShotAmplitude(0.5f, hasAmplitudeControl = false),
+        )
+    }
 }

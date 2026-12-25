@@ -80,11 +80,11 @@ internal class KlipyGifProvider(
             ?: slug
             ?: id
         val mediaUrl = shareGif?.url ?: shareWebp?.url ?: previewGif?.url ?: previewWebp?.url ?: return null
-        val shareUrl = stringValue(row["itemurl"])
+        val rawShareUrl = stringValue(row["itemurl"])
             ?: stringValue(row["item_url"])
             ?: slug?.let { "https://klipy.com/gifs/" + GifHttp.encode(it).replace("+", "%20") }
             ?: stringValue(row["url"])
-            ?: mediaUrl
+        val shareUrl = GifUrlValidator.validatedShareUrl(rawShareUrl, mediaUrl, ALLOWED_SHARE_HOSTS)
         return GifItem(id, title, previewWebp, previewGif, shareWebp, shareGif, shareUrl)
     }
 
@@ -110,6 +110,7 @@ internal class KlipyGifProvider(
     }
 
     companion object {
+        private val ALLOWED_SHARE_HOSTS = setOf("klipy.com")
         private val processCustomerId: String = UUID.randomUUID().toString()
     }
 }

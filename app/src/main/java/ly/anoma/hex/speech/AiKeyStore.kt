@@ -1,5 +1,6 @@
 package ly.anoma.hex.speech
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
@@ -25,6 +26,10 @@ internal interface ApiKeyStore {
     fun read(): String?
     fun readDetailed(): KeyReadResult = read()?.let(KeyReadResult::Ok) ?: KeyReadResult.Missing
     fun write(key: String?)
+    fun writeChecked(key: String?): Boolean {
+        write(key)
+        return true
+    }
     fun hasKey(): Boolean
     fun maskedPreview(): String?
 }
@@ -75,24 +80,29 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
     }
 
     override fun write(key: String?) {
+        writeChecked(key)
+    }
+
+    @SuppressLint("ApplySharedPref") // Synchronous commit is required to report persistence success/failure.
+    override fun writeChecked(key: String?): Boolean {
         synchronized(storeLock) {
             invalidateCachedPlaintext()
             val trimmed = key?.trim().orEmpty()
             if (trimmed.isEmpty()) {
-                prefs.edit().remove(PREF_ENC).remove(PREF_MASK).commit()
-                return
+                return prefs.edit().remove(PREF_ENC).remove(PREF_MASK).commit()
             }
             val plain = trimmed.toByteArray(Charsets.UTF_8)
-            try {
+            return try {
                 encryptAndSave(plain, ApiKeyMask.mask(trimmed), regenerate = false)
             } catch (_: KeyPermanentlyInvalidatedException) {
                 // Only regenerate the alias on permanent invalidation; keep the existing ciphertext
                 // intact on transient keystore failures.
                 runCatching {
                     encryptAndSave(plain, ApiKeyMask.mask(trimmed), regenerate = true)
-                }
+                }.getOrDefault(false)
             } catch (_: Exception) {
                 // Preserve the previously saved encrypted key on transient keystore errors.
+                false
             } finally {
                 plain.fill(0)
             }
@@ -104,7 +114,8 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
     override fun maskedPreview(): String? =
         if (hasKey()) prefs.getString(PREF_MASK, null)?.takeIf { it.isNotEmpty() } ?: "••••" else null
 
-    private fun encryptAndSave(plain: ByteArray, preview: String, regenerate: Boolean) {
+    @SuppressLint("ApplySharedPref") // Synchronous commit is required to verify keystore write persisted.
+    private fun encryptAndSave(plain: ByteArray, preview: String, regenerate: Boolean): Boolean {
         if (regenerate) resetAlias()
         val secretKey = loadOrCreateKey() ?: error("Keystore unavailable")
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -116,11 +127,14 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
         System.arraycopy(iv, 0, payload, 0, GCM_IV_LEN)
         System.arraycopy(ciphertext, 0, payload, GCM_IV_LEN, ciphertext.size)
         val encoded = Base64.encodeToString(payload, Base64.NO_WRAP)
-        prefs.edit()
+        val committed = prefs.edit()
             .putString(PREF_ENC, encoded)
             .putString(PREF_MASK, preview)
             .commit()
-        cachePlaintext(encoded, plain.toString(Charsets.UTF_8))
+        if (committed) {
+            cachePlaintext(encoded, plain.toString(Charsets.UTF_8))
+        }
+        return committed
     }
 
     private fun loadOrCreateKey(): SecretKey? {

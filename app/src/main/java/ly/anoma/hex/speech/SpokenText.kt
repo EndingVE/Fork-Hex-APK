@@ -95,7 +95,11 @@ internal object SpokenText {
         val english = langCode == "en"
         // Lists first, so "dash … dash …" stays a list and "comma, new line" keeps its comma.
         val stripped = if (alreadyCleaned) collapse(trimmed) else stripFillers(trimmed, fillers(language))
-        val listed = if (lists) SpokenLists.format(stripped, language) else stripped
+        val listed = when {
+            lists -> SpokenLists.format(stripped, language)
+            punctuation -> SpokenLists.breaking(stripped, language)
+            else -> stripped
+        }
         val cleaned = if (punctuation) SpokenPunctuation.format(listed, language) else listed
         return when (format) {
             LocalFormat.Prose -> polish(cleaned, english)
@@ -151,7 +155,25 @@ internal object SpokenText {
         return line + if (ideographic(last)) "。" else "."
     }
 
+    private const val openingSkip = "¿¡«—–“‘\"(["
     private val abbreviations = setOf("mr", "mrs", "ms", "dr", "st", "jr", "sr", "prof", "vs", "etc", "inc", "ltd", "approx", "e.g", "i.e", "sra", "srta", "dra", "ud", "uds", "atte", "ej", "pág", "núm", "tel", "av", "lic", "ing", "arq")
+    private val titleAbbreviations = setOf("mr", "mrs", "ms", "dr", "sr", "sra", "srta", "dra", "prof", "lic", "ing", "arq")
+
+    private fun wordBeforeDot(chars: CharSequence, dotIndex: Int): String {
+        var start = dotIndex
+        while (start > 0 && !chars[start - 1].isWhitespace()) start--
+        return chars.subSequence(start, dotIndex).toString().trimStart { it in openingSkip }.lowercase(Locale.ROOT)
+    }
+
+    private fun isInitialism(word: String): Boolean {
+        val initials = word.split('.')
+        return initials.size >= 2 && initials.all { it.length == 1 && it[0].isLetter() }
+    }
+
+    private fun isSingleInitial(word: String): Boolean = word.length == 1 && word[0].isLetter()
+
+    private fun isNonTitleAbbreviation(word: String): Boolean =
+        word in abbreviations && word !in titleAbbreviations
 
     /** [line] without the full stop that ends it; an ellipsis, "etc." or "U.S." keeps it. */
     fun droppingFinalFullStop(line: String): String {
@@ -240,10 +262,21 @@ internal object SpokenText {
                     next = false
                 }
                 c == '\n' -> { next = true; ended = false }
-                c in ".!?" -> { ended = true; next = false }
+                c in ".!?" -> {
+                    if (c == '.') {
+                        val word = wordBeforeDot(text, i)
+                        if (isNonTitleAbbreviation(word) || isInitialism(word)) {
+                            ended = false
+                            next = false
+                            continue
+                        }
+                    }
+                    ended = true
+                    next = false
+                }
                 c.isWhitespace() -> if (ended) { next = true; ended = false }
                 c in "\"”’')]" && ended -> {}
-                c !in "\"“(¿¡" -> { next = false; ended = false }
+                c !in openingSkip -> { next = false; ended = false }
             }
         }
         return String(chars)
@@ -447,10 +480,20 @@ internal object SpokenText {
      * spaces), a line break, or a sentence's mark (closing quotes or brackets after it count too). */
     fun startsSentence(before: String?): Boolean {
         if (before == null) return true
-        for (c in before.reversed()) {
+        var i = before.length - 1
+        while (i >= 0) {
+            val c = before[i]
             if (c == '\n' || c == '\r') return true
-            if (c.isWhitespace() || c in "\"”’')]»") continue
-            return c in ".!?…。"
+            if (c.isWhitespace() || c in "\"”’')]»$openingSkip") {
+                i--
+                continue
+            }
+            if (c in "!?…。") return true
+            if (c == '.') {
+                val word = wordBeforeDot(before, i)
+                return !isNonTitleAbbreviation(word) && !isInitialism(word) && !isSingleInitial(word)
+            }
+            return false
         }
         return true
     }

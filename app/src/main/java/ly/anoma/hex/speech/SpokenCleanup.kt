@@ -243,7 +243,6 @@ internal object SpokenCleanup {
         if (!text.contains("arroba", ignoreCase = true)) return text
         val tokens = tokens(text)
         val edits = mutableListOf<Triple<Int, Int, String>>()
-        val nounBlockers = setOf("el", "la", "un", "una")
         var i = 0
         while (i < tokens.size) {
             if (bare(tokens[i].word) != "arroba") { i++; continue }
@@ -263,14 +262,7 @@ internal object SpokenCleanup {
                 edits += Triple(tokens[start].start, tokens[domain.second].end, address + domain.third)
                 i = domain.second + 1
             } else {
-                val prevBare = tokens.getOrNull(i - 1)?.let { bare(it.word) }.orEmpty()
-                val nextBare = tokens.getOrNull(next)?.let { bare(it.word) }.orEmpty()
-                if (prevBare in nounBlockers || nextBare == "de") {
-                    i++
-                    continue
-                }
-                val trailing = tokens[i].word.takeLastWhile { it in close }
-                edits += Triple(tokens[i].start, tokens[i].end, "@$trailing")
+                // Leave standalone "arroba" for SpokenPunctuation to join without stray spaces.
                 i++
             }
         }

@@ -3,7 +3,6 @@ package ly.anoma.hex.sensory
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Typeface
-import android.os.Build
 import android.widget.TextView
 import java.util.concurrent.ConcurrentHashMap
 import ly.anoma.hex.R
@@ -264,10 +263,5 @@ object KeyFontResolver {
     }
 
     private fun weighted(base: Typeface, weight: Int): Typeface =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            runCatching { Typeface.create(base, weight, false) }.getOrElse { base }
-        } else {
-            val style = if (weight >= 600) Typeface.BOLD else Typeface.NORMAL
-            Typeface.create(base, style)
-        }
+        runCatching { Typeface.create(base, weight, false) }.getOrElse { base }
 }

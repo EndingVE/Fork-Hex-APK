@@ -11,6 +11,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
@@ -51,6 +52,27 @@ internal interface GifProvider {
     fun trending(page: String? = null, limit: Int = 24, locale: String = "es"): GifSearchResult?
 
     fun search(query: String, page: String? = null, limit: Int = 24, locale: String = "es"): GifSearchResult?
+}
+
+internal object GifUrlValidator {
+    fun isTrustedShareUrl(url: String, allowedHosts: Set<String>): Boolean {
+        if (url.isBlank() || allowedHosts.isEmpty()) return false
+        val parsed = runCatching { URL(url) }.getOrNull() ?: return false
+        if (parsed.protocol != "https" || parsed.userInfo != null || parsed.port !in listOf(-1, 443)) {
+            return false
+        }
+        val host = parsed.host.lowercase(Locale.ROOT)
+        if (host.isEmpty()) return false
+        return allowedHosts.any { allowed ->
+            val domain = allowed.lowercase(Locale.ROOT)
+            host == domain || host.endsWith(".$domain")
+        }
+    }
+
+    fun validatedShareUrl(candidate: String?, mediaUrl: String, allowedHosts: Set<String>): String =
+        candidate?.takeIf { isTrustedShareUrl(it, allowedHosts) }
+            ?: mediaUrl.takeIf { isTrustedShareUrl(it, allowedHosts) }
+            ?: ""
 }
 
 internal object GifHttp {
@@ -111,6 +133,8 @@ internal object GifHttp {
 internal interface GifSecretStore {
     fun read(key: String): String?
     fun write(key: String, value: String?)
+    fun hasKey(key: String): Boolean = !read(key).isNullOrBlank()
+    fun rawToken(key: String): String? = read(key)
 }
 
 /** Encrypts custom GIF provider API keys via AndroidKeyStore AES-256-GCM and migrates legacy plaintext entries once. */
@@ -219,6 +243,14 @@ internal class AndroidGifSecretStore(context: Context) : GifSecretStore {
         }
     }
 
+    override fun hasKey(key: String): Boolean =
+        !prefs.getString(encKey(key), null).isNullOrEmpty() ||
+            !prefs.getString(key, null).isNullOrBlank()
+
+    override fun rawToken(key: String): String? =
+        prefs.getString(encKey(key), null)?.takeIf { it.isNotEmpty() }
+            ?: prefs.getString(key, null)?.trim()?.takeIf { it.isNotEmpty() }
+
     private fun encKey(key: String): String = "${key}_enc"
 
     internal companion object {
@@ -284,6 +316,27 @@ internal class GifPreferences internal constructor(
 
     val effectiveGiphyKey: String?
         get() = customGiphyKey ?: BuildConfig.GIPHY_API_KEY.trim().takeIf { it.isNotEmpty() }
+
+    /** Presence check backed only by raw SharedPreferences state (no TEE/Keystore decryption). */
+    fun hasCustomKlipyKey(): Boolean = secretStore.hasKey(KEY_KLIPY)
+
+    /** Presence check backed only by raw SharedPreferences state (no TEE/Keystore decryption). */
+    fun hasCustomGiphyKey(): Boolean = secretStore.hasKey(KEY_GIPHY)
+
+    /** Cache fingerprint computed from raw encrypted tokens and BuildConfig flags (no decryption). */
+    fun customKeyFingerprint(): String {
+        val raw = buildString {
+            append(secretStore.rawToken(KEY_KLIPY).orEmpty())
+            append('\n')
+            append(secretStore.rawToken(KEY_GIPHY).orEmpty())
+            append('\n')
+            append(BuildConfig.KLIPY_API_KEY.isNotBlank())
+            append('\n')
+            append(BuildConfig.GIPHY_API_KEY.isNotBlank())
+        }
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(Locale.ROOT, it) }
+    }
 
     internal companion object {
         const val KEY_KLIPY = "custom_klipy_key"
