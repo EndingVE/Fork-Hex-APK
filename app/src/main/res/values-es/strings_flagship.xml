@@ -28,7 +28,10 @@
     <string name="ai_bar_reroll">Otra vez</string>
     <string name="ai_bar_discard">Descartar</string>
     <string name="ai_bar_undo_count">Deshacer (%1$d)</string>
-    <string name="ai_bar_writing_words">Escribiendo… %1$d palabras</string>
+    <plurals name="ai_bar_writing_words">
+        <item quantity="one">Escribiendo… %1$d palabra</item>
+        <item quantity="other">Escribiendo… %1$d palabras</item>
+    </plurals>
     <string name="ai_bar_err_selection_unreadable">No se pudo leer la selección</string>
     <string name="ai_bar_err_keystore_locked">Desbloquea el dispositivo para usar IA</string>
     <string name="ai_bar_err_keystore_invalidated">Vuelve a guardar tu API key</string>

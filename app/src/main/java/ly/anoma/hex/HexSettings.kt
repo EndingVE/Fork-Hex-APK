@@ -50,6 +50,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -374,8 +375,7 @@ internal fun HexSettings(
                         val steps = listOf(setup.mic, setup.chosen).count { !it }
                         val status = when (steps) {
                             0 -> stringResource(R.string.common_ready)
-                            1 -> stringResource(R.string.home_setup_pending_one, steps)
-                            else -> stringResource(R.string.home_setup_pending_other, steps)
+                            else -> pluralStringResource(R.plurals.home_setup_pending, steps, steps)
                         }
                         Row(
                             (if (steps > 0) Modifier.clickable(role = Role.Button) { setupPage(1) } else Modifier)

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,6 +44,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -213,19 +215,24 @@ internal fun SnippetsExpandableCard(context: Context) {
                                 Label(";${item.trigger}", size = 13, weight = FontWeight.Medium)
                                 Label("→ ${item.expansion}", size = 14, muted = true, lines = 2)
                             }
-                            Label(
-                                text = stringResource(R.string.flagship_snippets_delete),
-                                modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                            Box(
+                                Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable(role = Role.Button) {
                                         scope.launch {
                                             withContext(Dispatchers.IO) { snippetStore.remove(item.trigger) }
                                             entries = withContext(Dispatchers.IO) { snippetStore.list() }
                                         }
                                     }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                size = 13,
-                                weight = FontWeight.Medium,
-                            )
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Label(
+                                    text = stringResource(R.string.flagship_snippets_delete),
+                                    size = 13,
+                                    weight = FontWeight.Medium,
+                                )
+                            }
                         }
                     }
                 }
@@ -327,7 +334,7 @@ internal fun ClipboardExpandableCard(context: Context) {
                 if (confirmClearPinned) {
                     Label(stringResource(R.string.flagship_clipboard_confirm_pinned_title), weight = FontWeight.Medium)
                     Label(
-                        stringResource(R.string.flagship_clipboard_confirm_pinned_body, pinnedCount),
+                        pluralStringResource(R.plurals.flagship_clipboard_confirm_pinned_body, pinnedCount, pinnedCount),
                         size = 13,
                         muted = true,
                         lines = 2,
@@ -470,7 +477,7 @@ internal fun EmojisPage(
                 PillSelectorRow(
                     options = EMOJI_COLUMN_OPTIONS,
                     selected = gridColumns,
-                    labelOf = { stringResource(R.string.flagship_cols_pill, it) },
+                    labelOf = { pluralStringResource(R.plurals.flagship_cols_pill, it, it) },
                     onSelect = { emojiPrefs.gridColumns = it },
                 )
             }
@@ -580,14 +587,19 @@ private fun EmojiPackRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (pack != EmojiPack.System) {
-                            Label(
-                                text = stringResource(R.string.flagship_emojis_delete),
-                                modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                            Box(
+                                Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable(role = Role.Button, onClick = onDelete)
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                size = 13,
-                                weight = FontWeight.Medium,
-                            )
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Label(
+                                    text = stringResource(R.string.flagship_emojis_delete),
+                                    size = 13,
+                                    weight = FontWeight.Medium,
+                                )
+                            }
                         }
                         if (isSelected) {
                             BasicText(
@@ -611,7 +623,7 @@ private fun EmojiPackRow(
                         text = stringResource(R.string.flagship_emojis_download),
                         modifier = Modifier,
                         primary = true,
-                        height = 36.dp,
+                        height = 48.dp,
                         fontSize = 13,
                         horizontalPadding = 12.dp,
                         onClick = onDownload,
@@ -634,14 +646,19 @@ private fun EmojiPackRow(
                             .background(ink),
                     )
                 }
-                Label(
-                    text = stringResource(R.string.flagship_emojis_cancel),
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                Box(
+                    Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(role = Role.Button, onClick = onCancel)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    size = 13,
-                    weight = FontWeight.Medium,
-                )
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Label(
+                        text = stringResource(R.string.flagship_emojis_cancel),
+                        size = 13,
+                        weight = FontWeight.Medium,
+                    )
+                }
             }
         } else if (state is EmojiFontStore.State.Failed) {
             Label(state.message, size = 12, muted = true, lines = 3)

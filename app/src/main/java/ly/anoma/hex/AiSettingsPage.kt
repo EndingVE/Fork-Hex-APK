@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -211,7 +212,7 @@ internal fun AiStructuringPage(
             Column {
                 Label(stringResource(R.string.ai_custom_instructions_title), weight = FontWeight.Medium)
                 Label(
-                    stringResource(R.string.ai_custom_instructions_detail, AiConfig.MAX_CUSTOM_INSTRUCTIONS),
+                    pluralStringResource(R.plurals.ai_custom_instructions_detail, AiConfig.MAX_CUSTOM_INSTRUCTIONS, AiConfig.MAX_CUSTOM_INSTRUCTIONS),
                     size = 13,
                     muted = true,
                 )

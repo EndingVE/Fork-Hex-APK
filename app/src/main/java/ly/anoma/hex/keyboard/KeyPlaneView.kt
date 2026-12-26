@@ -23,6 +23,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.view.isVisible
 import ly.anoma.hex.R
 import ly.anoma.hex.sensory.KeyFontResolver
 import ly.anoma.hex.sensory.KeyRole
@@ -615,8 +616,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                         ime.hapticEngine.perform(v, KeyRole.WordDelete, ime.sensoryPrefs.hapticIntensity, vibrates(context, ime.feedback.haptics))
                         host.showGestureBanner(
                             if (nextWords <= 0) null
-                            else if (nextWords == 1) context.getString(R.string.strip_delete_slide_one)
-                            else context.getString(R.string.strip_delete_slide, nextWords),
+                            else context.resources.getQuantityString(R.plurals.strip_delete_slide, nextWords, nextWords),
                         )
                     }
                 }
@@ -775,7 +775,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                 return key
             }
         }
-        if (bottom.visibility == VISIBLE) {
+        if (bottom.isVisible) {
             bottom.getLocationOnScreen(onScreen)
             val bx = x - onScreen[0]
             val by = y - onScreen[1]
@@ -975,7 +975,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     }
 
     private fun handleFlowIntercept(e: MotionEvent): Boolean {
-        if (!ime.engine.flowAllowed || current?.symbols == true || current?.pad != null || visibility != VISIBLE) {
+        if (!ime.engine.flowAllowed || current?.symbols == true || current?.pad != null || !isVisible) {
             if (flowActive) { flowActive = false; flowPointerId = -1; trail.clear() }
             return false
         }

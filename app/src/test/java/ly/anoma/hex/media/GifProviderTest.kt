@@ -329,6 +329,46 @@ class GifProviderTest {
         assertTrue(GifPreferences.KEY_KLIPY !in backing)
     }
 
+    @Test fun gifPreferencesSaveCustomKeysReturnsWriteCheckedOutcome() {
+        val backing = mutableMapOf<String, String>()
+        var shouldSucceed = false
+        val fakeStore = object : GifSecretStore {
+            override fun read(key: String): String? = backing[key]
+            override fun write(key: String, value: String?) {
+                writeChecked(key, value)
+            }
+            override fun writeChecked(key: String, value: String?): Boolean {
+                if (!shouldSucceed) return false
+                if (value == null) backing.remove(key) else backing[key] = value
+                return true
+            }
+        }
+        val prefs = GifPreferences(fakeStore)
+
+        assertFalse(prefs.saveCustomKlipyKey("  klipy-secret  "))
+        assertFalse(prefs.saveCustomGiphyKey("  giphy-secret  "))
+        assertNull(backing[GifPreferences.KEY_KLIPY])
+        assertNull(backing[GifPreferences.KEY_GIPHY])
+
+        shouldSucceed = true
+        assertTrue(prefs.saveCustomKlipyKey("  klipy-secret  "))
+        assertTrue(prefs.saveCustomGiphyKey("  giphy-secret  "))
+        assertEquals("klipy-secret", backing[GifPreferences.KEY_KLIPY])
+        assertEquals("giphy-secret", backing[GifPreferences.KEY_GIPHY])
+
+        shouldSucceed = false
+        assertFalse(prefs.saveCustomKlipyKey(null))
+        assertFalse(prefs.saveCustomGiphyKey("   "))
+        assertEquals("klipy-secret", backing[GifPreferences.KEY_KLIPY])
+        assertEquals("giphy-secret", backing[GifPreferences.KEY_GIPHY])
+
+        shouldSucceed = true
+        assertTrue(prefs.saveCustomKlipyKey(null))
+        assertTrue(prefs.saveCustomGiphyKey("   "))
+        assertNull(backing[GifPreferences.KEY_KLIPY])
+        assertNull(backing[GifPreferences.KEY_GIPHY])
+    }
+
     @Test fun gifDownloadAllowsLoopbackOnlyInTestsAndEnforcesSizeLimit() {
         LoopbackServer { 200 to "GIF89a" }.use { server ->
             val url = server.baseUrl + "/media.gif"
@@ -436,6 +476,7 @@ class GifProviderTest {
             "https://foo..giphy.com/gifs/a",
             "https://evil.com\\.giphy.com/gifs/a",
             "https://evil.com\\@giphy.com/gifs/a",
+            "https://giphy.com\r\nX-Test: 1/gifs/a",
         )
         for (bad in maliciousUrls) {
             assertFalse("Expected isTrustedShareUrl to reject $bad", GifUrlValidator.isTrustedShareUrl(bad, giphyHosts))
@@ -489,5 +530,6 @@ class GifProviderTest {
         assertTrue(GifCache.allowedMediaUrl(URL(validWithPort), allowLoopbackHttp = false))
         assertTrue(GifCache.allowedMediaUrl(URL(validWithPipeQuery), allowLoopbackHttp = false))
         assertTrue(GifCache.allowedMediaUrl(URL(validLoopback), allowLoopbackHttp = true))
+        assertTrue(GifCache.allowedMediaUrl(URL(validLoopback), allowLoopbackHttp = true, rawUrl = validLoopback))
     }
 }

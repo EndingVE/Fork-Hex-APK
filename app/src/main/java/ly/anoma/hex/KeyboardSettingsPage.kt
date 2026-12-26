@@ -10,9 +10,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
@@ -32,6 +35,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -147,7 +151,7 @@ internal fun KeyboardPage(
     val emojiSummary = stringResource(
         R.string.flagship_summary_emoji_cols,
         emojiPack.displayLabel(context),
-        emojiCols,
+        pluralStringResource(R.plurals.flagship_cols_pill, emojiCols, emojiCols),
         emojiSizeSp.toInt(),
     )
     val sensorySummary = formatSensorySummary(
@@ -300,34 +304,44 @@ internal fun KeyboardPage(
                             Label(item.label, size = 13, muted = true)
                             Label(item.value, size = 14, lines = 1)
                         }
-                        Label(
-                            stringResource(R.string.common_delete),
-                            modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                        Box(
+                            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable(role = Role.Button) {
                                     quickModel.removeQuickData(item.value)
                                     quickModel.flushAsync()
                                     typing.quickDataChangedAt = System.currentTimeMillis()
                                     onQuickEntriesChange(quickModel.quickData())
                                 }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            size = 13,
-                            weight = FontWeight.Medium,
-                        )
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Label(
+                                stringResource(R.string.common_delete),
+                                size = 13,
+                                weight = FontWeight.Medium,
+                            )
+                        }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for (preset in presets) {
                         val selected = quickLabel == preset
-                        Label(
-                            preset,
-                            modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                        Box(
+                            Modifier.heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(colorResource(if (selected) R.color.ink else R.color.modifier))
-                                .clickable(role = Role.Button) { onQuickLabelChange(preset) }
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                            size = 12,
-                            inverted = selected,
-                            weight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                        )
+                                .selectable(selected = selected, role = Role.RadioButton) { onQuickLabelChange(preset) }
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Label(
+                                preset,
+                                size = 12,
+                                inverted = selected,
+                                weight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                            )
+                        }
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -412,7 +426,9 @@ internal fun KeyboardPage(
         rules to pending
     }
     val learningSummary = if (counts.first > 0 || counts.second > 0) {
-        stringResource(R.string.keyboard_learning_summary_counts, counts.first, counts.second)
+        val rulesLabel = pluralStringResource(R.plurals.keyboard_learning_rules_count, counts.first, counts.first)
+        val pendingLabel = pluralStringResource(R.plurals.keyboard_learning_pending_count, counts.second, counts.second)
+        stringResource(R.string.keyboard_learning_summary_pair, rulesLabel, pendingLabel)
     } else {
         stringResource(R.string.keyboard_learning_summary_default)
     }
@@ -424,6 +440,10 @@ internal fun KeyboardPage(
     val giphyStatus = gifKeyStatus(hasCustomGiphyKey, hasEffectiveGiphyKey)
     val latestKlipyDraft by rememberUpdatedState(klipyKeyDraft)
     val latestGiphyDraft by rememberUpdatedState(giphyKeyDraft)
+    var klipySaving by remember { mutableStateOf(false) }
+    var klipySaveFailed by remember { mutableStateOf(false) }
+    var giphySaving by remember { mutableStateOf(false) }
+    var giphySaveFailed by remember { mutableStateOf(false) }
     Card {
         Entry(
             stringResource(R.string.keyboard_gif_search_title),
@@ -441,23 +461,48 @@ internal fun KeyboardPage(
                     status = klipyStatus,
                     hasCustom = hasCustomKlipyKey,
                     draft = klipyKeyDraft,
-                    onDraftChange = { onKlipyKeyDraftChange(it.replace("\n", "").replace("\r", "")) },
+                    saving = klipySaving,
+                    saveFailed = klipySaveFailed,
+                    onDraftChange = {
+                        klipySaveFailed = false
+                        onKlipyKeyDraftChange(it.replace("\n", "").replace("\r", ""))
+                    },
                     placeholder = stringResource(
                         if (hasCustomKlipyKey) R.string.keyboard_gif_klipy_hint_replace
                         else R.string.keyboard_gif_klipy_hint_optional,
                     ),
                     onSave = {
                         val draft = klipyKeyDraft
+                        klipySaving = true
+                        klipySaveFailed = false
                         scope.launch {
-                            withContext(Dispatchers.IO) { gifPreferences.customKlipyKey = draft }
-                            if (latestKlipyDraft == draft) onKlipyKeyDraftChange("")
+                            try {
+                                val saved = withContext(Dispatchers.IO) { gifPreferences.saveCustomKlipyKey(draft) }
+                                if (saved) {
+                                    if (latestKlipyDraft == draft) onKlipyKeyDraftChange("")
+                                } else {
+                                    klipySaveFailed = true
+                                }
+                            } finally {
+                                klipySaving = false
+                            }
                         }
                     },
                     onClear = {
                         val draftBeforeClear = klipyKeyDraft
+                        klipySaving = true
+                        klipySaveFailed = false
                         scope.launch {
-                            withContext(Dispatchers.IO) { gifPreferences.customKlipyKey = null }
-                            if (latestKlipyDraft == draftBeforeClear) onKlipyKeyDraftChange("")
+                            try {
+                                val cleared = withContext(Dispatchers.IO) { gifPreferences.saveCustomKlipyKey(null) }
+                                if (cleared) {
+                                    if (latestKlipyDraft == draftBeforeClear) onKlipyKeyDraftChange("")
+                                } else {
+                                    klipySaveFailed = true
+                                }
+                            } finally {
+                                klipySaving = false
+                            }
                         }
                     },
                 )
@@ -467,23 +512,48 @@ internal fun KeyboardPage(
                     status = giphyStatus,
                     hasCustom = hasCustomGiphyKey,
                     draft = giphyKeyDraft,
-                    onDraftChange = { onGiphyKeyDraftChange(it.replace("\n", "").replace("\r", "")) },
+                    saving = giphySaving,
+                    saveFailed = giphySaveFailed,
+                    onDraftChange = {
+                        giphySaveFailed = false
+                        onGiphyKeyDraftChange(it.replace("\n", "").replace("\r", ""))
+                    },
                     placeholder = stringResource(
                         if (hasCustomGiphyKey) R.string.keyboard_gif_giphy_hint_replace
                         else R.string.keyboard_gif_giphy_hint_optional,
                     ),
                     onSave = {
                         val draft = giphyKeyDraft
+                        giphySaving = true
+                        giphySaveFailed = false
                         scope.launch {
-                            withContext(Dispatchers.IO) { gifPreferences.customGiphyKey = draft }
-                            if (latestGiphyDraft == draft) onGiphyKeyDraftChange("")
+                            try {
+                                val saved = withContext(Dispatchers.IO) { gifPreferences.saveCustomGiphyKey(draft) }
+                                if (saved) {
+                                    if (latestGiphyDraft == draft) onGiphyKeyDraftChange("")
+                                } else {
+                                    giphySaveFailed = true
+                                }
+                            } finally {
+                                giphySaving = false
+                            }
                         }
                     },
                     onClear = {
                         val draftBeforeClear = giphyKeyDraft
+                        giphySaving = true
+                        giphySaveFailed = false
                         scope.launch {
-                            withContext(Dispatchers.IO) { gifPreferences.customGiphyKey = null }
-                            if (latestGiphyDraft == draftBeforeClear) onGiphyKeyDraftChange("")
+                            try {
+                                val cleared = withContext(Dispatchers.IO) { gifPreferences.saveCustomGiphyKey(null) }
+                                if (cleared) {
+                                    if (latestGiphyDraft == draftBeforeClear) onGiphyKeyDraftChange("")
+                                } else {
+                                    giphySaveFailed = true
+                                }
+                            } finally {
+                                giphySaving = false
+                            }
                         }
                     },
                 )
@@ -533,6 +603,8 @@ private fun GifProviderKeyEditor(
     status: String,
     hasCustom: Boolean,
     draft: String,
+    saving: Boolean,
+    saveFailed: Boolean,
     onDraftChange: (String) -> Unit,
     placeholder: String,
     onSave: () -> Unit,
@@ -552,8 +624,8 @@ private fun GifProviderKeyEditor(
             visualTransformation = PasswordVisualTransformation(),
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val canSave = draft.isNotBlank()
-            val canClear = hasCustom || draft.isNotEmpty()
+            val canSave = !saving && draft.isNotBlank()
+            val canClear = !saving && (hasCustom || draft.isNotEmpty())
             ActionButton(
                 stringResource(R.string.common_save),
                 modifier = Modifier.weight(1f),
@@ -570,6 +642,14 @@ private fun GifProviderKeyEditor(
                 height = 48.dp,
                 fontSize = 14,
                 onClick = onClear,
+            )
+        }
+        if (saveFailed) {
+            Label(
+                stringResource(R.string.keyboard_gif_key_save_failed),
+                size = 13,
+                muted = true,
+                lines = 2,
             )
         }
     }

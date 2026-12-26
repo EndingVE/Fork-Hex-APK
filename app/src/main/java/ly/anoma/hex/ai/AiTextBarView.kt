@@ -25,6 +25,8 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.graphics.toColorInt
+import androidx.core.view.isNotEmpty
 import ly.anoma.hex.R
 import ly.anoma.hex.keyboard.KeyStyle
 import ly.anoma.hex.keyboard.KeyboardLook
@@ -189,7 +191,7 @@ internal class AiTextBarView(
             state == currentState &&
             liveMode == currentLiveMode &&
             targetLanguage == currentTargetLanguage &&
-            chipRow.childCount > 0
+            chipRow.isNotEmpty()
         ) {
             return
         }
@@ -335,7 +337,7 @@ internal class AiTextBarView(
             return "${localizedActionLabel(state.action)}\u2026"
         }
         val wordCount = partial.split(WHITESPACE).count { it.isNotEmpty() }
-        val header = context.getString(R.string.ai_bar_writing_words, wordCount)
+        val header = context.resources.getQuantityString(R.plurals.ai_bar_writing_words, wordCount, wordCount)
         val singleLine = partial.replace('\n', ' ')
         val tail = if (singleLine.length > MAX_STREAM_TAIL_CHARS) {
             "\u2026" + singleLine.takeLast(MAX_STREAM_TAIL_CHARS)
@@ -627,8 +629,8 @@ internal class AiTextBarView(
         const val ADDED_BG_ALPHA = 0x28
         const val MAX_STREAM_TAIL_CHARS = 36
         const val MAX_DIFF_TOKENS = 64
-        val REMOVED_COLOR_DARK = Color.parseColor("#E08A8A")
-        val REMOVED_COLOR_LIGHT = Color.parseColor("#B54747")
+        val REMOVED_COLOR_DARK = "#E08A8A".toColorInt()
+        val REMOVED_COLOR_LIGHT = "#B54747".toColorInt()
         val WHITESPACE = Regex("\\s+")
 
         val IDLE_ACTIONS = listOf(

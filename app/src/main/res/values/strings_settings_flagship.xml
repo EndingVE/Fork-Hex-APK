@@ -3,8 +3,11 @@
     <string name="flagship_entry_emojis_title">Emojis &amp; Packs</string>
     <string name="flagship_entry_sensory_title">Sensory &amp; Layout</string>
     <string name="flagship_summary_number_row">Row 1–0</string>
-    <string name="flagship_summary_emoji_cols">%1$s · %2$d cols · %3$d sp</string>
-    <string name="flagship_cols_pill">%1$d cols</string>
+    <string name="flagship_summary_emoji_cols">%1$s · %2$s · %3$d sp</string>
+    <plurals name="flagship_cols_pill">
+        <item quantity="one">%1$d col</item>
+        <item quantity="other">%1$d cols</item>
+    </plurals>
     <string name="flagship_sp_pill">%1$d sp</string>
 
     <!-- Snippets (;shortcuts) -->
@@ -26,7 +29,10 @@
     <string name="flagship_clipboard_clear_recents">Clear recents</string>
     <string name="flagship_clipboard_clear_pinned">Clear pinned</string>
     <string name="flagship_clipboard_confirm_pinned_title">Clear all pinned clips?</string>
-    <string name="flagship_clipboard_confirm_pinned_body">This will delete all %1$d saved clips on this device.</string>
+    <plurals name="flagship_clipboard_confirm_pinned_body">
+        <item quantity="one">This will delete %1$d saved clip on this device.</item>
+        <item quantity="other">This will delete all %1$d saved clips on this device.</item>
+    </plurals>
     <string name="flagship_clipboard_cancel">Cancel</string>
     <string name="flagship_clipboard_recents_cleared">Recents cleared</string>
     <string name="flagship_clipboard_pinned_cleared">Pinned clips cleared</string>
@@ -63,7 +69,7 @@
     <string name="emoji_pack_system_license">System</string>
     <string name="emoji_pack_tossface_subtitle">Clean iOS-like style · 6 MB</string>
     <string name="emoji_pack_fluent_subtitle">Microsoft Fluent · 88 MB</string>
-    <string name="emoji_pack_noto_subtitle">Google COLRv1 · 25 MB</string>
+    <string name="emoji_pack_noto_subtitle" tools:ignore="Typos">Google COLRv1 · 25 MB</string>
     <string name="emoji_pack_twemoji_subtitle">Lightweight &amp; crisp · 1.5 MB</string>
     <string name="emoji_pack_custom_label">Custom .ttf font</string>
     <string name="emoji_pack_custom_subtitle">Import AppleColorEmoji or another .ttf</string>
@@ -207,7 +213,10 @@
     <string name="learning_backup_working">Working…</string>
     <string name="learning_backup_export_ok">Backup exported (%1$d KB)</string>
     <string name="learning_backup_export_failed">Export failed: %1$s</string>
-    <string name="learning_backup_import_ok">Imported %1$d entries</string>
+    <plurals name="learning_backup_import_ok">
+        <item quantity="one">Imported %1$d entry</item>
+        <item quantity="other">Imported %1$d entries</item>
+    </plurals>
     <string name="learning_backup_import_failed">Import failed: %1$s</string>
     <string name="learning_backup_file_too_large">Backup file exceeds the 2 MB limit</string>
     <string name="learning_backup_err_open_dest">Could not open destination file</string>
@@ -228,4 +237,5 @@
     <string name="dictation_vad_detail">Automatically finish dictation after continuous silence</string>
     <string name="dictation_vad_off">Off</string>
     <string name="dictation_vad_seconds">%1$d s</string>
+    <string name="keyboard_gif_key_save_failed">Could not save key in Android Keystore. Unlock the device and try again.</string>
 </resources>

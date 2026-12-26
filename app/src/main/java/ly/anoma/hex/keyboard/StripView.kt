@@ -19,6 +19,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.core.view.isVisible
 import ly.anoma.hex.R
 import ly.anoma.hex.ai.LiveTranslateMode
 import ly.anoma.hex.emoji.EmojiFontStore
@@ -586,11 +587,11 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         when {
             undo != null -> {
                 actionChip.visibility = VISIBLE
-                actionChip.text = if (undo.wordCount > 1) {
-                    context.getString(R.string.strip_undo_words, undo.wordCount)
-                } else {
-                    context.getString(R.string.strip_undo_word)
-                }
+                actionChip.text = context.resources.getQuantityString(
+                    R.plurals.strip_undo_words,
+                    undo.wordCount,
+                    undo.wordCount,
+                )
                 actionChip.setOnClickListener { ime.engine.undoLast() }
             }
             rescue != null -> {
@@ -648,7 +649,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     /** Shows [phase]'s strip. The caller has already closed the menu if dictation is running. */
     fun status(phase: SpeechPhase, hint: String, menuVisible: Boolean) {
         this.hint = hint
-        val wasIdle = idleRow.visibility == VISIBLE
+        val wasIdle = idleRow.isVisible
         idle = phase == SpeechPhase.Idle
         val processing = phase == SpeechPhase.Transcribing || phase == SpeechPhase.Structuring
         if (!menuVisible) { statusText.isClickable = false; menuKey.text = context.getString(R.string.keyboard_menu_open); statusText.text = hint }

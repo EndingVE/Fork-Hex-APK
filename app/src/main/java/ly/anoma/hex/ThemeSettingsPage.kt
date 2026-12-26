@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -67,6 +68,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -225,14 +227,19 @@ internal fun ThemePage(
                         )
                     }
                     if (customKeyStyle != null) {
-                        Label(
-                            stringResource(R.string.common_reset),
-                            modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                        Box(
+                            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable(role = Role.Button) { typing.theme.setKeyStyle(themeChoice, null) }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            size = 13,
-                            weight = FontWeight.Medium,
-                        )
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Label(
+                                stringResource(R.string.common_reset),
+                                size = 13,
+                                weight = FontWeight.Medium,
+                            )
+                        }
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -661,7 +668,8 @@ private fun ThemeColorCard(
                 listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)
             }
             val hueDesc = stringResource(R.string.theme_hue_slider_desc)
-            val hueState = stringResource(R.string.theme_hue_slider_state, hsv[0].toInt())
+            val hueDeg = hsv[0].toInt()
+            val hueState = pluralStringResource(R.plurals.theme_hue_slider_state, hueDeg, hueDeg)
             Box(
                 Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     .semantics {

@@ -162,7 +162,11 @@ internal fun LearningPage(
             }
             if (outcome.ok) {
                 learningRevision++
-                backupStatus = context.getString(R.string.learning_backup_import_ok, outcome.importedCount)
+                backupStatus = context.resources.getQuantityString(
+                    R.plurals.learning_backup_import_ok,
+                    outcome.importedCount,
+                    outcome.importedCount,
+                )
             } else {
                 backupStatus = context.getString(
                     R.string.learning_backup_import_failed,
@@ -272,11 +276,11 @@ internal fun LearningPage(
                             styleFlush.dirty = false
                             styleDraft = learned.styleProfile()
                             learningRevision++
-                            if (status.rulesApplied == 1) {
-                                context.getString(R.string.learning_consolidated_one)
-                            } else {
-                                context.getString(R.string.learning_consolidated_other, status.rulesApplied)
-                            }
+                            context.resources.getQuantityString(
+                                R.plurals.learning_consolidated,
+                                status.rulesApplied,
+                                status.rulesApplied,
+                            )
                         }
                         is ConsolidationStatus.Skipped -> when (status.code) {
                             ConsolidationSkipReason.AlreadyRunning ->
@@ -320,9 +324,9 @@ internal fun LearningPage(
                     Label(stringResource(R.string.learning_style_detail), size = 13, muted = true)
                 }
                 if (styleDraft.isNotEmpty()) {
-                    Label(
-                        stringResource(R.string.common_clear),
-                        modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
+                    Box(
+                        Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable(role = Role.Button) {
                                 styleFlush.dirty = false
                                 styleDraft = ""
@@ -330,10 +334,15 @@ internal fun LearningPage(
                                 learned.flushAsync()
                                 learningRevision++
                             }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        size = 13,
-                        weight = FontWeight.Medium,
-                    )
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Label(
+                            stringResource(R.string.common_clear),
+                            size = 13,
+                            weight = FontWeight.Medium,
+                        )
+                    }
                 }
             }
             InputBox(

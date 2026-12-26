@@ -72,8 +72,10 @@
     <string name="page_licences">Open-source licences</string>
 
     <!-- Settings Home -->
-    <string name="home_setup_pending_one">Finish setup · %1$d step</string>
-    <string name="home_setup_pending_other">Finish setup · %1$d steps</string>
+    <plurals name="home_setup_pending">
+        <item quantity="one">Finish setup · %1$d step</item>
+        <item quantity="other">Finish setup · %1$d steps</item>
+    </plurals>
     <string name="home_dictate">Dictate</string>
     <string name="home_transcribing">Transcribing…</string>
     <string name="home_structuring">Structuring…</string>
@@ -137,7 +139,10 @@
     <string name="ai_preset_prompt_label">AI Prompt</string>
     <string name="ai_preset_prompt_summary">Clear goals, bullets and specs for AI</string>
     <string name="ai_custom_instructions_title">Custom instructions (optional)</string>
-    <string name="ai_custom_instructions_detail">Max %1$d characters</string>
+    <plurals name="ai_custom_instructions_detail">
+        <item quantity="one">Max %1$d character</item>
+        <item quantity="other">Max %1$d characters</item>
+    </plurals>
     <string name="ai_custom_instructions_hint">e.g. concise Spanish, direct tone</string>
     <string name="ai_api_key_title">OpenCode Go API key</string>
     <string name="ai_api_key_saved">Saved encrypted (%1$s)</string>
@@ -175,7 +180,15 @@
     <string name="keyboard_quick_data_preset_email">Email</string>
     <string name="keyboard_quick_data_preset_account">Account</string>
     <string name="keyboard_quick_data_preset_phone">Phone</string>
-    <string name="keyboard_learning_summary_counts">%1$d rules · %2$d pending</string>
+    <plurals name="keyboard_learning_rules_count">
+        <item quantity="one">%1$d rule</item>
+        <item quantity="other">%1$d rules</item>
+    </plurals>
+    <plurals name="keyboard_learning_pending_count">
+        <item quantity="one">%1$d pending</item>
+        <item quantity="other">%1$d pending</item>
+    </plurals>
+    <string name="keyboard_learning_summary_pair">%1$s · %2$s</string>
     <string name="keyboard_learning_summary_default">On-device rules &amp; style</string>
     <string name="keyboard_gif_search_title">GIF search (KLIPY / GIPHY)</string>
     <string name="keyboard_gif_search_summary">KLIPY: %1$s · GIPHY: %2$s</string>
@@ -222,7 +235,10 @@
     <string name="theme_sv_picker_desc">Saturation and brightness picker</string>
     <string name="theme_sv_picker_state">Saturation %1$d%%, brightness %2$d%%, %3$s</string>
     <string name="theme_hue_slider_desc">Hue</string>
-    <string name="theme_hue_slider_state">%1$d degrees</string>
+    <plurals name="theme_hue_slider_state">
+        <item quantity="one">%1$d degree</item>
+        <item quantity="other">%1$d degrees</item>
+    </plurals>
     <string name="theme_swatch_white">White</string>
     <string name="theme_swatch_gray">Gray</string>
     <string name="theme_swatch_charcoal">Charcoal</string>
@@ -253,8 +269,10 @@
     <string name="learning_consolidation_detail_missing_key">Save an OpenCode Go API key in Dictation › AI structuring first</string>
     <string name="learning_consolidate_now">Consolidate now</string>
     <string name="learning_consolidating">Consolidating…</string>
-    <string name="learning_consolidated_one">Consolidated 1 rule</string>
-    <string name="learning_consolidated_other">Consolidated %1$d rules</string>
+    <plurals name="learning_consolidated">
+        <item quantity="one">Consolidated %1$d rule</item>
+        <item quantity="other">Consolidated %1$d rules</item>
+    </plurals>
     <string name="learning_style_title">Style profile</string>
     <string name="learning_style_detail">Applied to AI dictation structuring (max 320 chars)</string>
     <string name="learning_style_hint">e.g. Concise Spanish, lowercase greetings, no exclamation marks…</string>

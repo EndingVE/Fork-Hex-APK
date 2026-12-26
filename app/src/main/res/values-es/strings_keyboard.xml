@@ -140,10 +140,14 @@
     <string name="ai_bar_err_network">Sin conexión</string>
 
     <!-- Wave C1 tira, post-dictado, instrucción IA y ergonomía -->
-    <string name="strip_undo_words">Deshacer (%1$d palabras)</string>
-    <string name="strip_undo_word">Deshacer (1 palabra)</string>
-    <string name="strip_delete_slide">Borrar: %1$d palabras</string>
-    <string name="strip_delete_slide_one">Borrar: 1 palabra</string>
+    <plurals name="strip_undo_words">
+        <item quantity="one">Deshacer (%1$d palabra)</item>
+        <item quantity="other">Deshacer (%1$d palabras)</item>
+    </plurals>
+    <plurals name="strip_delete_slide">
+        <item quantity="one">Borrar: %1$d palabra</item>
+        <item quantity="other">Borrar: %1$d palabras</item>
+    </plurals>
     <string name="strip_cursor_mode">‹ Cursor ›</string>
     <string name="strip_reinsert_dictation">Reinsertar</string>
     <string name="strip_post_original">Original</string>

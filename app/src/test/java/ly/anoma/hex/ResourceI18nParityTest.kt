@@ -79,4 +79,80 @@ class ResourceI18nParityTest {
         }
         assertEquals("Placeholder mismatches between values and values-es", emptyList<String>(), placeholderMismatches)
     }
+
+    private fun parsePlurals(dir: File, localeLabel: String): Map<String, Map<String, String>> {
+        val files = dir.listFiles { file ->
+            file.isFile && file.name.startsWith("strings") && file.name.endsWith(".xml")
+        }?.sortedBy { it.name }.orEmpty()
+        assertTrue("Expected strings*.xml files in ${dir.path}", files.isNotEmpty())
+
+        val factory = DocumentBuilderFactory.newInstance()
+        val allSeen = HashSet<String>()
+        val result = LinkedHashMap<String, Map<String, String>>()
+        val duplicates = ArrayList<String>()
+        val duplicateQuantities = ArrayList<String>()
+
+        for (file in files) {
+            val doc = factory.newDocumentBuilder().parse(file)
+            val nodes = doc.getElementsByTagName("plurals")
+            for (i in 0 until nodes.length) {
+                val el = nodes.item(i) as? Element ?: continue
+                val name = el.getAttribute("name")
+                if (name.isBlank()) continue
+                if (!allSeen.add(name)) {
+                    duplicates.add("$localeLabel:${file.name}:$name")
+                    continue
+                }
+                if (el.getAttribute("translatable").equals("false", ignoreCase = true)) continue
+                val items = el.getElementsByTagName("item")
+                val quantities = LinkedHashMap<String, String>()
+                for (j in 0 until items.length) {
+                    val item = items.item(j) as? Element ?: continue
+                    val qty = item.getAttribute("quantity")
+                    if (qty.isBlank()) continue
+                    if (quantities.containsKey(qty)) {
+                        duplicateQuantities.add("$localeLabel:${file.name}:$name:$qty")
+                        continue
+                    }
+                    quantities[qty] = item.textContent.orEmpty()
+                }
+                result[name] = quantities
+            }
+        }
+        assertTrue("Duplicate <plurals> keys found: $duplicates", duplicates.isEmpty())
+        assertTrue("Duplicate <plurals> quantities found: $duplicateQuantities", duplicateQuantities.isEmpty())
+        return result
+    }
+
+    @Test
+    fun englishAndSpanishPluralsHaveExactKeyQuantityAndPlaceholderParity() {
+        val resDir = resolveResDir()
+        val en = parsePlurals(File(resDir, "values"), "values")
+        val es = parsePlurals(File(resDir, "values-es"), "values-es")
+
+        val missingInEs = en.keys - es.keys
+        val extraInEs = es.keys - en.keys
+        assertTrue("Plurals missing in values-es: $missingInEs", missingInEs.isEmpty())
+        assertTrue("Extra plurals in values-es not in values: $extraInEs", extraInEs.isEmpty())
+
+        val quantityMismatches = ArrayList<String>()
+        val placeholderMismatches = ArrayList<String>()
+        for ((key, enQuantities) in en) {
+            val esQuantities = es.getValue(key)
+            if (enQuantities.keys != esQuantities.keys) {
+                quantityMismatches.add("$key: en=${enQuantities.keys} es=${esQuantities.keys}")
+                continue
+            }
+            for ((qty, enVal) in enQuantities) {
+                val esVal = esQuantities.getValue(qty)
+                val enPh = extractPlaceholders(enVal)
+                val esPh = extractPlaceholders(esVal)
+                if (enPh != esPh) {
+                    placeholderMismatches.add("$key[$qty]: en=$enPh es=$esPh")
+                }
+            }
+        }
+        assertEquals("Plural quantity mismatches between values and values-es", emptyList<String>(), quantityMismatches)
+        assertEquals("Plural placeholder mismatches between values and values-es", emptyList<String>(), placeholderMismatches)
+    }
 }
