@@ -7,15 +7,16 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.MessageQueue
 import android.os.SystemClock
 import android.provider.UserDictionary
 import android.view.View
+import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import androidx.core.view.WindowInsetsControllerCompat
 import java.io.File
 import java.util.concurrent.Executors
 import ly.anoma.hex.R
@@ -198,7 +199,10 @@ class HexKeyboard : InputMethodService() {
         }.getOrNull()
         if (sig != null && sig == lastObservedClipSignature) return
         lastObservedClipSignature = sig
-        clipboardStore.observePrimaryClip(clip, this)
+        try {
+            clipboardStore.observePrimaryClip(clip, this)
+        } catch (_: RuntimeException) {
+        }
     }
     internal val previewAllowed get() = !engine.secure
 
@@ -265,7 +269,11 @@ class HexKeyboard : InputMethodService() {
     /** The navigation bar under the keys follows the theme, so a picture or a flat colour runs to the screen's edge. */
     private fun chrome(look: KeyboardLook) {
         val w = window?.window ?: return
-        WindowInsetsControllerCompat(w, w.decorView).isAppearanceLightNavigationBars = !look.lightGlyphs
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            @Suppress("DEPRECATION")
+            w.navigationBarColor = look.navigationBar
+        }
+        applyNavigationBarAppearance(w.insetsController, look.lightGlyphs)
     }
 
     /** Settings changed the theme: update colours/blur in place when geometry stays the same. */
@@ -657,6 +665,11 @@ class HexKeyboard : InputMethodService() {
         }
     }
 
+    override fun onWindowShown() {
+        super.onWindowShown()
+        view?.look?.let(::chrome)
+    }
+
     override fun onWindowHidden() {
         pendingDictation = null
         leaveEditor()
@@ -721,6 +734,21 @@ class HexKeyboard : InputMethodService() {
 
     internal companion object {
         private const val PENDING_DICTATION_TTL_MS = 60_000L
+
+        internal fun navBarAppearanceFlags(lightGlyphs: Boolean): Int =
+            if (lightGlyphs) 0 else WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+
+        internal fun applyNavigationBarAppearance(
+            controller: WindowInsetsController?,
+            lightGlyphs: Boolean,
+        ): Boolean {
+            val c = controller ?: return false
+            c.setSystemBarsAppearance(
+                navBarAppearanceFlags(lightGlyphs),
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+            )
+            return true
+        }
 
         internal fun resolvePrewarmModelOrNull(
             selected: SpeechModel?,

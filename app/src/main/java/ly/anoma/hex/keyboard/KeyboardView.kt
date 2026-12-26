@@ -692,6 +692,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        ime.updateChrome(look)
         loadTransparentImageIfNeeded()
         applyBackgroundBlur()
         requestApplyInsets()

@@ -77,7 +77,7 @@ internal class KeyboardEngine(
     private val clipboardText: () -> String? = { null },
     private val wallClock: () -> Long = { System.currentTimeMillis() },
 ) {
-    private companion object {
+    internal companion object {
         /** The fix and the decoder's readings wait for this pause in typing: working them out costs a
          * search (2 ms median, 16 ms p95 per letter on the API 31 emulator), which shouldn't delay keys. */
         const val CHIP_PAUSE_MS = 100L
@@ -86,6 +86,22 @@ internal class KeyboardEngine(
         const val OPENING_MARKS = "¿¡«—–\u201C\u2018\"(["
         const val DELETE_SLIDE_TAIL_LEN = 32
         val KNOWN_ABBREVIATIONS = listOf("p. ej.", "e.g.", "i.e.", "sra.", "etc.", "dr.", "sr.", "vs.")
+
+        internal sealed interface AutofillHintsRead {
+            data object Absent : AutofillHintsRead
+            data class Present(val hints: Array<String>) : AutofillHintsRead
+            data object Unreadable : AutofillHintsRead
+        }
+
+        internal fun readAutofillHints(attribute: EditorInfo): AutofillHintsRead {
+            val extras = attribute.extras ?: return AutofillHintsRead.Absent
+            return try {
+                val hints = extras.getStringArray("autofillHints")
+                if (hints == null) AutofillHintsRead.Absent else AutofillHintsRead.Present(hints)
+            } catch (_: RuntimeException) {
+                AutofillHintsRead.Unreadable
+            }
+        }
     }
     private data class DeleteSlideAnchor(val selStartAfterDelete: Int, val beforeTail: String)
     private var pendingChip: Runnable? = null
@@ -184,7 +200,7 @@ internal class KeyboardEngine(
         }
     val flowAllowed get() = searchTarget == null && ordinaryField && !symbols && pad == null && feedback.glideTyping && !secure
 
-    fun startInput(attribute: EditorInfo, autofillHints: Array<String>? = attribute.extras?.getStringArray("autofillHints")) {
+    fun startInput(attribute: EditorInfo, autofillHints: Array<String>? = null) {
         if (canLearnPersonal) editObserver?.onExternalClearOrLeave()
         cancelPendingSnapshot()
         editObserver?.reset()
@@ -202,8 +218,16 @@ internal class KeyboardEngine(
             else -> false
         }
         noPersonalizedLearning = (attribute.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
-        sensitiveEditor = LearnedModel.isSensitiveEditor(attribute) ||
-            LearnedModel.hasSensitiveAutofillHints(autofillHints)
+        val hintsRead = if (autofillHints != null) {
+            AutofillHintsRead.Present(autofillHints)
+        } else {
+            readAutofillHints(attribute)
+        }
+        sensitiveEditor = LearnedModel.isSensitiveEditor(attribute) || when (hintsRead) {
+            AutofillHintsRead.Absent -> false
+            AutofillHintsRead.Unreadable -> true
+            is AutofillHintsRead.Present -> LearnedModel.hasSensitiveAutofillHints(hintsRead.hints)
+        }
         editorContext = EditorContextClassifier.classify(attribute)
         emailField = kind == InputType.TYPE_CLASS_TEXT && !secure &&
             variation in setOf(InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS)

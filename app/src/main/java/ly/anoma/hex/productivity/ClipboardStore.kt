@@ -531,17 +531,20 @@ internal class ClipboardStore(
             return decoded.trim()
         }
 
+        internal fun readSensitiveExtraSafely(description: ClipDescription): Boolean = try {
+            val extras = description.extras ?: return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false)
+            } else {
+                extras.getBoolean(EXTRA_IS_SENSITIVE_COMPAT, false)
+            }
+        } catch (_: RuntimeException) {
+            true
+        }
+
         fun isSensitiveClip(description: ClipDescription?, text: String): Boolean {
-            if (description != null) {
-                val extras = description.extras
-                if (extras != null) {
-                    val sensitiveExtra = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false)
-                    } else {
-                        extras.getBoolean(EXTRA_IS_SENSITIVE_COMPAT, false)
-                    }
-                    if (sensitiveExtra) return true
-                }
+            if (description != null && readSensitiveExtraSafely(description)) {
+                return true
             }
             if (text.isBlank() || text.length > MAX_CLIP_CHARS) return true
             if (EditorContextSanitizer.containsSensitive(text)) return true

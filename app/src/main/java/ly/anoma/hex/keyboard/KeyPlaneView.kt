@@ -75,6 +75,23 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private var pendingAccents: Runnable? = null
     private val plane = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val rowsHost = object : FrameLayout(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            measureChildWithMargins(rows, widthMeasureSpec, 0, heightMeasureSpec, 0)
+            val lp = rows.layoutParams as MarginLayoutParams
+            val w = resolveSize(
+                rows.measuredWidth + paddingLeft + paddingRight + lp.leftMargin + lp.rightMargin,
+                widthMeasureSpec,
+            )
+            val h = resolveSize(
+                rows.measuredHeight + paddingTop + paddingBottom + lp.topMargin + lp.bottomMargin,
+                heightMeasureSpec,
+            )
+            trail.measure(
+                MeasureSpec.makeMeasureSpec((w - paddingLeft - paddingRight).coerceAtLeast(0), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec((h - paddingTop - paddingBottom).coerceAtLeast(0), MeasureSpec.EXACTLY),
+            )
+            setMeasuredDimension(w, h)
+        }
         override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = handleFlowIntercept(ev) || super.onInterceptTouchEvent(ev)
         override fun onTouchEvent(event: MotionEvent): Boolean {
             if (handleFlowTouch(event)) {
@@ -560,8 +577,8 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         private fun cell() = (measuredWidth - 2 * side) / cells
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-            val w = ((side + 1.5f * cell() - gap / 2) - (side + gap / 2)).roundToInt()
-            val h = measuredHeight - top - under
+            val w = ((side + 1.5f * cell() - gap / 2) - (side + gap / 2)).roundToInt().coerceAtLeast(0)
+            val h = (measuredHeight - top - under).coerceAtLeast(0)
             val itemH = h / 4
             for (i in 0 until items.childCount) {
                 val child = items.getChildAt(i)
@@ -878,6 +895,23 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         val pitchX = kotlin.math.abs(c01.x - c00.x).takeIf { it > 0.0 } ?: k00.width.toDouble().coerceAtLeast(1.0)
         val pitchY = kotlin.math.abs(c10.y - c00.y).takeIf { it > 0.0 } ?: rowHeight.toDouble().coerceAtLeast(1.0)
         return KeyGrid(centres, pitchX, pitchY, spaceRect(), fit.key.toDouble()).also { grid = it }
+    }
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        measureChildWithMargins(plane, widthMeasureSpec, 0, heightMeasureSpec, 0)
+        val lp = plane.layoutParams as MarginLayoutParams
+        val w = resolveSize(
+            plane.measuredWidth + paddingLeft + paddingRight + lp.leftMargin + lp.rightMargin,
+            widthMeasureSpec,
+        )
+        val h = resolveSize(
+            plane.measuredHeight + paddingTop + paddingBottom + lp.topMargin + lp.bottomMargin,
+            heightMeasureSpec,
+        )
+        liquidGlass.measure(
+            MeasureSpec.makeMeasureSpec((w - paddingLeft - paddingRight).coerceAtLeast(0), MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec((h - paddingTop - paddingBottom).coerceAtLeast(0), MeasureSpec.EXACTLY),
+        )
+        setMeasuredDimension(w, h)
     }
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
