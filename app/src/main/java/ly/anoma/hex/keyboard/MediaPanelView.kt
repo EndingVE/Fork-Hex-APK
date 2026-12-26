@@ -14,8 +14,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.StateListDrawable
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
@@ -30,6 +30,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.FileProvider
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -274,7 +276,7 @@ internal class MediaPanelView(
         headerRow.addView(switcherScroller, LinearLayout.LayoutParams(0, -1, 1f))
 
         searchPill.apply {
-            setPadding(dp(10), dp(4), dp(6), dp(4))
+            setPadding(dp(10), dp(4), dp(2), dp(4))
             searchPillIcon.apply {
                 setImageResource(R.drawable.ic_action_search)
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -301,11 +303,11 @@ internal class MediaPanelView(
                 searchClearIcon.setImageResource(R.drawable.ic_cancel)
                 addView(searchClearIcon, LayoutParams(dp(16), dp(16), Gravity.CENTER))
             }
-            addView(searchClearBtn, LinearLayout.LayoutParams(dp(34), -1))
+            addView(searchClearBtn, LinearLayout.LayoutParams(dp(40), -1))
         }
         headerRow.addView(
             searchPill,
-            LinearLayout.LayoutParams(0, px(30f * fit.strip), 1f).apply { marginEnd = dp(4) },
+            LinearLayout.LayoutParams(0, -1, 1f).apply { marginEnd = dp(4) },
         )
 
         searchToggleBtn.apply {
@@ -567,11 +569,12 @@ internal class MediaPanelView(
         searchClearIcon.imageTintList = ColorStateList.valueOf(look.quiet)
         abcBtn.setTextColor(look.active)
         look.shadowed(abcBtn)
-        searchPill.background = GradientDrawable().apply {
+        val pillBg = GradientDrawable().apply {
             cornerRadius = px(15f).toFloat()
             setColor(look.panel)
             setStroke(maxOf(1, dp(1)), look.panelEdge)
         }
+        searchPill.background = InsetDrawable(pillBg, 0, dp(4), 0, dp(4))
         magnifierBubble.background = GradientDrawable().apply {
             cornerRadius = dp(14).toFloat()
             setColor(look.panel)
@@ -779,7 +782,7 @@ internal class MediaPanelView(
     private fun saveRecent(emoji: String) {
         if (!ime.engine.canLearnPersonal || emoji.isEmpty()) return
         val updated = (listOf(emoji) + loadRecents().filter { it != emoji }).take(MAX_RECENTS)
-        recentsPrefs.edit().putString(KEY_RECENTS, updated.joinToString("\n")).apply()
+        recentsPrefs.edit { putString(KEY_RECENTS, updated.joinToString("\n")) }
     }
 
     private fun dispatchEmojiItems(newItems: List<EmojiRowItem>) {
@@ -1383,7 +1386,7 @@ internal class MediaPanelView(
                 }
                 val trimmedUrl = item.shareUrl.trim()
                 val safeUrl = trimmedUrl.takeIf(::isSafeGifShareUrl)
-                val linkUri = safeUrl?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                val linkUri = safeUrl?.let { runCatching { it.toUri() }.getOrNull() }
                 val committed = uri != null && ime.engine.commitGif(uri, variant.mimeType, item.title, linkUri)
                 if (committed) {
                     if (searchOpen) setInlineSearch(false)

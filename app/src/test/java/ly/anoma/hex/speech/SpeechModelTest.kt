@@ -433,6 +433,59 @@ class SpeechModelTest {
         assertFalse(ModelStore.isAllowedUrl(URL("https://huggingface.co/model\t.bin")))
     }
 
+    @Test fun parseInitialAndResolveRedirectValidateRawStringsAndHosts() {
+        val base = ModelStore.parseAllowedInitialUrl("https://huggingface.co/repo/resolve/main/model.bin")
+        assertEquals("https://huggingface.co/repo/resolve/main/model.bin", base.toExternalForm())
+
+        assertEquals(
+            "https://huggingface.co/repo/resolve/main/other.bin",
+            ModelStore.resolveAllowedRedirect(base, "other.bin").toExternalForm(),
+        )
+        assertEquals(
+            "https://us.cdn.hf.co/blob/123",
+            ModelStore.resolveAllowedRedirect(base, "https://us.cdn.hf.co/blob/123").toExternalForm(),
+        )
+        assertEquals(
+            "https://cas-bridge.xethub.hf.co/xet/456",
+            ModelStore.resolveAllowedRedirect(base, "https://cas-bridge.xethub.hf.co/xet/456").toExternalForm(),
+        )
+
+        val invalidInitial = listOf(
+            "",
+            "   ",
+            " https://huggingface.co/model.bin",
+            "https://huggingface.co/model.bin ",
+            "https://huggingface.co/model.bin\r\nX-Inject: 1",
+            "https://huggingface.co/model\u0000.bin",
+            "https://huggingface.co/model\t.bin",
+            "http://huggingface.co/model.bin",
+            "https://evil.com/model.bin",
+            "//evil.com/x",
+        )
+        for (raw in invalidInitial) {
+            val failed = runCatching { ModelStore.parseAllowedInitialUrl(raw) }.isFailure
+            assertTrue("Expected parseAllowedInitialUrl to reject: ${raw.replace("\r", "\\r").replace("\n", "\\n")}", failed)
+        }
+
+        val invalidRedirects = listOf(
+            null,
+            "",
+            "   ",
+            " /next.bin",
+            "/next.bin ",
+            "/next.bin\r\nX-Inject: 1",
+            "/next\u0000.bin",
+            "/next\t.bin",
+            "//evil.com/x",
+            "http://huggingface.co/model.bin",
+            "https://evil.com/model.bin",
+        )
+        for (raw in invalidRedirects) {
+            val failed = runCatching { ModelStore.resolveAllowedRedirect(base, raw) }.isFailure
+            assertTrue("Expected resolveAllowedRedirect to reject: ${raw?.replace("\r", "\\r")?.replace("\n", "\\n")}", failed)
+        }
+    }
+
     @Test fun coldStartCacheReturnsNullAndBlocksPrewarmUntilRefreshed() {
         try {
             ModelStore.resetCacheForTest(null)

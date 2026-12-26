@@ -1,5 +1,6 @@
 package ly.anoma.hex.emoji
 
+import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -131,6 +132,66 @@ class EmojiFontStoreTest {
             EmojiFontStore.setDeletingForTest(EmojiPack.Twemoji, false)
         }
         assertTrue(EmojiFontStore.canStartDownload(EmojiPack.Twemoji))
+    }
+
+    @Test
+    fun parseInitialAndResolveRedirectValidateRawStringsAndHosts() {
+        val base = EmojiFontStore.parseAllowedInitialUrl("https://github.com/org/repo/releases/download/v1/font.ttf")
+        assertEquals("https://github.com/org/repo/releases/download/v1/font.ttf", base.toExternalForm())
+
+        assertTrue(EmojiFontStore.isAllowedUrl(URL("https://raw.githubusercontent.com/org/repo/sha/font.ttf")))
+        assertFalse(EmojiFontStore.isAllowedUrl(URL("http://github.com/org/repo/font.ttf")))
+        assertFalse(EmojiFontStore.isAllowedUrl(URL("https://user@github.com/org/repo/font.ttf")))
+        assertFalse(EmojiFontStore.isAllowedUrl(URL("https://github.com:8443/org/repo/font.ttf")))
+        assertFalse(EmojiFontStore.isAllowedUrl(URL("https://evil.com/font.ttf")))
+
+        assertEquals(
+            "https://github.com/org/repo/releases/download/v1/other.ttf",
+            EmojiFontStore.resolveAllowedRedirect(base, "other.ttf").toExternalForm(),
+        )
+        assertEquals(
+            "https://objects.githubusercontent.com/assets/font.ttf",
+            EmojiFontStore.resolveAllowedRedirect(base, "https://objects.githubusercontent.com/assets/font.ttf").toExternalForm(),
+        )
+        assertEquals(
+            "https://release-assets.githubusercontent.com/assets/font.ttf",
+            EmojiFontStore.resolveAllowedRedirect(base, "https://release-assets.githubusercontent.com/assets/font.ttf").toExternalForm(),
+        )
+
+        val invalidInitial = listOf(
+            "",
+            "   ",
+            " https://github.com/font.ttf",
+            "https://github.com/font.ttf ",
+            "https://github.com/font.ttf\r\nX-Inject: 1",
+            "https://github.com/font\u0000.ttf",
+            "https://github.com/font\t.ttf",
+            "http://github.com/font.ttf",
+            "https://evil.com/font.ttf",
+            "//evil.com/x",
+        )
+        for (raw in invalidInitial) {
+            val failed = runCatching { EmojiFontStore.parseAllowedInitialUrl(raw) }.isFailure
+            assertTrue("Expected parseAllowedInitialUrl to reject: ${raw.replace("\r", "\\r").replace("\n", "\\n")}", failed)
+        }
+
+        val invalidRedirects = listOf(
+            null,
+            "",
+            "   ",
+            " /next.ttf",
+            "/next.ttf ",
+            "/next.ttf\r\nX-Inject: 1",
+            "/next\u0000.ttf",
+            "/next\t.ttf",
+            "//evil.com/x",
+            "http://github.com/font.ttf",
+            "https://evil.com/font.ttf",
+        )
+        for (raw in invalidRedirects) {
+            val failed = runCatching { EmojiFontStore.resolveAllowedRedirect(base, raw) }.isFailure
+            assertTrue("Expected resolveAllowedRedirect to reject: ${raw?.replace("\r", "\\r")?.replace("\n", "\\n")}", failed)
+        }
     }
 
     private fun buildSfntHeader(sfntVersion: Int, tags: List<String>): ByteArray {

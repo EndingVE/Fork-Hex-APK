@@ -200,6 +200,25 @@ internal object ModelStore {
             (host == "huggingface.co" || host.endsWith(".cdn.hf.co") || host == "cas-bridge.xethub.hf.co")
     }
 
+    internal fun parseAllowedInitialUrl(initialUrl: String): URL {
+        check(initialUrl.isNotBlank())
+        check(initialUrl == initialUrl.trim())
+        check(initialUrl.none { it.code <= 0x1F || it.code == 0x7F })
+        val target = URL(initialUrl)
+        check(isAllowedUrl(target))
+        return target
+    }
+
+    internal fun resolveAllowedRedirect(base: URL, location: String?): URL {
+        val raw = checkNotNull(location)
+        check(raw.isNotBlank())
+        check(raw == raw.trim())
+        check(raw.none { it.code <= 0x1F || it.code == 0x7F })
+        val resolved = URL(base, raw)
+        check(isAllowedUrl(resolved))
+        return resolved
+    }
+
     fun installed(context: Context): File? = whisperSmallFile(context.noBackupFilesDir.also { cachedBaseDir = it })
     fun whisperSmallFile(context: Context): File? = whisperSmallFile(context.noBackupFilesDir.also { cachedBaseDir = it })
     fun orukeetDir(context: Context): File? = orukeetDir(context.noBackupFilesDir.also { cachedBaseDir = it })
@@ -547,8 +566,7 @@ internal object ModelStore {
     private fun digestHex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 
     private fun connect(initialUrl: String, job: DownloadJob): HttpsURLConnection {
-        check(initialUrl.none { it.code <= 0x1F || it.code == 0x7F })
-        var target = URL(initialUrl)
+        var target = parseAllowedInitialUrl(initialUrl)
         repeat(6) {
             if (job.cancelled.get()) throw IOException("Download cancelled")
             check(isAllowedUrl(target))
@@ -569,9 +587,7 @@ internal object ModelStore {
                     }
                     301, 302, 303, 307, 308 -> {
                         if (job.cancelled.get()) throw IOException("Download cancelled")
-                        val location = checkNotNull(http.getHeaderField("Location"))
-                        check(location.none { it.code <= 0x1F || it.code == 0x7F })
-                        target = URL(target, location)
+                        target = resolveAllowedRedirect(target, http.getHeaderField("Location"))
                     }
                     else -> error("Model host unavailable")
                 }

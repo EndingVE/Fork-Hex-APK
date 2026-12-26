@@ -505,26 +505,43 @@ internal object EmojiFontStore {
         }
     }
 
-    private fun connect(initialUrl: String, job: DownloadJob): HttpsURLConnection {
+    internal fun isAllowedUrl(target: URL): Boolean {
+        if (target.toExternalForm().any { it.code <= 0x1F || it.code == 0x7F }) return false
+        val host = target.host.lowercase(Locale.ROOT)
+        if (host.isEmpty() || host.length > 253 || !STRICT_ASCII_HOST_REGEX.matches(host)) return false
+        val expectedAuthority = if (target.port == -1) host else "$host:${target.port}"
+        val authorityMatches = target.authority != null && target.authority.lowercase(Locale.ROOT) == expectedAuthority
+        return target.protocol == "https" &&
+            target.userInfo == null &&
+            target.port in listOf(-1, 443) &&
+            authorityMatches &&
+            host in ALLOWED_HOSTS
+    }
+
+    internal fun parseAllowedInitialUrl(initialUrl: String): URL {
+        check(initialUrl.isNotBlank())
+        check(initialUrl == initialUrl.trim())
         check(initialUrl.none { it.code <= 0x1F || it.code == 0x7F })
-        var target = URL(initialUrl)
+        val target = URL(initialUrl)
+        check(isAllowedUrl(target)) { "Host no permitido: ${target.host.lowercase(Locale.ROOT)}" }
+        return target
+    }
+
+    internal fun resolveAllowedRedirect(base: URL, location: String?): URL {
+        val raw = checkNotNull(location) { "Redirección sin cabecera Location" }
+        check(raw.isNotBlank())
+        check(raw == raw.trim())
+        check(raw.none { it.code <= 0x1F || it.code == 0x7F })
+        val resolved = URL(base, raw)
+        check(isAllowedUrl(resolved)) { "Host no permitido: ${resolved.host.lowercase(Locale.ROOT)}" }
+        return resolved
+    }
+
+    private fun connect(initialUrl: String, job: DownloadJob): HttpsURLConnection {
+        var target = parseAllowedInitialUrl(initialUrl)
         repeat(MAX_REDIRECTS) {
             if (job.cancelled.get()) throw IOException("Download cancelled")
-            val host = target.host.lowercase(Locale.ROOT)
-            val expectedAuthority = if (target.port == -1) host else "$host:${target.port}"
-            val strictHost = host.isNotEmpty() &&
-                host.length <= 253 &&
-                STRICT_ASCII_HOST_REGEX.matches(host) &&
-                target.toExternalForm().none { it.code <= 0x1F || it.code == 0x7F } &&
-                target.authority != null &&
-                target.authority.lowercase(Locale.ROOT) == expectedAuthority
-            check(
-                target.protocol == "https" &&
-                    target.userInfo == null &&
-                    target.port in listOf(-1, 443) &&
-                    strictHost &&
-                    host in ALLOWED_HOSTS,
-            ) { "Host no permitido: $host" }
+            check(isAllowedUrl(target)) { "Host no permitido: ${target.host.lowercase(Locale.ROOT)}" }
             val http = target.openConnection() as HttpsURLConnection
             job.connection = http
             try {
@@ -541,11 +558,7 @@ internal object EmojiFontStore {
                     }
                     301, 302, 303, 307, 308 -> {
                         if (job.cancelled.get()) throw IOException("Download cancelled")
-                        val location = checkNotNull(http.getHeaderField("Location")) {
-                            "Redirección sin cabecera Location"
-                        }
-                        check(location.none { it.code <= 0x1F || it.code == 0x7F })
-                        target = URL(target, location)
+                        target = resolveAllowedRedirect(target, http.getHeaderField("Location"))
                     }
                     else -> error("Host de fuentes no disponible (HTTP ${http.responseCode})")
                 }

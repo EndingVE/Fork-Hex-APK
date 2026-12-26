@@ -9,6 +9,8 @@ import android.graphics.PathMeasure
 import android.graphics.RectF
 import android.view.View
 import android.view.animation.DecelerateInterpolator
+import androidx.core.graphics.withScale
+import androidx.core.graphics.withTranslation
 import kotlin.math.max
 
 /**
@@ -48,19 +50,18 @@ internal class HexGlyphView(context: Context, private val look: KeyboardLook, pr
 
     override fun onDraw(canvas: Canvas) {
         val m = motion()
-        canvas.save()
-        canvas.translate(width / 2f, height / 2f)
-        val grow = d * (1f + KeyCap.PRESS_SCALE * press)
-        canvas.scale(grow, grow)
-        canvas.translate(-12f, -12f)
-        if (press > 0.01f && m.mic > 0.5f) underline(canvas, m.mic * press)
-        // Over a picture the theme's contrasting colour makes a soft, thin edge behind the lines, as the other icons have.
-        if (look.flat && look.shadow != 0) {
-            val edge = ((look.shadow ushr 24) * 40 / 100 shl 24) or (look.shadow and 0x00FFFFFF)
-            for ((dx, dy) in EDGE) { canvas.save(); canvas.translate(dx, dy); paintAll(canvas, m, edge); canvas.restore() }
+        canvas.withTranslation(width / 2f, height / 2f) {
+            val grow = d * (1f + KeyCap.PRESS_SCALE * press)
+            scale(grow, grow)
+            translate(-12f, -12f)
+            if (press > 0.01f && m.mic > 0.5f) underline(this, m.mic * press)
+            // Over a picture the theme's contrasting colour makes a soft, thin edge behind the lines, as the other icons have.
+            if (look.flat && look.shadow != 0) {
+                val edge = ((look.shadow ushr 24) * 40 / 100 shl 24) or (look.shadow and 0x00FFFFFF)
+                for ((dx, dy) in EDGE) { withTranslation(dx, dy) { paintAll(this, m, edge) } }
+            }
+            paintAll(this, m, 0)
         }
-        paintAll(canvas, m, 0)
-        canvas.restore()
     }
 
     /** One pass of the picture. With a non-zero [edge] every line is drawn in that single colour instead. */
@@ -90,12 +91,12 @@ internal class HexGlyphView(context: Context, private val look: KeyboardLook, pr
         val lower = if (reduced) mic else mic * mic
         if (lower > 0.01f) {
             val s = if (reduced) 1f else 0.55f + 0.45f * mic
-            canvas.save(); canvas.scale(s, s, 12f, 12f)
-            line.color = tint(ink, lower)
-            canvas.drawArc(cradle, 0f, 180f, false, line)
-            part.rewind(); part.moveTo(12f, 18f); part.lineTo(12f, 20.8f); part.moveTo(9f, 20.8f); part.lineTo(15f, 20.8f)
-            canvas.drawPath(part, line)
-            canvas.restore()
+            canvas.withScale(s, s, 12f, 12f) {
+                line.color = tint(ink, lower)
+                drawArc(cradle, 0f, 180f, false, line)
+                part.rewind(); part.moveTo(12f, 18f); part.lineTo(12f, 20.8f); part.moveTo(9f, 20.8f); part.lineTo(15f, 20.8f)
+                drawPath(part, line)
+            }
         }
         if (reduced) {
             // Plain fades: the microphone's capsule leaves and a still dot arrives, with no shape change between them.

@@ -21,6 +21,8 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.graphics.withTranslation
+import androidx.core.view.isVisible
 import ly.anoma.hex.R
 import ly.anoma.hex.ai.AiPreviewMode
 import ly.anoma.hex.ai.AiTextBarView
@@ -128,7 +130,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
     private var editPadOpen = false
     private var destroyed = false
     private var loadedTransparentPath: String? = null
-    val aiBarOpen get() = aiTextBar.visibility == VISIBLE
+    val aiBarOpen get() = aiTextBar.isVisible
 
     private enum class GutterIcon { Flip, Expand, EditPad, Clipboard }
 
@@ -234,7 +236,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
             ime.sensoryPrefs.oneHandedMode = OneHandedMode.Off
         }
         addGutterBtn(GutterIcon.EditPad, R.string.keyboard_onehanded_edit_pad) {
-            if (editPad.visibility == VISIBLE) closeEditPad() else openEditPad()
+            if (editPad.isVisible) closeEditPad() else openEditPad()
         }
         addGutterBtn(GutterIcon.Clipboard, R.string.keyboard_onehanded_clipboard) {
             openClipboard()
@@ -555,7 +557,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
             }
         }
         aiTextBar.onCustomPromptClick = {
-            if (customPromptRow.visibility == VISIBLE) closeCustomPrompt() else openCustomPrompt()
+            if (customPromptRow.isVisible) closeCustomPrompt() else openCustomPrompt()
         }
         aiTextBar.onTranslateLanguageClick = {
             val langs = TranslateLanguage.entries
@@ -842,7 +844,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
     fun closeAiBar() {
         closeCustomPrompt()
         ime.textRewriteController.cancel()
-        if (aiTextBar.visibility == VISIBLE) {
+        if (aiTextBar.isVisible) {
             aiTextBar.visibility = GONE
             if (!mediaOpen) strip.visibility = VISIBLE
             strip.update()
@@ -945,7 +947,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
     }
 
     fun backInMenu() {
-        if (menu.visibility == VISIBLE) menu.back()
+        if (menu.isVisible) menu.back()
     }
 
     fun closeMenu() {
@@ -968,7 +970,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
             closeEditPad()
             closeAiBar()
         }
-        strip.status(phase, hint, menu.visibility == VISIBLE)
+        strip.status(phase, hint, menu.isVisible)
         // Keep the snapshotted paste language visible until this dictation has finished.
         if (idle) keys.refreshSpace()
         strip.update()
@@ -1024,43 +1026,42 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Fr
             val h = bounds.height().toFloat()
             if (w <= 0f || h <= 0f) return
             val s = minOf(w, h) / 18f
-            canvas.save()
-            canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
-            canvas.scale(s, s)
-            paint.strokeWidth = 1.65f
-            when (icon) {
-                GutterIcon.Flip -> {
-                    canvas.drawLine(3.5f, 6f, 14.5f, 6f, paint)
-                    canvas.drawLine(12f, 3.5f, 14.5f, 6f, paint)
-                    canvas.drawLine(12f, 8.5f, 14.5f, 6f, paint)
-                    canvas.drawLine(14.5f, 12f, 3.5f, 12f, paint)
-                    canvas.drawLine(6f, 9.5f, 3.5f, 12f, paint)
-                    canvas.drawLine(6f, 14.5f, 3.5f, 12f, paint)
-                }
-                GutterIcon.Expand -> {
-                    canvas.drawLine(3.5f, 3.5f, 7.5f, 7.5f, paint)
-                    canvas.drawLine(3.5f, 3.5f, 7f, 3.5f, paint)
-                    canvas.drawLine(3.5f, 3.5f, 3.5f, 7f, paint)
-                    canvas.drawLine(14.5f, 14.5f, 10.5f, 10.5f, paint)
-                    canvas.drawLine(14.5f, 14.5f, 11f, 14.5f, paint)
-                    canvas.drawLine(14.5f, 14.5f, 14.5f, 11f, paint)
-                }
-                GutterIcon.EditPad -> {
-                    box.set(3.2f, 3.2f, 14.8f, 14.8f)
-                    canvas.drawRoundRect(box, 2.4f, 2.4f, paint)
-                    canvas.drawLine(9f, 5.5f, 9f, 12.5f, paint)
-                    canvas.drawLine(5.5f, 9f, 12.5f, 9f, paint)
-                }
-                GutterIcon.Clipboard -> {
-                    box.set(4.2f, 4.2f, 13.8f, 15.2f)
-                    canvas.drawRoundRect(box, 1.8f, 1.8f, paint)
-                    box.set(6.6f, 2.6f, 11.4f, 5.2f)
-                    canvas.drawRoundRect(box, 1.0f, 1.0f, paint)
-                    canvas.drawLine(6.5f, 8.5f, 11.5f, 8.5f, paint)
-                    canvas.drawLine(6.5f, 11.5f, 10.2f, 11.5f, paint)
+            canvas.withTranslation(bounds.left.toFloat(), bounds.top.toFloat()) {
+                scale(s, s)
+                paint.strokeWidth = 1.65f
+                when (icon) {
+                    GutterIcon.Flip -> {
+                        drawLine(3.5f, 6f, 14.5f, 6f, paint)
+                        drawLine(12f, 3.5f, 14.5f, 6f, paint)
+                        drawLine(12f, 8.5f, 14.5f, 6f, paint)
+                        drawLine(14.5f, 12f, 3.5f, 12f, paint)
+                        drawLine(6f, 9.5f, 3.5f, 12f, paint)
+                        drawLine(6f, 14.5f, 3.5f, 12f, paint)
+                    }
+                    GutterIcon.Expand -> {
+                        drawLine(3.5f, 3.5f, 7.5f, 7.5f, paint)
+                        drawLine(3.5f, 3.5f, 7f, 3.5f, paint)
+                        drawLine(3.5f, 3.5f, 3.5f, 7f, paint)
+                        drawLine(14.5f, 14.5f, 10.5f, 10.5f, paint)
+                        drawLine(14.5f, 14.5f, 11f, 14.5f, paint)
+                        drawLine(14.5f, 14.5f, 14.5f, 11f, paint)
+                    }
+                    GutterIcon.EditPad -> {
+                        box.set(3.2f, 3.2f, 14.8f, 14.8f)
+                        drawRoundRect(box, 2.4f, 2.4f, paint)
+                        drawLine(9f, 5.5f, 9f, 12.5f, paint)
+                        drawLine(5.5f, 9f, 12.5f, 9f, paint)
+                    }
+                    GutterIcon.Clipboard -> {
+                        box.set(4.2f, 4.2f, 13.8f, 15.2f)
+                        drawRoundRect(box, 1.8f, 1.8f, paint)
+                        box.set(6.6f, 2.6f, 11.4f, 5.2f)
+                        drawRoundRect(box, 1.0f, 1.0f, paint)
+                        drawLine(6.5f, 8.5f, 11.5f, 8.5f, paint)
+                        drawLine(6.5f, 11.5f, 10.2f, 11.5f, paint)
+                    }
                 }
             }
-            canvas.restore()
         }
 
         override fun setAlpha(alpha: Int) { paint.alpha = alpha }

@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.ContentObserver
-import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -16,6 +15,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -134,7 +135,7 @@ class MainActivity : ComponentActivity() {
     private fun go(next: Int) {
         if (page == 3 && next != 3) { capture.cancel(); transcript = "" }
         page = next
-        prefs.edit().putInt("page", next).apply()
+        prefs.edit { putInt("page", next) }
     }
     private fun refresh() {
         val id = imm.enabledInputMethodList.firstOrNull { it.packageName == packageName }?.id
@@ -145,9 +146,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun askForMic() {
-        if (setup.micNeedsSettings) startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + packageName)))
+        if (setup.micNeedsSettings) startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, ("package:" + packageName).toUri()))
         else {
-            prefs.edit().putBoolean("asked", true).apply()
+            prefs.edit { putBoolean("asked", true) }
             permission.launch(Manifest.permission.RECORD_AUDIO)
         }
     }

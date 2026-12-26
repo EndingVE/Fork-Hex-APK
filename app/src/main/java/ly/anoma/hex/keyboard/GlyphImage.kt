@@ -8,6 +8,8 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.drawable.Drawable
 import android.widget.ImageView
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withTranslation
 import kotlin.math.ceil
 
 /** An icon that, over a picture, carries a thin halo of [halo] (the contrasting colour of the theme's shadow),
@@ -92,24 +94,23 @@ internal class GlyphImage(context: Context, halo: Int) : ImageView(context) {
         ) {
             return existing
         }
-        val iconBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val iconBmp = createBitmap(w, h)
         val bmp = if (existing != null && !existing.isRecycled && existing.width == targetW && existing.height == targetH) {
             existing.eraseColor(0)
             existing
         } else {
             existing?.recycle()
-            Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+            createBitmap(targetW, targetH)
         }
         try {
             val iconCanvas = Canvas(iconBmp)
-            iconCanvas.save()
-            iconCanvas.translate(paddingLeft.toFloat(), paddingTop.toFloat())
-            val matrix = imageMatrix
-            if (matrix != null && !matrix.isIdentity) {
-                iconCanvas.concat(matrix)
+            iconCanvas.withTranslation(paddingLeft.toFloat(), paddingTop.toFloat()) {
+                val matrix = imageMatrix
+                if (matrix != null && !matrix.isIdentity) {
+                    concat(matrix)
+                }
+                dr.draw(this)
             }
-            dr.draw(iconCanvas)
-            iconCanvas.restore()
             val haloCanvas = Canvas(bmp)
             for ((dx, dy) in DIRECTIONS) {
                 haloCanvas.drawBitmap(iconBmp, pad + dx * reach, pad + dy * reach, flatten)
