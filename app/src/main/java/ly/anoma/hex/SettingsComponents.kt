@@ -31,6 +31,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -269,6 +270,7 @@ internal fun InputBox(
     maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
     fontSize: Int = 14,
     visualTransformation: VisualTransformation = VisualTransformation.None,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
 ) {
     val ink = colorResource(R.color.ink)
     Box(
@@ -282,6 +284,7 @@ internal fun InputBox(
             singleLine = singleLine,
             maxLines = maxLines,
             visualTransformation = visualTransformation,
+            keyboardOptions = keyboardOptions,
             textStyle = TextStyle(color = ink, fontFamily = inter, fontSize = fontSize.sp),
             cursorBrush = SolidColor(ink),
             modifier = Modifier.fillMaxWidth(),

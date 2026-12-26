@@ -10,7 +10,9 @@ import android.graphics.ColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.InsetDrawable
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
@@ -382,4 +384,15 @@ internal class CoverDrawable(private val bitmap: Bitmap, private val layer: Int)
     override fun setAlpha(alpha: Int) { paint.alpha = alpha }
     override fun setColorFilter(filter: ColorFilter?) { paint.colorFilter = filter }
     @Deprecated("Required by Drawable") override fun getOpacity() = PixelFormat.OPAQUE
+}
+
+/** InsetDrawable that shifts only visual bounds without overwriting View padding in setBackground(). */
+internal class VisualInsetDrawable(
+    drawable: Drawable,
+    insetLeft: Int,
+    insetTop: Int,
+    insetRight: Int,
+    insetBottom: Int,
+) : InsetDrawable(drawable, insetLeft, insetTop, insetRight, insetBottom) {
+    override fun getPadding(padding: Rect): Boolean = false
 }

@@ -450,6 +450,15 @@ class SpeechModelTest {
             ModelStore.resolveAllowedRedirect(base, "https://cas-bridge.xethub.hf.co/xet/456").toExternalForm(),
         )
 
+        val parserDifferentialVectors = listOf(
+            "https://user@huggingface.co/model.bin",
+            "https://huggingface.co:8443/model.bin",
+            "https://huggingface.co\r\nX: 1/model.bin",
+            "https://evil.com\\.cdn.hf.co/model.bin",
+            "https://evil.com\\@huggingface.co/model.bin",
+            "https://evil.com\u00a0.cdn.hf.co/model.bin",
+            "https://huggingface.co./model.bin",
+        )
         val invalidInitial = listOf(
             "",
             "   ",
@@ -461,7 +470,7 @@ class SpeechModelTest {
             "http://huggingface.co/model.bin",
             "https://evil.com/model.bin",
             "//evil.com/x",
-        )
+        ) + parserDifferentialVectors
         for (raw in invalidInitial) {
             val failed = runCatching { ModelStore.parseAllowedInitialUrl(raw) }.isFailure
             assertTrue("Expected parseAllowedInitialUrl to reject: ${raw.replace("\r", "\\r").replace("\n", "\\n")}", failed)
@@ -479,7 +488,7 @@ class SpeechModelTest {
             "//evil.com/x",
             "http://huggingface.co/model.bin",
             "https://evil.com/model.bin",
-        )
+        ) + parserDifferentialVectors
         for (raw in invalidRedirects) {
             val failed = runCatching { ModelStore.resolveAllowedRedirect(base, raw) }.isFailure
             assertTrue("Expected resolveAllowedRedirect to reject: ${raw?.replace("\r", "\\r")?.replace("\n", "\\n")}", failed)

@@ -14,7 +14,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Handler
 import android.os.Looper
@@ -276,7 +275,7 @@ internal class MediaPanelView(
         headerRow.addView(switcherScroller, LinearLayout.LayoutParams(0, -1, 1f))
 
         searchPill.apply {
-            setPadding(dp(10), dp(4), dp(2), dp(4))
+            setPadding(dp(10), 0, dp(2), 0)
             searchPillIcon.apply {
                 setImageResource(R.drawable.ic_action_search)
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -574,7 +573,7 @@ internal class MediaPanelView(
             setColor(look.panel)
             setStroke(maxOf(1, dp(1)), look.panelEdge)
         }
-        searchPill.background = InsetDrawable(pillBg, 0, dp(4), 0, dp(4))
+        searchPill.background = VisualInsetDrawable(pillBg, 0, dp(4), 0, dp(4))
         magnifierBubble.background = GradientDrawable().apply {
             cornerRadius = dp(14).toFloat()
             setColor(look.panel)

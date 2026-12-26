@@ -158,6 +158,19 @@ class EmojiFontStoreTest {
             EmojiFontStore.resolveAllowedRedirect(base, "https://release-assets.githubusercontent.com/assets/font.ttf").toExternalForm(),
         )
 
+        val parserDifferentialVectors = listOf(
+            "https://evil.com%2f.github.com/a.ttf",
+            "https://evil.com%40github.com/a.ttf",
+            "https://evil.com;a=.github.com/a.ttf",
+            "https://evil.com\u202e.github.com/a.ttf",
+            "https://evil.com\u00a0.github.com/a.ttf",
+            "https://.github.com/a.ttf",
+            "https://foo..github.com/a.ttf",
+            "https://github.com./a.ttf",
+            "https://evil.com\\.github.com/a.ttf",
+            "https://evil.com\\@github.com/a.ttf",
+            "https://github.com\r\nX: 1/a.ttf",
+        )
         val invalidInitial = listOf(
             "",
             "   ",
@@ -169,7 +182,7 @@ class EmojiFontStoreTest {
             "http://github.com/font.ttf",
             "https://evil.com/font.ttf",
             "//evil.com/x",
-        )
+        ) + parserDifferentialVectors
         for (raw in invalidInitial) {
             val failed = runCatching { EmojiFontStore.parseAllowedInitialUrl(raw) }.isFailure
             assertTrue("Expected parseAllowedInitialUrl to reject: ${raw.replace("\r", "\\r").replace("\n", "\\n")}", failed)
@@ -187,7 +200,7 @@ class EmojiFontStoreTest {
             "//evil.com/x",
             "http://github.com/font.ttf",
             "https://evil.com/font.ttf",
-        )
+        ) + parserDifferentialVectors
         for (raw in invalidRedirects) {
             val failed = runCatching { EmojiFontStore.resolveAllowedRedirect(base, raw) }.isFailure
             assertTrue("Expected resolveAllowedRedirect to reject: ${raw?.replace("\r", "\\r")?.replace("\n", "\\n")}", failed)

@@ -6,7 +6,6 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.InsetDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.Choreographer
@@ -775,7 +774,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         val touchH = minOf(dp(40), (2 * centre).coerceAtLeast(dp(38)))
         val insetY = ((touchH - visualH) / 2).coerceAtLeast(0)
         actionChip.minHeight = dp(40)
-        actionChip.background = InsetDrawable(
+        actionChip.background = VisualInsetDrawable(
             GradientDrawable().apply {
                 cornerRadius = px(14f * fit.strip).toFloat()
                 setColor(fill)
@@ -807,7 +806,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
                 setTextColor(if (accented) look.accent else look.active)
                 look.shadowed(this)
                 isFocusable = true
-                background = InsetDrawable(
+                background = VisualInsetDrawable(
                     GradientDrawable().apply {
                         cornerRadius = px(13f * fit.strip).toFloat()
                         setColor(if (accented) withAlpha(look.accent, 0x26) else if (look.flat) withAlpha(look.active, 0x16) else look.key)
@@ -860,7 +859,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         val touchH = minOf(dp(40), (2 * centre).coerceAtLeast(dp(38)))
         val insetY = ((touchH - visualH) / 2).coerceAtLeast(0)
         otpPill.minHeight = dp(40)
-        otpPill.background = InsetDrawable(
+        otpPill.background = VisualInsetDrawable(
             GradientDrawable().apply {
                 cornerRadius = px(14f * fit.strip).toFloat()
                 setColor(fill)
@@ -880,7 +879,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         val touchH = minOf(dp(40), (2 * centre).coerceAtLeast(dp(38)))
         val insetY = ((touchH - visualH) / 2).coerceAtLeast(0)
         liveTranslateChip.minHeight = dp(40)
-        liveTranslateChip.background = InsetDrawable(
+        liveTranslateChip.background = VisualInsetDrawable(
             GradientDrawable().apply {
                 cornerRadius = px(13f * fit.strip).toFloat()
                 setColor(withAlpha(look.accent, 0x2E))

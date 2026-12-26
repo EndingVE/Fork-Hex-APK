@@ -180,12 +180,7 @@ internal class AndroidGifSecretStore(context: Context) : GifSecretStore {
             if (clean == null) {
                 prefs.edit { remove(key) }
             } else {
-                write(key, clean)
-                if (prefs.contains(encKey(key))) {
-                    prefs.edit { remove(key) }
-                    return clean
-                }
-                return null
+                return if (writeChecked(key, clean)) clean else null
             }
         }
         val encoded = prefs.getString(encKey(key), null) ?: return null

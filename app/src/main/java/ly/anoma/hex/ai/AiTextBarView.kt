@@ -7,7 +7,6 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.StateListDrawable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -31,6 +30,7 @@ import ly.anoma.hex.R
 import ly.anoma.hex.keyboard.KeyStyle
 import ly.anoma.hex.keyboard.KeyboardLook
 import ly.anoma.hex.keyboard.KeyboardMetrics
+import ly.anoma.hex.keyboard.VisualInsetDrawable
 import ly.anoma.hex.useInter
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -555,7 +555,7 @@ internal class AiTextBarView(
             minHeight = touchHeight
             isFocusable = true
             contentDescription = label
-            background = InsetDrawable(chipBackground(accented), 0, insetY, 0, insetY)
+            background = VisualInsetDrawable(chipBackground(accented), 0, insetY, 0, insetY)
             look.shadowed(this)
             setOnClickListener { onClick() }
         }

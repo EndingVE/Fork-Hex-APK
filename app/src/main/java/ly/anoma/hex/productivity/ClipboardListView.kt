@@ -10,7 +10,6 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.InsetDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -25,6 +24,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import ly.anoma.hex.R
 import ly.anoma.hex.keyboard.KeyboardLook
+import ly.anoma.hex.keyboard.VisualInsetDrawable
 import ly.anoma.hex.typing.LearnedModel
 import ly.anoma.hex.useInter
 import kotlin.math.roundToInt
@@ -302,7 +302,7 @@ internal class ClipboardListView(
             val visualH = dp(28)
             val touchH = dp(40)
             val insetY = (touchH - visualH) / 2
-            view.background = InsetDrawable(
+            view.background = VisualInsetDrawable(
                 GradientDrawable().apply {
                     cornerRadius = dp(14).toFloat()
                     if (selected) {
