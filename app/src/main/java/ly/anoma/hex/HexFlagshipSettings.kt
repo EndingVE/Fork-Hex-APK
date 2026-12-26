@@ -267,7 +267,7 @@ internal fun SnippetsExpandableCard(context: Context) {
                         modifier = Modifier,
                         primary = true,
                         enabled = canAdd,
-                        height = 38.dp,
+                        height = 48.dp,
                         fontSize = 14,
                         horizontalPadding = 16.dp,
                     ) {
@@ -360,7 +360,7 @@ internal fun ClipboardExpandableCard(context: Context) {
                             text = stringResource(R.string.flagship_clipboard_clear_recents),
                             modifier = Modifier.weight(1f),
                             enabled = recentsCount > 0,
-                            height = 40.dp,
+                            height = 48.dp,
                             fontSize = 13,
                         ) {
                             clipboardStore.clearRecents()
@@ -371,7 +371,7 @@ internal fun ClipboardExpandableCard(context: Context) {
                             text = stringResource(R.string.flagship_clipboard_clear_pinned),
                             modifier = Modifier.weight(1f),
                             enabled = pinnedCount > 0,
-                            height = 40.dp,
+                            height = 48.dp,
                             fontSize = 13,
                         ) {
                             statusMessage = null
@@ -763,7 +763,7 @@ private fun CustomEmojiFontCard(
                         },
                         modifier = Modifier.weight(1f),
                         enabled = !customSelected && !importing,
-                        height = 40.dp,
+                        height = 48.dp,
                         fontSize = 13,
                     ) {
                         emojiPrefs.selectedPack = EmojiPack.Custom
@@ -772,7 +772,7 @@ private fun CustomEmojiFontCard(
                         text = stringResource(R.string.flagship_emojis_custom_remove),
                         modifier = Modifier.weight(1f),
                         enabled = !importing,
-                        height = 40.dp,
+                        height = 48.dp,
                         fontSize = 13,
                     ) {
                         scope.launch {

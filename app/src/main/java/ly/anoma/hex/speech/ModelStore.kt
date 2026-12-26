@@ -1,6 +1,8 @@
 package ly.anoma.hex.speech
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.os.storage.StorageManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
@@ -295,7 +297,12 @@ internal object ModelStore {
             var result: State = State.Retry
             try {
                 synchronized(modelLocks.getValue(model)) {
-                    result = runDownload(app.noBackupFilesDir, model, job)
+                    result = runDownload(
+                        app.noBackupFilesDir,
+                        model,
+                        job,
+                        availableSpace = { dir -> availableBytes(app, dir) },
+                    )
                     completeJobIfActive(model, job, result)
                 }
             } finally {
@@ -429,12 +436,26 @@ internal object ModelStore {
         }
     }
 
+    @SuppressLint("UsableSpace")
+    private fun fallbackUsableSpace(dir: File): Long = dir.usableSpace
+
+    private fun availableBytes(context: Context, dir: File): Long {
+        val sm = context.getSystemService(StorageManager::class.java)
+        if (sm != null) {
+            runCatching {
+                return sm.getAllocatableBytes(sm.getUuidForPath(dir))
+            }
+        }
+        return fallbackUsableSpace(dir)
+    }
+
     internal fun runDownload(
         baseDir: File,
         model: SpeechModel,
         job: DownloadJob,
         specsOverride: List<ModelFileSpec>? = null,
         connector: (String, DownloadJob) -> HttpURLConnection = ::connect,
+        availableSpace: (File) -> Long = ::fallbackUsableSpace,
     ): State {
         val specs = specsOverride ?: specsFor(model)
         val installedNow = {
@@ -465,7 +486,7 @@ internal object ModelStore {
         }
         if (toDownload.isEmpty()) return State.Ready
         val remainingBytes = totalBytes - completedBytes
-        if (targetDir.usableSpace <= remainingBytes + FREE_SPACE_MARGIN_BYTES) return State.Retry
+        if (availableSpace(targetDir) <= remainingBytes + FREE_SPACE_MARGIN_BYTES) return State.Retry
 
         var lastPercent = ((completedBytes * 100L) / totalBytes).toInt().coerceIn(0, 99)
         updateState(model, State.Loading(lastPercent))

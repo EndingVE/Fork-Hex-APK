@@ -12,6 +12,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.MalformedURLException
 import java.net.URL
 import java.nio.file.Files
 import java.security.MessageDigest
@@ -472,8 +473,12 @@ class SpeechModelTest {
             "//evil.com/x",
         ) + parserDifferentialVectors
         for (raw in invalidInitial) {
-            val failed = runCatching { ModelStore.parseAllowedInitialUrl(raw) }.isFailure
-            assertTrue("Expected parseAllowedInitialUrl to reject: ${raw.replace("\r", "\\r").replace("\n", "\\n")}", failed)
+            val err = runCatching { ModelStore.parseAllowedInitialUrl(raw) }.exceptionOrNull()
+            val label = raw.replace("\r", "\\r").replace("\n", "\\n")
+            assertTrue(
+                "Expected IllegalStateException or MalformedURLException for $label, got $err",
+                err is IllegalStateException || err is MalformedURLException,
+            )
         }
 
         val invalidRedirects = listOf(
@@ -490,8 +495,12 @@ class SpeechModelTest {
             "https://evil.com/model.bin",
         ) + parserDifferentialVectors
         for (raw in invalidRedirects) {
-            val failed = runCatching { ModelStore.resolveAllowedRedirect(base, raw) }.isFailure
-            assertTrue("Expected resolveAllowedRedirect to reject: ${raw?.replace("\r", "\\r")?.replace("\n", "\\n")}", failed)
+            val err = runCatching { ModelStore.resolveAllowedRedirect(base, raw) }.exceptionOrNull()
+            val label = raw?.replace("\r", "\\r")?.replace("\n", "\\n")
+            assertTrue(
+                "Expected IllegalStateException or MalformedURLException for $label, got $err",
+                err is IllegalStateException || err is MalformedURLException,
+            )
         }
     }
 

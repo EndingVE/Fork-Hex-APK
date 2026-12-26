@@ -1,5 +1,6 @@
 package ly.anoma.hex.emoji
 
+import java.net.MalformedURLException
 import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
@@ -184,8 +185,12 @@ class EmojiFontStoreTest {
             "//evil.com/x",
         ) + parserDifferentialVectors
         for (raw in invalidInitial) {
-            val failed = runCatching { EmojiFontStore.parseAllowedInitialUrl(raw) }.isFailure
-            assertTrue("Expected parseAllowedInitialUrl to reject: ${raw.replace("\r", "\\r").replace("\n", "\\n")}", failed)
+            val err = runCatching { EmojiFontStore.parseAllowedInitialUrl(raw) }.exceptionOrNull()
+            val label = raw.replace("\r", "\\r").replace("\n", "\\n")
+            assertTrue(
+                "Expected IllegalStateException or MalformedURLException for $label, got $err",
+                err is IllegalStateException || err is MalformedURLException,
+            )
         }
 
         val invalidRedirects = listOf(
@@ -202,8 +207,12 @@ class EmojiFontStoreTest {
             "https://evil.com/font.ttf",
         ) + parserDifferentialVectors
         for (raw in invalidRedirects) {
-            val failed = runCatching { EmojiFontStore.resolveAllowedRedirect(base, raw) }.isFailure
-            assertTrue("Expected resolveAllowedRedirect to reject: ${raw?.replace("\r", "\\r")?.replace("\n", "\\n")}", failed)
+            val err = runCatching { EmojiFontStore.resolveAllowedRedirect(base, raw) }.exceptionOrNull()
+            val label = raw?.replace("\r", "\\r")?.replace("\n", "\\n")
+            assertTrue(
+                "Expected IllegalStateException or MalformedURLException for $label, got $err",
+                err is IllegalStateException || err is MalformedURLException,
+            )
         }
     }
 

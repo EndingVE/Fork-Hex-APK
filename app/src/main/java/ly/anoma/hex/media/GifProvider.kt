@@ -2,6 +2,7 @@ package ly.anoma.hex.media
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.core.content.edit
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -170,8 +171,15 @@ internal interface GifSecretStore {
 }
 
 /** Encrypts custom GIF provider API keys via AndroidKeyStore AES-256-GCM and migrates legacy plaintext entries once. */
-internal class AndroidGifSecretStore(context: Context) : GifSecretStore {
-    private val prefs = context.applicationContext.getSharedPreferences("gif_prefs", Context.MODE_PRIVATE)
+internal class AndroidGifSecretStore internal constructor(
+    private val prefs: SharedPreferences,
+    private val encryptCiphertext: ((plain: ByteArray, regenerate: Boolean) -> String)? = null,
+    private val decryptCiphertext: ((encoded: String) -> ByteArray?)? = null,
+    private val isKeyInvalidated: (Throwable) -> Boolean = { it is KeyPermanentlyInvalidatedException },
+) : GifSecretStore {
+    constructor(context: Context) : this(
+        context.applicationContext.getSharedPreferences("gif_prefs", Context.MODE_PRIVATE),
+    )
 
     override fun read(key: String): String? = synchronized(storeLock) {
         val legacy = prefs.getString(key, null)
@@ -186,15 +194,17 @@ internal class AndroidGifSecretStore(context: Context) : GifSecretStore {
         val encoded = prefs.getString(encKey(key), null) ?: return null
         cachedPlaintext(key, encoded)?.let { return it }
         return try {
-            val payload = Base64.decode(encoded, Base64.NO_WRAP)
-            if (payload.size <= GCM_IV_LEN) return null
-            val secretKey = loadOrCreateKey() ?: return null
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            val iv = payload.copyOfRange(0, GCM_IV_LEN)
-            val ciphertext = payload.copyOfRange(GCM_IV_LEN, payload.size)
-            cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, iv))
-            cipher.doFinal(ciphertext).toString(Charsets.UTF_8).trim().takeIf { it.isNotEmpty() }
-                ?.also { cachePlaintext(key, encoded, it) }
+            val decrypted = if (decryptCiphertext != null) {
+                decryptCiphertext.invoke(encoded)
+            } else {
+                decryptWithKeystore(encoded)
+            } ?: return null
+            try {
+                decrypted.toString(Charsets.UTF_8).trim().takeIf { it.isNotEmpty() }
+                    ?.also { cachePlaintext(key, encoded, it) }
+            } finally {
+                decrypted.fill(0)
+            }
         } catch (_: Exception) {
             null
         }
@@ -214,16 +224,18 @@ internal class AndroidGifSecretStore(context: Context) : GifSecretStore {
         val plain = clean.toByteArray(Charsets.UTF_8)
         try {
             encryptAndSave(key, plain, regenerate = false)
-        } catch (_: KeyPermanentlyInvalidatedException) {
-            // Only regenerate the alias on permanent invalidation; keep the existing ciphertext
-            // intact on transient keystore failures.
-            runCatching {
-                encryptAndSave(key, plain, regenerate = true)
-            }.getOrDefault(false)
-        } catch (_: Exception) {
-            // Preserve the previously saved encrypted secret on transient keystore errors.
-            // Never fall back to plaintext storage.
-            false
+        } catch (e: Exception) {
+            if (isKeyInvalidated(e)) {
+                // Only regenerate the alias on permanent invalidation; keep the existing ciphertext
+                // intact on transient keystore failures.
+                runCatching {
+                    encryptAndSave(key, plain, regenerate = true)
+                }.getOrDefault(false)
+            } else {
+                // Preserve the previously saved encrypted secret on transient keystore errors.
+                // Never fall back to plaintext storage.
+                false
+            }
         } finally {
             plain.fill(0)
         }
@@ -231,6 +243,33 @@ internal class AndroidGifSecretStore(context: Context) : GifSecretStore {
 
     @SuppressLint("ApplySharedPref", "UseKtx")
     private fun encryptAndSave(key: String, plain: ByteArray, regenerate: Boolean): Boolean {
+        val encoded = if (encryptCiphertext != null) {
+            encryptCiphertext.invoke(plain, regenerate)
+        } else {
+            encryptWithKeystore(plain, regenerate)
+        }
+        val committed = prefs.edit()
+            .remove(key)
+            .putString(encKey(key), encoded)
+            .commit()
+        if (committed) {
+            cachePlaintext(key, encoded, plain.toString(Charsets.UTF_8))
+        }
+        return committed
+    }
+
+    private fun decryptWithKeystore(encoded: String): ByteArray? {
+        val payload = Base64.decode(encoded, Base64.NO_WRAP)
+        if (payload.size <= GCM_IV_LEN) return null
+        val secretKey = loadOrCreateKey() ?: return null
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        val iv = payload.copyOfRange(0, GCM_IV_LEN)
+        val ciphertext = payload.copyOfRange(GCM_IV_LEN, payload.size)
+        cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+        return cipher.doFinal(ciphertext)
+    }
+
+    private fun encryptWithKeystore(plain: ByteArray, regenerate: Boolean): String {
         if (regenerate) resetAlias()
         val secretKey = loadOrCreateKey() ?: error("Keystore unavailable")
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -241,15 +280,7 @@ internal class AndroidGifSecretStore(context: Context) : GifSecretStore {
         val payload = ByteArray(GCM_IV_LEN + ciphertext.size)
         System.arraycopy(iv, 0, payload, 0, GCM_IV_LEN)
         System.arraycopy(ciphertext, 0, payload, GCM_IV_LEN, ciphertext.size)
-        val encoded = Base64.encodeToString(payload, Base64.NO_WRAP)
-        val committed = prefs.edit()
-            .remove(key)
-            .putString(encKey(key), encoded)
-            .commit()
-        if (committed) {
-            cachePlaintext(key, encoded, plain.toString(Charsets.UTF_8))
-        }
-        return committed
+        return Base64.encodeToString(payload, Base64.NO_WRAP)
     }
 
     private fun loadOrCreateKey(): SecretKey? {

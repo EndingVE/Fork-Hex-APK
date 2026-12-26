@@ -1,5 +1,6 @@
 package ly.anoma.hex.media
 
+import android.content.SharedPreferences
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
@@ -531,5 +532,176 @@ class GifProviderTest {
         assertTrue(GifCache.allowedMediaUrl(URL(validWithPipeQuery), allowLoopbackHttp = false))
         assertTrue(GifCache.allowedMediaUrl(URL(validLoopback), allowLoopbackHttp = true))
         assertTrue(GifCache.allowedMediaUrl(URL(validLoopback), allowLoopbackHttp = true, rawUrl = validLoopback))
+    }
+
+    private class InMemorySharedPreferences : SharedPreferences {
+        private val data = LinkedHashMap<String, Any?>()
+        var commitSucceeds: Boolean = true
+
+        override fun getAll(): MutableMap<String, *> = LinkedHashMap(data)
+        override fun getString(key: String, defValue: String?): String? = data[key] as? String ?: defValue
+        @Suppress("UNCHECKED_CAST")
+        override fun getStringSet(key: String, defValues: MutableSet<String>?): MutableSet<String>? =
+            (data[key] as? Set<String>)?.toMutableSet() ?: defValues
+        override fun getInt(key: String, defValue: Int): Int = data[key] as? Int ?: defValue
+        override fun getLong(key: String, defValue: Long): Long = data[key] as? Long ?: defValue
+        override fun getFloat(key: String, defValue: Float): Float = data[key] as? Float ?: defValue
+        override fun getBoolean(key: String, defValue: Boolean): Boolean = data[key] as? Boolean ?: defValue
+        override fun contains(key: String): Boolean = data.containsKey(key)
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            private val pending = LinkedHashMap<String, Any?>()
+            private var clearAll = false
+            override fun putString(key: String, value: String?) = apply { pending[key] = value }
+            override fun putStringSet(key: String, values: MutableSet<String>?) = apply { pending[key] = values?.toSet() }
+            override fun putInt(key: String, value: Int) = apply { pending[key] = value }
+            override fun putLong(key: String, value: Long) = apply { pending[key] = value }
+            override fun putFloat(key: String, value: Float) = apply { pending[key] = value }
+            override fun putBoolean(key: String, value: Boolean) = apply { pending[key] = value }
+            override fun remove(key: String) = apply { pending[key] = null }
+            override fun clear() = apply { clearAll = true }
+            override fun commit(): Boolean {
+                if (!commitSucceeds) return false
+                apply()
+                return true
+            }
+            override fun apply() {
+                if (clearAll) data.clear()
+                for ((k, v) in pending) if (v == null) data.remove(k) else data[k] = v
+            }
+        }
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+    }
+
+    @Test fun androidGifSecretStoreWriteCheckedPersistsCachesAndReadZeroFillsBuffer() {
+        val prefs = InMemorySharedPreferences()
+        var lastDecryptedBuffer: ByteArray? = null
+        var decryptCalls = 0
+        val store = AndroidGifSecretStore(
+            prefs = prefs,
+            encryptCiphertext = { plain, regenerate ->
+                assertFalse(regenerate)
+                "enc:${plain.toString(Charsets.UTF_8)}"
+            },
+            decryptCiphertext = { encoded ->
+                decryptCalls++
+                encoded.removePrefix("enc:").toByteArray(Charsets.UTF_8).also { lastDecryptedBuffer = it }
+            },
+        )
+        AndroidGifSecretStore.invalidateCachedPlaintext()
+        try {
+            assertTrue(store.writeChecked(GifPreferences.KEY_KLIPY, "  my-secret-token  "))
+            assertEquals("enc:my-secret-token", prefs.getString("${GifPreferences.KEY_KLIPY}_enc", null))
+            assertNull(prefs.getString(GifPreferences.KEY_KLIPY, null))
+
+            // Cached plaintext returned without invoking decryptCiphertext
+            assertEquals("my-secret-token", store.read(GifPreferences.KEY_KLIPY))
+            assertEquals(0, decryptCalls)
+
+            // After invalidating cache, read() decrypts and zero-fills the returned ByteArray
+            AndroidGifSecretStore.invalidateCachedPlaintext()
+            assertEquals("my-secret-token", store.read(GifPreferences.KEY_KLIPY))
+            assertEquals(1, decryptCalls)
+            val buf = lastDecryptedBuffer
+            assertNotNull(buf)
+            assertTrue("Decrypted ByteArray must be zero-filled", buf!!.all { it == 0.toByte() })
+        } finally {
+            AndroidGifSecretStore.invalidateCachedPlaintext()
+        }
+    }
+
+    @Test fun androidGifSecretStoreWriteCheckedFailedCommitDoesNotCacheOrOverwrite() {
+        val prefs = InMemorySharedPreferences()
+        var decryptCalls = 0
+        val store = AndroidGifSecretStore(
+            prefs = prefs,
+            encryptCiphertext = { plain, _ -> "enc:${plain.toString(Charsets.UTF_8)}" },
+            decryptCiphertext = { encoded ->
+                decryptCalls++
+                encoded.removePrefix("enc:").toByteArray(Charsets.UTF_8)
+            },
+        )
+        AndroidGifSecretStore.invalidateCachedPlaintext()
+        try {
+            assertTrue(store.writeChecked(GifPreferences.KEY_KLIPY, "old-secret"))
+            assertEquals("enc:old-secret", prefs.getString("${GifPreferences.KEY_KLIPY}_enc", null))
+
+            prefs.commitSucceeds = false
+            assertFalse(store.writeChecked(GifPreferences.KEY_KLIPY, "new-secret"))
+            assertEquals("enc:old-secret", prefs.getString("${GifPreferences.KEY_KLIPY}_enc", null))
+            assertEquals("old-secret", store.read(GifPreferences.KEY_KLIPY))
+            assertEquals(1, decryptCalls)
+        } finally {
+            AndroidGifSecretStore.invalidateCachedPlaintext()
+        }
+    }
+
+    @Test fun androidGifSecretStoreInvalidatedRetriesOnceTransientPreservesCiphertext() {
+        val prefs = InMemorySharedPreferences()
+        val regenerateFlags = mutableListOf<Boolean>()
+        var mode = "ok"
+        val store = AndroidGifSecretStore(
+            prefs = prefs,
+            encryptCiphertext = { plain, regenerate ->
+                regenerateFlags += regenerate
+                when {
+                    mode == "invalidated" && !regenerate -> throw IllegalStateException("key_invalidated")
+                    mode == "transient" -> throw RuntimeException("keystore busy")
+                    else -> "enc:${plain.toString(Charsets.UTF_8)}"
+                }
+            },
+            decryptCiphertext = { encoded -> encoded.removePrefix("enc:").toByteArray(Charsets.UTF_8) },
+            isKeyInvalidated = { it is IllegalStateException && it.message == "key_invalidated" },
+        )
+        AndroidGifSecretStore.invalidateCachedPlaintext()
+        try {
+            mode = "invalidated"
+            assertTrue(store.writeChecked(GifPreferences.KEY_KLIPY, "fresh-secret"))
+            assertEquals(listOf(false, true), regenerateFlags)
+            assertEquals("enc:fresh-secret", prefs.getString("${GifPreferences.KEY_KLIPY}_enc", null))
+
+            regenerateFlags.clear()
+            mode = "transient"
+            assertFalse(store.writeChecked(GifPreferences.KEY_KLIPY, "must-not-save"))
+            assertEquals(listOf(false), regenerateFlags)
+            assertEquals("enc:fresh-secret", prefs.getString("${GifPreferences.KEY_KLIPY}_enc", null))
+            assertNull(prefs.getString(GifPreferences.KEY_KLIPY, null))
+        } finally {
+            AndroidGifSecretStore.invalidateCachedPlaintext()
+        }
+    }
+
+    @Test fun androidGifSecretStoreLegacyMigrationPersistsOrPreservesOnTransientFailure() {
+        val prefs = InMemorySharedPreferences()
+        var failEncrypt = false
+        val store = AndroidGifSecretStore(
+            prefs = prefs,
+            encryptCiphertext = { plain, _ ->
+                if (failEncrypt) throw RuntimeException("transient keystore error")
+                "enc:${plain.toString(Charsets.UTF_8)}"
+            },
+            decryptCiphertext = { encoded -> encoded.removePrefix("enc:").toByteArray(Charsets.UTF_8) },
+        )
+        AndroidGifSecretStore.invalidateCachedPlaintext()
+        try {
+            // Transient failure when encKey(key) already exists (F-01 regression):
+            // leave legacy key intact, preserve existing ciphertext, return null.
+            prefs.edit()
+                .putString(GifPreferences.KEY_KLIPY, "  legacy-secret  ")
+                .putString("${GifPreferences.KEY_KLIPY}_enc", "enc:existing-secret")
+                .commit()
+            failEncrypt = true
+            assertNull(store.read(GifPreferences.KEY_KLIPY))
+            assertEquals("  legacy-secret  ", prefs.getString(GifPreferences.KEY_KLIPY, null))
+            assertEquals("enc:existing-secret", prefs.getString("${GifPreferences.KEY_KLIPY}_enc", null))
+
+            // On success, removes legacy key, stores encKey(key), and returns trimmed clean value.
+            failEncrypt = false
+            assertEquals("legacy-secret", store.read(GifPreferences.KEY_KLIPY))
+            assertNull(prefs.getString(GifPreferences.KEY_KLIPY, null))
+            assertEquals("enc:legacy-secret", prefs.getString("${GifPreferences.KEY_KLIPY}_enc", null))
+        } finally {
+            AndroidGifSecretStore.invalidateCachedPlaintext()
+        }
     }
 }

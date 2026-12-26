@@ -394,5 +394,8 @@ internal class VisualInsetDrawable(
     insetRight: Int,
     insetBottom: Int,
 ) : InsetDrawable(drawable, insetLeft, insetTop, insetRight, insetBottom) {
-    override fun getPadding(padding: Rect): Boolean = false
+    override fun getPadding(padding: Rect): Boolean {
+        padding.set(0, 0, 0, 0)
+        return false
+    }
 }

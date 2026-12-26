@@ -1,5 +1,6 @@
 package ly.anoma.hex.emoji
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.fonts.Font
@@ -7,6 +8,7 @@ import android.graphics.fonts.FontFamily
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.storage.StorageManager
 import ly.anoma.hex.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -341,6 +343,17 @@ internal object EmojiFontStore {
         return runCatching { Typeface.createFromFile(file) }.getOrNull()
     }
 
+    @SuppressLint("UsableSpace")
+    private fun availableBytes(context: Context, dir: File): Long {
+        val sm = context.getSystemService(StorageManager::class.java)
+        if (sm != null) {
+            runCatching {
+                return sm.getAllocatableBytes(sm.getUuidForPath(dir))
+            }
+        }
+        return dir.usableSpace
+    }
+
     private fun runDownload(
         context: Context,
         pack: EmojiPack,
@@ -359,7 +372,7 @@ internal object EmojiFontStore {
         val expectedSize = pack.exactSizeBytes
         val maxAllowedBytes = if (expectedSize > 0L) minOf(expectedSize, MAX_FONT_BYTES) else MAX_FONT_BYTES
         val expectedMin = maxOf(expectedSize, 1L)
-        if (dir.usableSpace <= expectedMin + FREE_SPACE_MARGIN_BYTES) {
+        if (availableBytes(context, dir) <= expectedMin + FREE_SPACE_MARGIN_BYTES) {
             return State.Failed(context.getString(R.string.emoji_err_low_space))
         }
 
@@ -374,7 +387,7 @@ internal object EmojiFontStore {
                     return State.Failed(context.getString(R.string.emoji_err_pack_too_large))
                 }
                 val requiredSpace = maxOf(contentLength, expectedMin)
-                if (dir.usableSpace <= requiredSpace + FREE_SPACE_MARGIN_BYTES) {
+                if (availableBytes(context, dir) <= requiredSpace + FREE_SPACE_MARGIN_BYTES) {
                     return State.Failed(context.getString(R.string.emoji_err_low_space))
                 }
 

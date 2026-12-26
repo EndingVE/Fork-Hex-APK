@@ -59,7 +59,12 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
             val iv = payload.copyOfRange(0, GCM_IV_LEN)
             val ciphertext = payload.copyOfRange(GCM_IV_LEN, payload.size)
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
-            val plaintext = cipher.doFinal(ciphertext).toString(Charsets.UTF_8).trim()
+            val decrypted = cipher.doFinal(ciphertext)
+            val plaintext = try {
+                decrypted.toString(Charsets.UTF_8).trim()
+            } finally {
+                decrypted.fill(0)
+            }
             if (plaintext.isEmpty()) {
                 KeyReadResult.Missing
             } else {
