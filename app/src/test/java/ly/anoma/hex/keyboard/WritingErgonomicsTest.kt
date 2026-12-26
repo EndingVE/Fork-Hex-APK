@@ -1144,4 +1144,64 @@ class WritingErgonomicsTest {
         assertTrue(engine.isCommonWord("en", "The"))
         assertFalse(engine.isCommonWord("en", "Xyzzyqwert"))
     }
+
+    @Test fun undoAutocorrectDoesNotReCorrectOnFirstSpaceAndOpenerAfterNewlineCapitalizes() {
+        val target = BufferTarget()
+        val config = TrackConfig()
+        val engine = KeyboardEngine(
+            target = target,
+            feedback = config,
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(model(it)) },
+            clock = { 1000L },
+        )
+        engine.surface = object : KeyboardSurface {
+            override fun showPage(page: KeyboardPage) {}
+            override fun suggestions(slots: List<Suggestion>) {}
+        }
+        engine.startInput(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT })
+        engine.configureTyping()
+
+        val grid = EmailSuggestionsTest.grid("es")
+        tapWord(engine, grid, "tambien")
+        engine.space()
+        assertEquals("también ", target.buf.toString())
+
+        engine.delete()
+        assertEquals("tambien", target.buf.toString())
+
+        engine.space()
+        assertEquals("tambien ", target.buf.toString())
+
+        val capTarget = BufferTarget("Hola\n")
+        val capConfig = object : TypingConfig {
+            override val autoCapitalize = true
+            override val autocorrect = false
+            override val suggestSwearWords = false
+            override val spatial = true
+            override val glideTyping = true
+            override val learnFromTyping = false
+            override fun blocked(language: String, original: String, replacement: String) = false
+            override fun undo(language: String, original: String, replacement: String) {}
+        }
+        val capEngine = KeyboardEngine(
+            target = capTarget,
+            feedback = capConfig,
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(model(it)) },
+            clock = { 1000L },
+        )
+        capEngine.surface = object : KeyboardSurface {
+            override fun showPage(page: KeyboardPage) {}
+            override fun suggestions(slots: List<Suggestion>) {}
+        }
+        capEngine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            initialSelStart = capTarget.buf.length
+            initialSelEnd = capTarget.buf.length
+        })
+        capEngine.configureTyping()
+        capEngine.type("¿")
+        assertTrue("Expected auto-caps after newline + '¿'", capEngine.uppercase)
+    }
 }

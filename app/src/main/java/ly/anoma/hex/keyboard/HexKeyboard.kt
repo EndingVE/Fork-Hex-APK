@@ -325,6 +325,7 @@ class HexKeyboard : InputMethodService() {
             nextActionId != currentEditorActionId
         ) {
             editorInputSessionSeq++
+            pendingDictation = null
         }
         currentEditorPackage = nextPackage
         currentEditorFieldId = nextFieldId
@@ -366,6 +367,7 @@ class HexKeyboard : InputMethodService() {
             nextActionId != currentEditorActionId
         ) {
             editorInputSessionSeq++
+            pendingDictation = null
         }
         if (packageChanged) {
             pendingDictation = null
@@ -420,12 +422,12 @@ class HexKeyboard : InputMethodService() {
     }
 
     private fun shouldPrewarmSpeech(): Boolean {
-        val model = SpeechModelRouter.defaultSelected(
+        val model = resolvePrewarmModelOrNull(
             preferences.speechModel,
-            ModelStore.isInstalledCached(SpeechModel.WhisperSmall),
-            ModelStore.isInstalledCached(SpeechModel.Orukeet),
-            ModelStore.isInstalledCached(SpeechModel.CohereNano),
-        )
+            ModelStore.isInstalledCachedOrNull(SpeechModel.WhisperSmall),
+            ModelStore.isInstalledCachedOrNull(SpeechModel.Orukeet),
+            ModelStore.isInstalledCachedOrNull(SpeechModel.CohereNano),
+        ) ?: return false
         val am = getSystemService(ActivityManager::class.java) ?: return (model != SpeechModel.Orukeet && model != SpeechModel.CohereNano)
         val info = ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)
@@ -717,7 +719,24 @@ class HexKeyboard : InputMethodService() {
         super.onDestroy()
     }
 
-    private companion object {
-        const val PENDING_DICTATION_TTL_MS = 60_000L
+    internal companion object {
+        private const val PENDING_DICTATION_TTL_MS = 60_000L
+
+        internal fun resolvePrewarmModelOrNull(
+            selected: SpeechModel?,
+            whisperSmallInstalled: Boolean?,
+            orukeetInstalled: Boolean?,
+            cohereNanoInstalled: Boolean?,
+        ): SpeechModel? {
+            if (whisperSmallInstalled == null || orukeetInstalled == null || cohereNanoInstalled == null) {
+                return null
+            }
+            return SpeechModelRouter.defaultSelected(
+                selected,
+                whisperSmallInstalled,
+                orukeetInstalled,
+                cohereNanoInstalled,
+            )
+        }
     }
 }

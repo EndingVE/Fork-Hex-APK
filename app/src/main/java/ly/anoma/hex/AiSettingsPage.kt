@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -137,6 +138,7 @@ internal fun AiStructuringPage(
     var sandboxError by remember { mutableStateOf<String?>(null) }
     var aiKeySaving by remember { mutableStateOf(false) }
     var aiKeySaveFailed by remember { mutableStateOf(false) }
+    val latestAiKeyDraft by rememberUpdatedState(aiKeyDraft)
     var testJob by remember { mutableStateOf<Job?>(null) }
     var sandboxCancel by remember { mutableStateOf<RewriteCancel?>(null) }
     var activeTestCancel by remember { mutableStateOf<RewriteCancel?>(null) }
@@ -269,7 +271,7 @@ internal fun AiStructuringPage(
                         val saved = withContext(Dispatchers.IO) { speech.saveApiKey(draft) }
                         if (saved) {
                             OpenCodeGoRewriter.shared(context).resetCircuit()
-                            onAiKeyDraftChange("")
+                            if (latestAiKeyDraft == draft) onAiKeyDraftChange("")
                             onAiTestStatusChange(null)
                             aiKeySaveFailed = false
                         } else {
@@ -283,13 +285,14 @@ internal fun AiStructuringPage(
                     modifier = Modifier.weight(1f),
                     enabled = canClear,
                 ) {
+                    val draftBeforeClear = aiKeyDraft
                     aiKeySaving = true
                     aiKeySaveFailed = false
                     scope.launch {
                         val cleared = withContext(Dispatchers.IO) { speech.saveApiKey(null) }
                         if (cleared) {
                             OpenCodeGoRewriter.shared(context).resetCircuit()
-                            onAiKeyDraftChange("")
+                            if (latestAiKeyDraft == draftBeforeClear) onAiKeyDraftChange("")
                             onAiTestStatusChange(null)
                             aiKeySaveFailed = false
                         } else {

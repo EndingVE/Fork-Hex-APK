@@ -126,6 +126,7 @@ internal class GifCache(maxMemoryKb: Int = 16 * 1024) {
         fun allowedMediaUrl(url: URL, allowLoopbackHttp: Boolean): Boolean {
             if (url.userInfo != null) return false
             val host = url.host.lowercase(Locale.ROOT)
+            if (!GifUrlValidator.hasStrictAuthority(null, url, host)) return false
             val loopback = allowLoopbackHttp && url.protocol == "http" && (host == "127.0.0.1" || host == "localhost")
             val productionHost = host == "klipy.com" || host.endsWith(".klipy.com") ||
                 host == "giphy.com" || host.endsWith(".giphy.com")

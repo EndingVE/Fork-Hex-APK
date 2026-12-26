@@ -56,4 +56,33 @@ class SpokenPunctuationEsTest {
         assertEquals("Hola.\n\nEs otro párrafo", SpokenPunctuation.format("Hola punto y aparte es otro párrafo", "es"))
         assertEquals("Hello; is it?", SpokenPunctuation.format("Hello semicolon is it question mark", "en"))
     }
+
+    @Test fun dosPuntosArrobaAndForeignNounGuardsStayProse() {
+        for (prose in listOf(
+            "necesito dos puntos para aprobar",
+            "sacó dos puntos en el examen",
+            "conseguir dos puntos es clave",
+            "falta dos puntos de ventaja",
+        )) {
+            assertEquals(prose, SpokenPunctuation.format(prose, "es"))
+        }
+        assertEquals("Lista: leche y pan", SpokenPunctuation.format("Lista dos puntos leche y pan", "es"))
+
+        for (prose in listOf(
+            "símbolo arroba de",
+            "tecla arroba es importante",
+            "pon el símbolo arroba aquí",
+            "escribe arroba de nuevo",
+        )) {
+            assertEquals(prose, SpokenPunctuation.format(prose, "es"))
+        }
+        assertEquals("usuario juan@hex", SpokenPunctuation.format("usuario juan arroba hex", "es"))
+
+        assertEquals("Punkt ist wichtig", SpokenPunctuation.format("Punkt ist wichtig", "de"))
+        assertEquals("Punkt zehn Uhr", SpokenPunctuation.format("Punkt zehn Uhr", "de"))
+        assertEquals("ponto de vista", SpokenPunctuation.format("ponto de vista", "pt"))
+        assertEquals("ponto principal", SpokenPunctuation.format("ponto principal", "pt"))
+        assertEquals("símbolo arroba de", SpokenPunctuation.format("símbolo arroba de", "pt"))
+        assertEquals("usuario joao@hex", SpokenPunctuation.format("usuario joao arroba hex", "pt"))
+    }
 }

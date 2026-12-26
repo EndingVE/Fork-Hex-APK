@@ -354,6 +354,11 @@ class DictationPostProcessorTest {
             "¿Cómo estás?",
             SpokenText.continuing("¿Cómo estás?", "¿", "es"),
         )
+        assertEquals("¿etc.", SpokenText.droppingFinalFullStop("¿etc."))
+        assertEquals(
+            "P. ej. hola.",
+            SpokenText.style("p. ej. hola", LocalFormat.Prose, "es", alreadyCleaned = true),
+        )
     }
 
 }

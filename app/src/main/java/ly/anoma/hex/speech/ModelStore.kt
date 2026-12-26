@@ -36,6 +36,8 @@ internal object ModelStore {
     private const val COHERE_NANO_DIR_NAME = "cohere-transcribe-2-nano-q5km"
     private const val COHERE_NANO_FILE_NAME = "cohere-transcribe-2.0-nano-Q5_K_M.gguf"
     private const val FREE_SPACE_MARGIN_BYTES = 32_000_000L
+    private val STRICT_ASCII_HOST_REGEX =
+        Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
 
     internal val WHISPER_SMALL_FILES = listOf(
         ModelFileSpec(
@@ -187,9 +189,13 @@ internal object ModelStore {
 
     internal fun isAllowedUrl(target: URL): Boolean {
         val host = target.host.lowercase(Locale.ROOT)
+        if (host.isEmpty() || host.length > 253 || !STRICT_ASCII_HOST_REGEX.matches(host)) return false
+        val expectedAuthority = if (target.port == -1) host else "$host:${target.port}"
+        val authorityMatches = target.authority != null && target.authority.lowercase(Locale.ROOT) == expectedAuthority
         return target.protocol == "https" &&
             target.userInfo == null &&
             target.port in listOf(-1, 443) &&
+            authorityMatches &&
             (host == "huggingface.co" || host.endsWith(".cdn.hf.co") || host == "cas-bridge.xethub.hf.co")
     }
 
@@ -205,8 +211,8 @@ internal object ModelStore {
         }
     }
 
-    /** In-memory installation check backed by [states]; inspects disk at most once and caches it. */
-    fun isInstalledCached(model: SpeechModel): Boolean {
+    /** In-memory installation check returning null before [refresh] has populated the cache. */
+    fun isInstalledCachedOrNull(model: SpeechModel): Boolean? {
         if (!model.downloadable) return true
         val state = progress.value[model]
         if (state == State.Ready) {
@@ -215,7 +221,7 @@ internal object ModelStore {
         }
         if (state is State.Loading || state == State.Retry) return false
         installedCache[model]?.let { return it }
-        val baseDir = cachedBaseDir ?: return false
+        val baseDir = cachedBaseDir ?: return null
         val installed = isInstalled(baseDir, model)
         installedCache[model] = installed
         if (installed) {
@@ -228,6 +234,9 @@ internal object ModelStore {
         return installed
     }
 
+    /** In-memory installation check backed by [states]; inspects disk at most once and caches it. */
+    fun isInstalledCached(model: SpeechModel): Boolean = isInstalledCachedOrNull(model) ?: false
+
     internal fun resetCacheForTest(baseDir: File? = null) {
         synchronized(stateLock) {
             installedCache.clear()
@@ -238,7 +247,6 @@ internal object ModelStore {
 
     fun refresh(context: Context) {
         val baseDir = context.noBackupFilesDir
-        cachedBaseDir = baseDir
         synchronized(stateLock) {
             val next = progress.value.toMutableMap()
             for (model in SpeechModel.entries) {
@@ -255,6 +263,7 @@ internal object ModelStore {
                 }
             }
             progress.value = next
+            cachedBaseDir = baseDir
         }
     }
 

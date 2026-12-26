@@ -121,6 +121,18 @@ class EmojiFontStoreTest {
         assertFalse(OpenTypeColorInspector.isAndroidColorFont(garbage))
     }
 
+    @Test
+    fun deletingPackBlocksStartingDownloadUntilCleared() {
+        EmojiFontStore.setDeletingForTest(EmojiPack.Twemoji, true)
+        try {
+            assertFalse(EmojiFontStore.canStartDownload(EmojiPack.Twemoji))
+            assertFalse(EmojiFontStore.hasActiveJobForTest(EmojiPack.Twemoji))
+        } finally {
+            EmojiFontStore.setDeletingForTest(EmojiPack.Twemoji, false)
+        }
+        assertTrue(EmojiFontStore.canStartDownload(EmojiPack.Twemoji))
+    }
+
     private fun buildSfntHeader(sfntVersion: Int, tags: List<String>): ByteArray {
         val buf = ByteBuffer.allocate(12 + tags.size * 16)
         buf.putInt(sfntVersion)

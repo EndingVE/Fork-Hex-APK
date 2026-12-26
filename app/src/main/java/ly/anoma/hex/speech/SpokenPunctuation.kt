@@ -326,7 +326,7 @@ internal object SpokenPunctuation {
     private val numeric = setOf(Family.Comma, Family.Period, Family.Colon)
     private val sentenceEnds = setOf(Family.Question, Family.Exclamation, Family.Period)
 
-    private val ambiguousFollowerWords = setOf("punto", "period", "point", "dash", "colon")
+    private val ambiguousFollowerWords = setOf("punto", "period", "point", "punkt", "ponto", "dash", "colon", "arroba")
 
     /** Strict: needs the line's end, a mark after it, or a clause start. Following: needs words after it. */
     private enum class Placement { Lenient, Strict, Following, StrictFollowing }
@@ -337,11 +337,13 @@ internal object SpokenPunctuation {
         val family: Family,
         placement: Placement,
         val exemptFromNounPhrase: Boolean = false,
+        checksGlobalFollowers: Boolean? = null,
     ) {
         val words = fold(phrase).split(' ', '-').filter(String::isNotEmpty)
         val strict = placement == Placement.Strict || placement == Placement.StrictFollowing
         val needsFollowing = placement == Placement.Following || placement == Placement.StrictFollowing
-        val checksGlobalFollowers = words.size == 1 && words[0] in ambiguousFollowerWords
+        val checksGlobalFollowers: Boolean =
+            checksGlobalFollowers ?: (words.size == 1 && words[0] in ambiguousFollowerWords)
     }
     private fun c(
         phrase: String,
@@ -349,7 +351,8 @@ internal object SpokenPunctuation {
         family: Family,
         placement: Placement = Placement.Lenient,
         exemptFromNounPhrase: Boolean = false,
-    ) = Command(phrase, mark, family, placement, exemptFromNounPhrase)
+        checksGlobalFollowers: Boolean? = null,
+    ) = Command(phrase, mark, family, placement, exemptFromNounPhrase, checksGlobalFollowers)
 
     private fun words(s: String) = s.split(' ').filter(String::isNotEmpty).map(::fold)
 
@@ -504,7 +507,7 @@ internal object SpokenPunctuation {
                 c("punto final", Attach("."), Family.Period),
                 c("punto", Attach("."), Family.Period, Placement.Strict),
                 c("coma", Attach(","), Family.Comma),
-                c("dos puntos", Attach(":"), Family.Colon, Placement.Following),
+                c("dos puntos", Attach(":"), Family.Colon, Placement.Following, checksGlobalFollowers = true),
                 c("abrir signo de interrogación", Open("¿"), Family.Question),
                 c("abre signo de interrogación", Open("¿"), Family.Question),
                 c("signo de interrogación de apertura", Open("¿"), Family.Question),
@@ -589,6 +592,9 @@ internal object SpokenPunctuation {
                 "tercer cuyo cuya",
             numbers = "cero uno dos tres cuatro cinco seis siete ocho nueve diez",
             prepositions = "a en con por para sin entre sobre hasta desde ante tras",
+            familyBlockers = mapOf(
+                Family.At to "símbolo simbolo signo tecla carácter caracter letra",
+            ),
             followers = "de del es era fue son está estaba para en que",
             familyFollowers = mapOf(
                 Family.Period to "medio muerto fuerte débil clave crítico cardinal cardinales culminante neutro álgido exacto",
@@ -596,6 +602,7 @@ internal object SpokenPunctuation {
                 Family.Colon to "más menos importantes clave principales",
                 Family.Slash to "de libre lateral superior inferior fija",
                 Family.Dash to "de horizontal vertical diplomática",
+                Family.At to "tecla signo símbolo simbolo",
             ),
             starters = "yo tú ella nosotros nosotras ellos ellas usted ustedes y pero o entonces porque también gracias " +
                 "por nos te me se que qué como cómo cuando donde hola sí si no vale bueno oye saludos espero ya pues " +
@@ -798,6 +805,9 @@ internal object SpokenPunctuation {
                 "dos das no na nas ao aos pelo pela pelos pelas de bom grande mesmo último primeiro dois duas",
             numbers = "zero um uma dois duas três quatro cinco seis sete oito nove dez",
             prepositions = "em com por para sem entre sobre",
+            familyBlockers = mapOf(
+                Family.At to "símbolo simbolo sinal tecla caractere letra",
+            ),
             followers = "de do da dos das era são foi principal importante chave central fraco forte crucial em morto " +
                 "alto baixo",
             starters = "eu tu você ele ela nós eles elas vocês e mas ou então porque também obrigado obrigada olá oi " +

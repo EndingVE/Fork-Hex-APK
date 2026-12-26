@@ -6,6 +6,7 @@ import java.io.Closeable
 import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.URL
 import java.net.URLDecoder
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
@@ -417,5 +418,38 @@ class GifProviderTest {
         prefs.customGiphyKey = "enc-giphy-1"
         assertTrue(prefs.hasCustomGiphyKey())
         assertNotEquals(withKlipyFp, prefs.customKeyFingerprint())
+    }
+
+    @Test fun urlValidatorsRejectParserDifferentialHostVectorsAndAllowValidQueries() {
+        val giphyHosts = setOf("giphy.com")
+        val maliciousUrls = listOf(
+            "https://giphy.com%2f.evil.com/gifs/a",
+            "https://giphy.com%5c.evil.com/gifs/a",
+            "https://evil.com%40giphy.com/gifs/a",
+            "https://giphy.com%3f.evil.com/gifs/a",
+            "https://giphy.com%23.evil.com/gifs/a",
+            "https://giphy.com%00.evil.com/gifs/a",
+            "https://giphy.com;a=b/gifs/a",
+            "https://giphy.com\u202e/gifs/a",
+            "https://giphy.com\u00a0/gifs/a",
+            "https://.giphy.com/gifs/a",
+            "https://foo..giphy.com/gifs/a",
+            "https://evil.com\\@giphy.com/gifs/a",
+            "https://giphy.com\r\nX-Test: 1/gifs/a",
+        )
+        for (bad in maliciousUrls) {
+            assertFalse("Expected isTrustedShareUrl to reject $bad", GifUrlValidator.isTrustedShareUrl(bad, giphyHosts))
+            val parsed = runCatching { URL(bad) }.getOrNull()
+            if (parsed != null) {
+                assertFalse("Expected allowedMediaUrl to reject $bad", GifCache.allowedMediaUrl(parsed, allowLoopbackHttp = false))
+            }
+        }
+
+        val validWithPort = "https://giphy.com:443/gifs/abc"
+        val validWithPipeQuery = "https://media0.giphy.com/media/abc/giphy.gif?cid=1|2&rid=test"
+        assertTrue(GifUrlValidator.isTrustedShareUrl(validWithPort, giphyHosts))
+        assertTrue(GifUrlValidator.isTrustedShareUrl(validWithPipeQuery, giphyHosts))
+        assertTrue(GifCache.allowedMediaUrl(URL(validWithPort), allowLoopbackHttp = false))
+        assertTrue(GifCache.allowedMediaUrl(URL(validWithPipeQuery), allowLoopbackHttp = false))
     }
 }

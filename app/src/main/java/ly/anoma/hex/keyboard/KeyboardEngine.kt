@@ -374,7 +374,7 @@ internal class KeyboardEngine(
         val withoutOpeners = raw.trimEnd { it in OPENING_MARKS }
         if (withoutOpeners.length == raw.length) return false
         if (endsWithAbbreviation(withoutOpeners)) return false
-        val trimmed = withoutOpeners.trimEnd { it.isWhitespace() }
+        val trimmed = withoutOpeners.trimEnd { it.isWhitespace() && it != '\n' }
         return trimmed.isEmpty() || trimmed.last() in ".!?\n"
     }
 
@@ -1297,7 +1297,7 @@ internal class KeyboardEngine(
                     editObserver?.onPassiveSnapshot(b, around.after)
                 }
             }
-            prefix = b.dropLast(typed.length).takeLast(40); word?.restored(typed, prefix)
+            prefix = b.dropLast(typed.length).takeLast(40); word?.restored(typed, prefix, undone = true)
             if (expectedCaret >= 0) expectedCaret += last.original.length - last.replacement.length - last.trailing.length
             surface?.suggestions(listOf(Suggestion(typed, Suggestion.Kind.Typed))); return
         }

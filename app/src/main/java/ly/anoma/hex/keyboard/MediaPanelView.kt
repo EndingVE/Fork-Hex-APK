@@ -1381,7 +1381,8 @@ internal class MediaPanelView(
                     updateEmptyState()
                     return@post
                 }
-                val safeUrl = item.shareUrl.takeIf(::isSafeGifShareUrl)
+                val trimmedUrl = item.shareUrl.trim()
+                val safeUrl = trimmedUrl.takeIf(::isSafeGifShareUrl)
                 val linkUri = safeUrl?.let { runCatching { Uri.parse(it) }.getOrNull() }
                 val committed = uri != null && ime.engine.commitGif(uri, variant.mimeType, item.title, linkUri)
                 if (committed) {
@@ -1395,12 +1396,13 @@ internal class MediaPanelView(
     }
 
     private fun fallbackCopyGifLink(item: GifItem) {
-        if (!isSafeGifShareUrl(item.shareUrl)) {
+        val trimmedUrl = item.shareUrl.trim()
+        if (!isSafeGifShareUrl(trimmedUrl)) {
             showPanelNotice(context.getString(R.string.media_gif_unavailable))
             return
         }
         val clipboard = context.getSystemService(ClipboardManager::class.java)
-        clipboard?.setPrimaryClip(ClipData.newPlainText(item.title, item.shareUrl))
+        clipboard?.setPrimaryClip(ClipData.newPlainText(item.title, trimmedUrl))
         host.closeEmoji()
         host.showNotice(context.getString(R.string.media_gif_link_copied))
     }

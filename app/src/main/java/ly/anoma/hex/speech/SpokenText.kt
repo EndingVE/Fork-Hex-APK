@@ -183,7 +183,7 @@ internal object SpokenText {
         if (line[stop] == '.') {
             var start = stop
             while (start > 0 && !line[start - 1].isWhitespace()) start--
-            val word = line.substring(start, stop).lowercase(Locale.ROOT)
+            val word = line.substring(start, stop).trimStart { it in openingSkip }.lowercase(Locale.ROOT)
             val initials = word.split('.')
             val initialism = initials.size >= 2 && initials.all { it.length == 1 && it[0].isLetter() }
             if (word.endsWith('.') || initialism || word in abbreviations) return line
@@ -265,7 +265,7 @@ internal object SpokenText {
                 c in ".!?" -> {
                     if (c == '.') {
                         val word = wordBeforeDot(text, i)
-                        if (isNonTitleAbbreviation(word) || isInitialism(word)) {
+                        if (isNonTitleAbbreviation(word) || isInitialism(word) || isSingleInitial(word)) {
                             ended = false
                             next = false
                             continue

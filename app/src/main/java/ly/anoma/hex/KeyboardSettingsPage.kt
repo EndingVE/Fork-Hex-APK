@@ -422,6 +422,8 @@ internal fun KeyboardPage(
 
     val klipyStatus = gifKeyStatus(hasCustomKlipyKey, hasEffectiveKlipyKey)
     val giphyStatus = gifKeyStatus(hasCustomGiphyKey, hasEffectiveGiphyKey)
+    val latestKlipyDraft by rememberUpdatedState(klipyKeyDraft)
+    val latestGiphyDraft by rememberUpdatedState(giphyKeyDraft)
     Card {
         Entry(
             stringResource(R.string.keyboard_gif_search_title),
@@ -448,13 +450,14 @@ internal fun KeyboardPage(
                         val draft = klipyKeyDraft
                         scope.launch {
                             withContext(Dispatchers.IO) { gifPreferences.customKlipyKey = draft }
-                            onKlipyKeyDraftChange("")
+                            if (latestKlipyDraft == draft) onKlipyKeyDraftChange("")
                         }
                     },
                     onClear = {
+                        val draftBeforeClear = klipyKeyDraft
                         scope.launch {
                             withContext(Dispatchers.IO) { gifPreferences.customKlipyKey = null }
-                            onKlipyKeyDraftChange("")
+                            if (latestKlipyDraft == draftBeforeClear) onKlipyKeyDraftChange("")
                         }
                     },
                 )
@@ -473,13 +476,14 @@ internal fun KeyboardPage(
                         val draft = giphyKeyDraft
                         scope.launch {
                             withContext(Dispatchers.IO) { gifPreferences.customGiphyKey = draft }
-                            onGiphyKeyDraftChange("")
+                            if (latestGiphyDraft == draft) onGiphyKeyDraftChange("")
                         }
                     },
                     onClear = {
+                        val draftBeforeClear = giphyKeyDraft
                         scope.launch {
                             withContext(Dispatchers.IO) { gifPreferences.customGiphyKey = null }
-                            onGiphyKeyDraftChange("")
+                            if (latestGiphyDraft == draftBeforeClear) onGiphyKeyDraftChange("")
                         }
                     },
                 )

@@ -1,8 +1,10 @@
 package ly.anoma.hex.speech
 
 import android.content.SharedPreferences
+import ly.anoma.hex.keyboard.HexKeyboard
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -419,6 +421,28 @@ class SpeechModelTest {
         assertFalse(ModelStore.isAllowedUrl(URL("https://huggingface.co:8443/model.bin")))
         assertFalse(ModelStore.isAllowedUrl(URL("https://evil.example/model.bin")))
         assertFalse(ModelStore.isAllowedUrl(URL("https://nothuggingface.co/model.bin")))
+        assertFalse(ModelStore.isAllowedUrl(URL("https://huggingface.co%2f.evil.example/model.bin")))
+        assertFalse(ModelStore.isAllowedUrl(URL("https://evil.example%40huggingface.co/model.bin")))
+        assertFalse(ModelStore.isAllowedUrl(URL("https://huggingface.co;a=b/model.bin")))
+        assertFalse(ModelStore.isAllowedUrl(URL("https://huggingface.co\u202e/model.bin")))
+        assertFalse(ModelStore.isAllowedUrl(URL("https://.cdn.hf.co/model.bin")))
+        assertFalse(ModelStore.isAllowedUrl(URL("https://foo..cdn.hf.co/model.bin")))
+    }
+
+    @Test fun coldStartCacheReturnsNullAndBlocksPrewarmUntilRefreshed() {
+        try {
+            ModelStore.resetCacheForTest(null)
+            assertNull(ModelStore.isInstalledCachedOrNull(SpeechModel.Orukeet))
+            assertNull(HexKeyboard.resolvePrewarmModelOrNull(SpeechModel.Orukeet, null, null, null))
+
+            assertEquals(
+                SpeechModel.Orukeet,
+                HexKeyboard.resolvePrewarmModelOrNull(SpeechModel.Orukeet, false, true, false),
+            )
+            assertFalse(SpeechMemoryPolicy.canPrewarm(SpeechModel.Orukeet, 1_024L * 1024 * 1024, false))
+        } finally {
+            ModelStore.resetCacheForTest(null)
+        }
     }
 
     @Test fun runDownloadValidatesSha256CleansOrphanPartialsAndHonorsCancellation() {

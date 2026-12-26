@@ -55,6 +55,25 @@ internal interface GifProvider {
 }
 
 internal object GifUrlValidator {
+    private val STRICT_ASCII_HOST_REGEX =
+        Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
+
+    internal fun hasStrictAuthority(rawUrl: String?, parsed: URL, host: String): Boolean {
+        if (rawUrl != null) {
+            if (rawUrl.any { it.code <= 0x1F || it.code == 0x7F }) return false
+            val schemeEnd = rawUrl.indexOf("://")
+            if (schemeEnd >= 0) {
+                val authorityStart = schemeEnd + 3
+                val authorityEnd = rawUrl.indexOfAny(charArrayOf('/', '?', '#'), startIndex = authorityStart)
+                    .let { if (it == -1) rawUrl.length else it }
+                if ('\\' in rawUrl.substring(authorityStart, authorityEnd)) return false
+            }
+        }
+        if (host.isEmpty() || host.length > 253 || !STRICT_ASCII_HOST_REGEX.matches(host)) return false
+        val expectedAuthority = if (parsed.port == -1) host else "$host:${parsed.port}"
+        return parsed.authority != null && parsed.authority.lowercase(Locale.ROOT) == expectedAuthority
+    }
+
     fun isTrustedShareUrl(url: String, allowedHosts: Set<String>): Boolean {
         if (url.isBlank() || allowedHosts.isEmpty()) return false
         val parsed = runCatching { URL(url) }.getOrNull() ?: return false
@@ -62,7 +81,7 @@ internal object GifUrlValidator {
             return false
         }
         val host = parsed.host.lowercase(Locale.ROOT)
-        if (host.isEmpty()) return false
+        if (!hasStrictAuthority(url, parsed, host)) return false
         return allowedHosts.any { allowed ->
             val domain = allowed.lowercase(Locale.ROOT)
             host == domain || host.endsWith(".$domain")
