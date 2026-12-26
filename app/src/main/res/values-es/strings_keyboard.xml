@@ -6,7 +6,9 @@
     <string name="keyboard_cancel_dictation">Cancelar dictado</string>
     <string name="keyboard_finish_dictation">Terminar dictado</string>
     <string name="keyboard_transcribing">Transcribiendo</string>
+    <string name="keyboard_transcribing_progress">Transcribiendo…</string>
     <string name="keyboard_structuring">Estructurando</string>
+    <string name="keyboard_structuring_progress">Estructurando…</string>
     <string name="keyboard_recording">Grabando</string>
     <string name="keyboard_literal">“%1$s”</string>
     <string name="keyboard_keep">Mantener %1$s</string>
@@ -100,6 +102,8 @@
     <string name="clipboard_pin">Fijar</string>
     <string name="clipboard_unpin">Desfijar</string>
     <string name="clipboard_delete">Eliminar</string>
+    <string name="clipboard_expand">Expandir clip</string>
+    <string name="clipboard_collapse">Contraer clip</string>
 
     <!-- Panel de edición -->
     <string name="edit_pad_select">Selec</string>
@@ -108,6 +112,7 @@
     <string name="edit_pad_cut">Cortar</string>
     <string name="edit_pad_paste">Pegar</string>
     <string name="edit_pad_undo">Deshacer</string>
+    <string name="edit_pad_redo">Rehacer</string>
     <string name="edit_pad_home">Inicio</string>
     <string name="edit_pad_end">Fin</string>
     <string name="edit_pad_delete">Borrar</string>
@@ -133,6 +138,32 @@
     <string name="ai_bar_err_rate">Límite temporal</string>
     <string name="ai_bar_err_timeout">Tiempo agotado</string>
     <string name="ai_bar_err_network">Sin conexión</string>
+
+    <!-- Wave C1 tira, post-dictado, instrucción IA y ergonomía -->
+    <plurals name="strip_undo_words">
+        <item quantity="one">Deshacer (%1$d palabra)</item>
+        <item quantity="many">Deshacer (%1$d palabras)</item>
+        <item quantity="other">Deshacer (%1$d palabras)</item>
+    </plurals>
+    <plurals name="strip_delete_slide">
+        <item quantity="one">Borrar: %1$d palabra</item>
+        <item quantity="many">Borrar: %1$d palabras</item>
+        <item quantity="other">Borrar: %1$d palabras</item>
+    </plurals>
+    <string name="strip_cursor_mode">‹ Cursor ›</string>
+    <string name="strip_reinsert_dictation">Reinsertar</string>
+    <string name="strip_post_original">Original</string>
+    <string name="strip_post_formal">Formal</string>
+    <string name="strip_post_list">Lista</string>
+    <string name="strip_post_undo">Deshacer</string>
+    <string name="strip_dismiss_post_dictation">Cerrar acciones de dictado</string>
+    <string name="strip_word_forgotten">Se olvidó «%1$s»</string>
+    <string name="keyboard_dictation_near_limit">Quedan 10 segundos</string>
+    <string name="keyboard_ai_missing_key_notice">Agrega una API key de OpenCode Go en Ajustes</string>
+    <string name="ai_custom_prompt_hint">Instrucción para IA…</string>
+    <string name="ai_custom_prompt_empty">Escribe una instrucción primero</string>
+    <string name="ai_saved_snippet_notice">Guardado como snippet ;%1$s</string>
+    <string name="ai_saved_snippet_failed">No se pudo guardar el snippet</string>
 
     <!-- Ajustes de Hex › Teclado -->
     <string name="settings_auto_capitalisation">Mayúsculas automáticas</string>

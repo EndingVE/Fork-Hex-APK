@@ -13,13 +13,16 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.core.view.isVisible
 import ly.anoma.hex.R
 import ly.anoma.hex.ai.LiveTranslateMode
 import ly.anoma.hex.emoji.EmojiFontStore
+import ly.anoma.hex.sensory.OneHandedMode
 import ly.anoma.hex.speech.SpeechPhase
 import ly.anoma.hex.typing.EmojiPrediction
 import ly.anoma.hex.typing.Suggestion
@@ -36,6 +39,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     /** A view that fades while pressed: the flat themes' pressed state, with no box to darken. */
     private inner class FadeFrame(private val fades: Boolean = true) : FrameLayout(context) {
         var onPress: ((Boolean) -> Unit)? = null
+        override fun performClick(): Boolean = super.performClick()
         override fun setPressed(pressed: Boolean) {
             val changed = pressed != isPressed
             super.setPressed(pressed)
@@ -65,12 +69,25 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     private val leftSlot = FrameLayout(context)
     private val statusText = TextView(context)
     private val otpPill = TextView(context)
+    private val actionChip = TextView(context)
+    private val postDictationScroll = HorizontalScrollView(context).apply {
+        isHorizontalScrollBarEnabled = false
+        overScrollMode = OVER_SCROLL_NEVER
+        visibility = GONE
+    }
+    private val postDictationRow = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
     private val slotRow = LinearLayout(context)
     private val slotViews = List(3) { FadeFrame() }
     private val fixLines = List(3) { View(context) }
     private val words = List(3) { TextView(context) }
     private val dividers = List(2) { View(context) }
     private var offered = arrayOfNulls<String>(3)
+    private var offeredKinds = arrayOfNulls<Suggestion.Kind>(3)
+    private var pendingUndoChip: UndoChip? = null
+    private var gestureBanner: String? = null
     private var emojiPrediction: EmojiPrediction? = null
     private val emojiHintView = FadeFrame()
     private val emojiHintText = TextView(context)
@@ -85,6 +102,12 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
 
     private val well = FrameLayout(context)
     private val scope = DotScopeView(context, look)
+    private val recordingWarning = TextView(context)
+    private var recordingWarningText: String? = null
+    private val clearRecordingWarning = Runnable {
+        recordingWarningText = null
+        recordingWarning.visibility = GONE
+    }
     private val cancelKey = FadeFrame()
     private val cancelIcon = icon(R.drawable.ic_cancel)
     private val hexKey = FadeFrame(fades = !look.flat)
@@ -151,21 +174,40 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             paintOtpPill()
             setOnClickListener {
                 val otp = ime.clipboardStore.activeOtp()
-                if (otp != null && !ime.engine.secure) {
+                if (otp != null && !ime.isClipboardRestricted) {
                     ime.engine.commitMediaText(otp.code)
                     ime.clipboardStore.dismissOtp()
                 }
                 update()
             }
         }
+        actionChip.apply {
+            useInter(600); textSize = 12.5f * glyphScale; includeFontPadding = false
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
+            setPadding(dp(11), dp(4), dp(11), dp(4))
+            isFocusable = true
+            visibility = GONE
+            paintActionChip()
+        }
+        buildPostDictationBar()
         leftSlot.addView(statusText, LayoutParams(-1, -1))
+        val stripChipTouchH = minOf(dp(40), (2 * centre).coerceAtLeast(dp(38)))
         leftSlot.addView(
             otpPill,
-            LayoutParams(LayoutParams.WRAP_CONTENT, px(28f * fit.strip), Gravity.START or Gravity.CENTER_VERTICAL).apply {
+            LayoutParams(LayoutParams.WRAP_CONTENT, stripChipTouchH, Gravity.START or Gravity.CENTER_VERTICAL).apply {
                 marginStart = dp(8)
                 marginEnd = dp(4)
             },
         )
+        leftSlot.addView(
+            actionChip,
+            LayoutParams(LayoutParams.WRAP_CONTENT, stripChipTouchH, Gravity.START or Gravity.CENTER_VERTICAL).apply {
+                marginStart = dp(8)
+                marginEnd = dp(4)
+            },
+        )
+        postDictationScroll.addView(postDictationRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+        leftSlot.addView(postDictationScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         idleRow.addView(leftSlot, LinearLayout.LayoutParams(0, -1, 1f))
         for (i in 0..2) {
             if (i > 0) slotRow.addView(dividers[i - 1].apply { setBackgroundColor(look.rule); visibility = if (look.flat) GONE else VISIBLE },
@@ -178,6 +220,15 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             slotViews[i].apply {
                 isFocusable = true
                 setOnClickListener { offered[i]?.let(ime.engine::pickSuggestion) }
+                setOnLongClickListener {
+                    val word = offered[i] ?: return@setOnLongClickListener false
+                    if (offeredKinds[i] == Suggestion.Kind.Typed) return@setOnLongClickListener false
+                    if (!ime.engine.canLearnPersonal || ime.editorIncognito) return@setOnLongClickListener false
+                    val lang = ime.layoutLanguage.layoutCode
+                    ime.learned.demoteWord(lang, word, penalty = 5)
+                    showNotice(context.getString(R.string.strip_word_forgotten, word))
+                    true
+                }
                 addView(words[i], LayoutParams(LayoutParams.WRAP_CONTENT, px(30f * fit.strip), Gravity.CENTER))
                 // The flat themes mark the autocorrection with a thin accent line, not a chip.
                 addView(fixLines[i].apply { setBackgroundColor(look.accent); visibility = GONE },
@@ -198,9 +249,15 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             isFocusable = true
             visibility = GONE
             setOnClickListener { emojiPrediction?.emoji?.let(ime.engine::pickEmoji) }
+            setOnLongClickListener {
+                val alts = emojiPrediction?.alternatives.orEmpty()
+                if (alts.isEmpty()) return@setOnLongClickListener false
+                host.openAccents(alts)
+                true
+            }
             addView(emojiHintText, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         }
-        idleRow.addView(emojiHintView, LinearLayout.LayoutParams(dp(38), -1))
+        idleRow.addView(emojiHintView, LinearLayout.LayoutParams(dp(40), -1))
         liveTranslateChip.apply {
             useInter(600); textSize = 11.5f * glyphScale; includeFontPadding = false
             maxLines = 1; gravity = Gravity.CENTER
@@ -212,7 +269,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         }
         idleRow.addView(
             liveTranslateChip,
-            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, px(26f * fit.strip)).apply {
+            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, stripChipTouchH).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 marginEnd = dp(2)
             },
@@ -234,7 +291,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             setOnClickListener { host.toggleAiBar() }
             addView(aiKeyText, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         }
-        idleRow.addView(aiKey, LinearLayout.LayoutParams(dp(34), -1))
+        idleRow.addView(aiKey, LinearLayout.LayoutParams(dp(40), -1))
         menuKey.apply {
             useInter(550); gravity = Gravity.CENTER; textSize = 14f * glyphScale; setTextColor(ink); look.shadowed(this)
             setOnClickListener { if (choosing) host.closeMenu() else host.openMenu() }
@@ -255,11 +312,23 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             well.addView(waveView, LayoutParams(-1, -1).apply { marginStart = dp(14); marginEnd = dp(14) })
             busy.apply {
                 useInter(500); setTextColor(quiet); textSize = 14f * glyphScale; maxLines = 1; gravity = Gravity.CENTER; alpha = 0f
-                text = context.getString(R.string.keyboard_transcribing) + "\u2026"; look.shadowed(this)
+                text = context.getString(R.string.keyboard_transcribing_progress); look.shadowed(this)
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             }
             well.addView(busy, LayoutParams(-1, -1))
         } else well.addView(scope, LayoutParams(-1, -1).apply { marginStart = dp(10); marginEnd = dp(10) })
+        recordingWarning.apply {
+            useInter(600); textSize = 12f * glyphScale; includeFontPadding = false
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
+            setPadding(dp(10), dp(3), dp(10), dp(3))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = GONE
+            paintRecordingWarning()
+        }
+        well.addView(
+            recordingWarning,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER),
+        )
         val wellStart = side + px(KeyboardMetrics.GAP / 2)
         addView(well, LayoutParams(-1, pill, Gravity.CENTER_VERTICAL).apply {
             marginStart = wellStart; marginEnd = side + hexWidth + cancelWidth - (cancelWidth - pill) / 2 + dp(6)
@@ -291,7 +360,11 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
                 addView(spinner, LayoutParams(px(18f * glyphScale), px(18f * glyphScale), Gravity.CENTER))
             }
             setOnClickListener { ime.toggleSpeech() }
-            setOnTouchListener { v, e -> hexTouch(v, e) }
+            setOnTouchListener { v, e ->
+                val handled = hexTouch(v, e)
+                if (!handled && e.actionMasked == MotionEvent.ACTION_UP) v.performClick()
+                handled
+            }
         }
         addView(hexKey, LayoutParams(hexWidth, -1, Gravity.END).apply { marginEnd = side })
         showIdle(true)
@@ -329,12 +402,23 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             removeCallbacks(clearNotice)
             activeNotice = null
         }
+        val capToTwo = ime.sensoryPrefs.oneHandedMode != OneHandedMode.Off ||
+            ime.textRewriteController.liveTranslateMode != LiveTranslateMode.Off
+        val limitedSlots = if (capToTwo) slots.take(2) else slots.take(3)
         val shown = arrayOfNulls<Suggestion>(3)
-        if (slots.any { it.kind == Suggestion.Kind.Typed }) slots.take(3).forEachIndexed { i, slot -> shown[i] = slot }
-        else { shown[1] = slots.getOrNull(0); shown[0] = slots.getOrNull(1); shown[2] = slots.getOrNull(2) }
+        if (capToTwo) {
+            limitedSlots.forEachIndexed { i, slot -> shown[i] = slot }
+        } else if (limitedSlots.any { it.kind == Suggestion.Kind.Typed }) {
+            limitedSlots.forEachIndexed { i, slot -> shown[i] = slot }
+        } else {
+            shown[1] = limitedSlots.getOrNull(0)
+            shown[0] = limitedSlots.getOrNull(1)
+            shown[2] = limitedSlots.getOrNull(2)
+        }
         offered = Array(3) { shown[it]?.text }
+        offeredKinds = Array(3) { shown[it]?.kind }
         var chip = -1
-        val needsWidth = shown.any { (it?.text?.length ?: 0) > 14 }
+        val needsWidth = capToTwo || shown.any { (it?.text?.length ?: 0) > 14 }
         for (i in 0..2) {
             val slot = shown[i]
             val s = slot?.text.orEmpty()
@@ -344,9 +428,10 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             this.words[i].ellipsize = if (s.length > 14) TextUtils.TruncateAt.MIDDLE else TextUtils.TruncateAt.END
             this.words[i].text = if (typed) context.getString(R.string.keyboard_literal, s) else s
             this.words[i].background = if (fix && !look.flat) fixChip() else null
-            slotViews[i].visibility = if (needsWidth && s.isEmpty()) GONE else VISIBLE
+            slotViews[i].visibility = if (capToTwo && i == 2) GONE else if (needsWidth && s.isEmpty()) GONE else VISIBLE
             // On the flat themes the middle word, the one a space or a tap puts in, is the active one.
-            this.words[i].setTextColor(if (look.flat && i == 1 && !typed) look.active else ink)
+            val activeSlot = if (capToTwo) i == 0 else i == 1
+            this.words[i].setTextColor(if (look.flat && activeSlot && !typed) look.active else ink)
             fixLines[i].visibility = if (look.flat && fix) VISIBLE else GONE
             slotViews[i].contentDescription = when {
                 s.isEmpty() -> null
@@ -357,7 +442,18 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             slotViews[i].isEnabled = s.isNotEmpty()
         }
         dividers[0].visibility = if (look.flat || chip == 0 || chip == 1) INVISIBLE else VISIBLE
-        dividers[1].visibility = if (look.flat || chip == 1 || chip == 2) INVISIBLE else VISIBLE
+        dividers[1].visibility = if (capToTwo || look.flat || chip == 1 || chip == 2) GONE else VISIBLE
+        update()
+    }
+
+    fun undoChip(chip: UndoChip?) {
+        pendingUndoChip = chip
+        update()
+    }
+
+    fun showGestureBanner(text: String?) {
+        if (gestureBanner == text) return
+        gestureBanner = text
         update()
     }
 
@@ -373,11 +469,26 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         postDelayed(clearNotice, NOTICE_DURATION_MS)
     }
 
+    fun showRecordingWarning(text: String) {
+        if (!recording) {
+            showNotice(text)
+            return
+        }
+        removeCallbacks(clearRecordingWarning)
+        recordingWarningText = text
+        recordingWarning.text = text
+        recordingWarning.visibility = VISIBLE
+        postDelayed(clearRecordingWarning, RECORDING_WARNING_DURATION_MS)
+    }
+
     fun applyLook() {
         statusText.setTextColor(quiet)
         look.shadowed(statusText)
         paintOtpPill()
+        paintActionChip()
         paintLiveChip()
+        paintRecordingWarning()
+        buildPostDictationBar()
         applyEmojiTypeface()
         aiKeyText.setTextColor(if (host.aiBarOpen) look.accent else ink)
         look.shadowed(aiKeyText)
@@ -434,42 +545,90 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     }
 
     fun update() {
-        val notice = if (idle && !choosing) activeNotice else null
-        val show = (idle || look.flat) && !choosing && notice == null && offered.any { it != null }
-        slotRow.visibility = if (show) VISIBLE else GONE
-        val pred = if (idle && !choosing && notice == null) emojiPrediction else null
+        val banner = if (idle && !choosing) gestureBanner else null
+        val notice = if (idle && !choosing && banner == null) activeNotice else null
+        val hasAnySlot = offered.any { it != null }
+        val onlyNextSlots = hasAnySlot && offeredKinds.filterNotNull().all { it == Suggestion.Kind.Next }
+        val undo = if (idle && !choosing && banner == null && notice == null) pendingUndoChip else null
+        val rescue = if (idle && !choosing && banner == null && notice == null && undo == null) {
+            ime.pendingDictationForRescue()
+        } else {
+            null
+        }
+        val postDictation = if (idle && !choosing && banner == null && notice == null && undo == null && rescue == null) {
+            ime.activeLastDictation()?.takeIf { !hasAnySlot || onlyNextSlots }
+        } else {
+            null
+        }
+        val otp = if (idle && !choosing && banner == null && notice == null && undo == null && rescue == null &&
+            postDictation == null && (!hasAnySlot || onlyNextSlots) && !ime.isClipboardRestricted
+        ) {
+            ime.clipboardStore.activeOtp()
+        } else {
+            null
+        }
+
+        val showSlots = (idle || look.flat) && !choosing && banner == null && notice == null &&
+            undo == null && rescue == null && postDictation == null && otp == null && hasAnySlot
+        slotRow.visibility = if (showSlots) VISIBLE else GONE
+
+        val pred = if (idle && !choosing && banner == null && notice == null && postDictation == null && undo == null && rescue == null) {
+            emojiPrediction
+        } else {
+            null
+        }
         emojiHintView.visibility = if (pred != null) VISIBLE else GONE
         if (pred != null) {
             emojiHintText.text = pred.emoji
             emojiHintView.contentDescription = context.getString(R.string.keyboard_suggest, pred.emoji)
         }
-        val otp = if (idle && !choosing && notice == null && !show && !ime.engine.secure) {
-            ime.clipboardStore.activeOtp()
-        } else {
-            null
+
+        when {
+            undo != null -> {
+                actionChip.visibility = VISIBLE
+                actionChip.text = context.resources.getQuantityString(
+                    R.plurals.strip_undo_words,
+                    undo.wordCount,
+                    undo.wordCount,
+                )
+                actionChip.setOnClickListener { ime.engine.undoLast() }
+            }
+            rescue != null -> {
+                actionChip.visibility = VISIBLE
+                actionChip.text = context.getString(R.string.strip_reinsert_dictation)
+                actionChip.setOnClickListener { ime.rescuePendingDictation() }
+            }
+            else -> {
+                actionChip.visibility = GONE
+                actionChip.setOnClickListener(null)
+            }
         }
+
+        postDictationScroll.visibility = if (postDictation != null) VISIBLE else GONE
         otpPill.visibility = if (otp != null) VISIBLE else GONE
         if (otp != null) {
             otpPill.text = context.getString(R.string.keyboard_otp_pill, otp.code)
         }
-        val showHint = otp == null && (notice != null || (idle && !show && FlatChrome.showIdleHint(look.flat, choosing)))
-        if (notice != null) {
-            statusText.text = notice
-        } else if (!choosing) {
-            statusText.text = hint
+
+        val hasOverlayControl = undo != null || rescue != null || postDictation != null || otp != null
+        val showHint = !hasOverlayControl && (banner != null || notice != null || (idle && !showSlots && FlatChrome.showIdleHint(look.flat, choosing)))
+        when {
+            banner != null -> statusText.text = banner
+            notice != null -> statusText.text = notice
+            !choosing -> statusText.text = hint
         }
-        // Keep statusText INVISIBLE (rather than GONE) on flat idle or OTP so menuDotsKey stays beside the mic.
+        // Keep statusText INVISIBLE (rather than GONE) on flat idle or chips so menuDotsKey stays beside the mic.
         statusText.visibility = when {
             showHint -> VISIBLE
-            otp != null || (idle && !show && look.flat) -> INVISIBLE
+            hasOverlayControl || (idle && !showSlots && look.flat) -> INVISIBLE
             else -> GONE
         }
-        leftSlot.visibility = if (show) GONE else VISIBLE
+        leftSlot.visibility = if (showSlots) GONE else VISIBLE
 
-        val showAi = idle && !choosing && ime.preferences.hasApiKey() && ime.engine.allowCloudRewrite
+        val showAi = idle && !choosing && banner == null && postDictation == null && ime.engine.allowCloudRewrite
         aiKey.visibility = if (showAi) VISIBLE else GONE
         aiKeyText.setTextColor(if (host.aiBarOpen) look.accent else ink)
-        val liveMode = if (showAi) ime.textRewriteController.liveTranslateMode else LiveTranslateMode.Off
+        val liveMode = if (showAi && ime.preferences.hasApiKey()) ime.textRewriteController.liveTranslateMode else LiveTranslateMode.Off
         liveTranslateChip.visibility = if (liveMode != LiveTranslateMode.Off) VISIBLE else GONE
         if (liveMode != LiveTranslateMode.Off) {
             liveTranslateChip.text = liveMode.label
@@ -478,7 +637,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         val useDots = look.flat && !choosing
         menuKey.visibility = if (useDots) GONE else VISIBLE
         menuDotsKey.visibility = if (useDots) VISIBLE else GONE
-        menuKey.text = context.getString(when { choosing -> R.string.keyboard_menu_done; show -> R.string.keyboard_menu_more; else -> R.string.keyboard_menu_open })
+        menuKey.text = context.getString(when { choosing -> R.string.keyboard_menu_done; showSlots -> R.string.keyboard_menu_more; else -> R.string.keyboard_menu_open })
         menuKey.contentDescription = context.getString(if (choosing) R.string.keyboard_menu_done else R.string.keyboard_menu)
     }
     /** The menu opened: the hint line shows its page's title and goes back a page when tapped. */
@@ -489,13 +648,13 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     /** Shows [phase]'s strip. The caller has already closed the menu if dictation is running. */
     fun status(phase: SpeechPhase, hint: String, menuVisible: Boolean) {
         this.hint = hint
-        val wasIdle = idleRow.visibility == VISIBLE
+        val wasIdle = idleRow.isVisible
         idle = phase == SpeechPhase.Idle
         val processing = phase == SpeechPhase.Transcribing || phase == SpeechPhase.Structuring
         if (!menuVisible) { statusText.isClickable = false; menuKey.text = context.getString(R.string.keyboard_menu_open); statusText.text = hint }
         if (idle != wasIdle) showIdle(idle)
         if (look.flat) {
-            busy.text = context.getString(if (phase == SpeechPhase.Structuring) R.string.keyboard_structuring else R.string.keyboard_transcribing) + "\u2026"
+            busy.text = context.getString(if (phase == SpeechPhase.Structuring) R.string.keyboard_structuring_progress else R.string.keyboard_transcribing_progress)
             dictation(phase)
         } else {
             spinner.visibility = if (processing) VISIBLE else GONE
@@ -513,6 +672,11 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             else -> R.string.keyboard_recording
         })
         if (idle || phase == SpeechPhase.Opening) scope.clear()
+        if (idle && recordingWarningText != null) {
+            removeCallbacks(clearRecordingWarning)
+            recordingWarningText = null
+            recordingWarning.visibility = GONE
+        }
     }
 
     /** The flat themes: the motion model takes the phase and the loop starts if anything has to move. */
@@ -537,6 +701,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         Choreographer.getInstance().removeFrameCallback(frame); running = false; lastFrame = 0L
         removeCallbacks(hold); reveal?.cancel(); reveal = null
         removeCallbacks(clearNotice)
+        removeCallbacks(clearRecordingWarning)
         super.onDetachedFromWindow()
     }
 
@@ -601,25 +766,142 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         hexKey.isPressed = false
     }
 
+    private fun paintActionChip() {
+        actionChip.setTextColor(look.active)
+        look.shadowed(actionChip)
+        val fill = if (look.flat) withAlpha(look.accent, 0x2E) else look.key
+        val visualH = px(28f * fit.strip)
+        val touchH = minOf(dp(40), (2 * centre).coerceAtLeast(dp(38)))
+        val insetY = ((touchH - visualH) / 2).coerceAtLeast(0)
+        actionChip.minHeight = dp(40)
+        actionChip.background = VisualInsetDrawable(
+            GradientDrawable().apply {
+                cornerRadius = px(14f * fit.strip).toFloat()
+                setColor(fill)
+                setStroke(maxOf(1, dp(1)), look.accent)
+            },
+            0,
+            insetY,
+            0,
+            insetY,
+        )
+    }
+
+    private fun buildPostDictationBar() {
+        postDictationRow.removeAllViews()
+        postDictationRow.setPadding(dp(6), 0, dp(2), 0)
+        val visualH = px(27f * fit.strip)
+        val touchH = minOf(dp(40), (2 * centre).coerceAtLeast(dp(38)))
+        val insetY = ((touchH - visualH) / 2).coerceAtLeast(0)
+        fun addBtn(labelRes: Int, accented: Boolean = false, onClick: () -> Unit) {
+            val tv = TextView(context).apply {
+                text = context.getString(labelRes)
+                textSize = 12f * glyphScale
+                useInter(if (accented) 600 else 500)
+                includeFontPadding = false
+                maxLines = 1
+                gravity = Gravity.CENTER
+                setPadding(dp(10), 0, dp(10), 0)
+                minHeight = dp(40)
+                setTextColor(if (accented) look.accent else look.active)
+                look.shadowed(this)
+                isFocusable = true
+                background = VisualInsetDrawable(
+                    GradientDrawable().apply {
+                        cornerRadius = px(13f * fit.strip).toFloat()
+                        setColor(if (accented) withAlpha(look.accent, 0x26) else if (look.flat) withAlpha(look.active, 0x16) else look.key)
+                        setStroke(maxOf(1, dp(1)), if (accented) look.accent else look.panelEdge)
+                    },
+                    0,
+                    insetY,
+                    0,
+                    insetY,
+                )
+                setOnClickListener { onClick() }
+            }
+            postDictationRow.addView(
+                tv,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, touchH).apply {
+                    marginEnd = dp(5)
+                },
+            )
+        }
+        addBtn(R.string.strip_post_original) { host.runPostDictationOriginal() }
+        addBtn(R.string.strip_post_formal) { host.runPostDictationFormal() }
+        addBtn(R.string.strip_post_list) { host.runPostDictationList() }
+        addBtn(R.string.strip_post_undo, accented = true) { host.runPostDictationUndo() }
+        val dismissBtn = ImageView(context).apply {
+            setImageResource(R.drawable.ic_cancel)
+            imageTintList = ColorStateList.valueOf(look.quiet)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(11), dp(11), dp(11), dp(11))
+            minimumWidth = dp(40)
+            minimumHeight = dp(40)
+            isFocusable = true
+            contentDescription = context.getString(R.string.strip_dismiss_post_dictation)
+            background = pressable(android.graphics.Color.TRANSPARENT)
+            setOnClickListener {
+                ime.clearLastDictation()
+                update()
+            }
+        }
+        postDictationRow.addView(
+            dismissBtn,
+            LinearLayout.LayoutParams(dp(40), touchH),
+        )
+    }
+
     private fun paintOtpPill() {
         otpPill.setTextColor(look.active)
         look.shadowed(otpPill)
         val fill = if (look.flat) withAlpha(look.accent, 0x2A) else look.key
-        otpPill.background = GradientDrawable().apply {
-            cornerRadius = px(14f * fit.strip).toFloat()
-            setColor(fill)
-            setStroke(maxOf(1, dp(1)), look.accent)
-        }
+        val visualH = px(28f * fit.strip)
+        val touchH = minOf(dp(40), (2 * centre).coerceAtLeast(dp(38)))
+        val insetY = ((touchH - visualH) / 2).coerceAtLeast(0)
+        otpPill.minHeight = dp(40)
+        otpPill.background = VisualInsetDrawable(
+            GradientDrawable().apply {
+                cornerRadius = px(14f * fit.strip).toFloat()
+                setColor(fill)
+                setStroke(maxOf(1, dp(1)), look.accent)
+            },
+            0,
+            insetY,
+            0,
+            insetY,
+        )
     }
 
     private fun paintLiveChip() {
         liveTranslateChip.setTextColor(look.active)
         look.shadowed(liveTranslateChip)
-        liveTranslateChip.background = GradientDrawable().apply {
-            cornerRadius = px(13f * fit.strip).toFloat()
-            setColor(withAlpha(look.accent, 0x2E))
+        val visualH = px(26f * fit.strip)
+        val touchH = minOf(dp(40), (2 * centre).coerceAtLeast(dp(38)))
+        val insetY = ((touchH - visualH) / 2).coerceAtLeast(0)
+        liveTranslateChip.minHeight = dp(40)
+        liveTranslateChip.background = VisualInsetDrawable(
+            GradientDrawable().apply {
+                cornerRadius = px(13f * fit.strip).toFloat()
+                setColor(withAlpha(look.accent, 0x2E))
+                setStroke(maxOf(1, dp(1)), look.accent)
+            },
+            0,
+            insetY,
+            0,
+            insetY,
+        )
+    }
+
+    private fun paintRecordingWarning() {
+        recordingWarning.setTextColor(look.active)
+        look.shadowed(recordingWarning)
+        val fill = if (look.flat) withAlpha(look.panel, 0xE6) else look.key
+        recordingWarning.background = GradientDrawable().apply {
+            cornerRadius = px(12f * fit.strip).toFloat()
+            setColor(fill)
             setStroke(maxOf(1, dp(1)), look.accent)
         }
+        recordingWarning.elevation = dp(2).toFloat()
     }
 
     private fun withAlpha(color: Int, alpha: Int): Int =
@@ -640,5 +922,6 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
 
     private companion object {
         const val NOTICE_DURATION_MS = 2_800L
+        const val RECORDING_WARNING_DURATION_MS = 3_500L
     }
 }

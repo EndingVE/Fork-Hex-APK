@@ -2,6 +2,7 @@ package ly.anoma.hex.emoji
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -13,28 +14,42 @@ internal class EmojiPreferences internal constructor(
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
     )
 
+    @Volatile
+    private var cachedSkinTones: Map<String, String>? = null
+
+    // Held strongly because SharedPreferences stores listeners weakly.
+    private val changeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == KEY_SKIN_TONES || key == null) {
+            cachedSkinTones = null
+        }
+    }
+
+    init {
+        prefs.registerOnSharedPreferenceChangeListener(changeListener)
+    }
+
     var selectedPack: EmojiPack
         get() = EmojiPack.fromId(prefs.getString(KEY_SELECTED_PACK, null)) ?: EmojiPack.System
         set(value) {
-            prefs.edit().putString(KEY_SELECTED_PACK, value.id).apply()
+            prefs.edit { putString(KEY_SELECTED_PACK, value.id) }
         }
 
     var gridColumns: Int
         get() = snapColumns(prefs.getInt(KEY_GRID_COLUMNS, DEFAULT_GRID_COLUMNS))
         set(value) {
-            prefs.edit().putInt(KEY_GRID_COLUMNS, snapColumns(value)).apply()
+            prefs.edit { putInt(KEY_GRID_COLUMNS, snapColumns(value)) }
         }
 
     var emojiSizeSp: Float
         get() = sanitizeSize(prefs.getFloat(KEY_EMOJI_SIZE_SP, DEFAULT_EMOJI_SIZE_SP))
         set(value) {
-            prefs.edit().putFloat(KEY_EMOJI_SIZE_SP, sanitizeSize(value)).apply()
+            prefs.edit { putFloat(KEY_EMOJI_SIZE_SP, sanitizeSize(value)) }
         }
 
     var kitchenEnabled: Boolean
         get() = prefs.getBoolean(KEY_KITCHEN_ENABLED, true)
         set(value) {
-            prefs.edit().putBoolean(KEY_KITCHEN_ENABLED, value).apply()
+            prefs.edit { putBoolean(KEY_KITCHEN_ENABLED, value) }
         }
 
     fun preferredSkinTone(baseEmoji: String): String? {
@@ -49,7 +64,8 @@ internal class EmojiPreferences internal constructor(
         val encoded = updated.entries.joinToString("\n") { (k, v) ->
             "${encode(k)}=${encode(v)}"
         }
-        prefs.edit().putString(KEY_SKIN_TONES, encoded).apply()
+        cachedSkinTones = null
+        prefs.edit { putString(KEY_SKIN_TONES, encoded) }
     }
 
     val favorites: List<String>
@@ -78,15 +94,20 @@ internal class EmojiPreferences internal constructor(
             (listOf(emoji) + current).take(MAX_FAVORITES)
         }
         val encoded = updated.joinToString("\n") { encode(it) }
-        prefs.edit().putString(KEY_FAVORITES, encoded).apply()
+        prefs.edit { putString(KEY_FAVORITES, encoded) }
         return nowFavorite
     }
 
     fun isFavorite(emoji: String): Boolean = emoji.isNotEmpty() && emoji in favorites
 
     private fun loadSkinTones(): Map<String, String> {
-        val raw = prefs.getString(KEY_SKIN_TONES, null) ?: return emptyMap()
-        if (raw.isEmpty()) return emptyMap()
+        cachedSkinTones?.let { return it }
+        val raw = prefs.getString(KEY_SKIN_TONES, null) ?: run {
+            return emptyMap<String, String>().also { cachedSkinTones = it }
+        }
+        if (raw.isEmpty()) {
+            return emptyMap<String, String>().also { cachedSkinTones = it }
+        }
         val map = LinkedHashMap<String, String>()
         for (line in raw.split('\n')) {
             if (line.isEmpty()) continue
@@ -98,6 +119,7 @@ internal class EmojiPreferences internal constructor(
                 map[key] = value
             }
         }
+        cachedSkinTones = map
         return map
     }
 

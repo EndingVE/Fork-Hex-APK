@@ -1,11 +1,16 @@
 package ly.anoma.hex
 
 import ly.anoma.hex.emoji.EmojiPack
+import ly.anoma.hex.keyboard.KeyStyle
+import ly.anoma.hex.keyboard.KeyboardTheme
 import ly.anoma.hex.sensory.HapticIntensity
 import ly.anoma.hex.sensory.KeyFont
 import ly.anoma.hex.sensory.OneHandedMode
 import ly.anoma.hex.sensory.SoundProfile
+import ly.anoma.hex.speech.FallbackReason
+import ly.anoma.hex.typing.TypingPreferences
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class FlagshipSettingsHelperTest {
@@ -81,5 +86,118 @@ class FlagshipSettingsHelperTest {
             "Fuente importada",
             formatImportSuccessBanner(emptySet()),
         )
+    }
+
+    @Test
+    fun `ai preview mode options normalize and map to labels`() {
+        assertEquals(listOf("smart", "always", "direct"), AI_PREVIEW_MODE_OPTIONS)
+        assertEquals("smart", normalizeAiPreviewMode("smart"))
+        assertEquals("always", normalizeAiPreviewMode("ALWAYS"))
+        assertEquals("direct", normalizeAiPreviewMode(" direct "))
+        assertEquals("smart", normalizeAiPreviewMode("unknown"))
+        assertEquals("smart", normalizeAiPreviewMode(null))
+
+        assertEquals(R.string.ai_preview_mode_smart, aiPreviewModeLabelRes("smart"))
+        assertEquals(R.string.ai_preview_mode_always, aiPreviewModeLabelRes("always"))
+        assertEquals(R.string.ai_preview_mode_direct, aiPreviewModeLabelRes("direct"))
+        assertEquals(R.string.ai_preview_mode_smart_summary, aiPreviewModeSummaryRes("invalid"))
+        assertEquals(R.string.ai_preview_mode_always_summary, aiPreviewModeSummaryRes("always"))
+        assertEquals(R.string.ai_preview_mode_direct_summary, aiPreviewModeSummaryRes("direct"))
+    }
+
+    @Test
+    fun `formatRewriteFailureDetail avoids duplicate reason text and handles status`() {
+        assertEquals(
+            "Request timed out",
+            formatRewriteFailureDetail("Request timed out", "Request timed out", 0),
+        )
+        assertEquals(
+            "Server error (503)",
+            formatRewriteFailureDetail("Server error", "", 503),
+        )
+        assertEquals(
+            "Rate limited (429) · Retry after 5s",
+            formatRewriteFailureDetail("Rate limited (429)", "Retry after 5s", 429),
+        )
+        assertEquals(R.string.ai_err_auth_rejected, FallbackReason.AuthRejected.errorLabelRes())
+        assertEquals(R.string.ai_err_timeout, FallbackReason.Timeout.errorLabelRes())
+    }
+
+    @Test
+    fun `vad auto-stop options normalize and format labels`() {
+        assertEquals(listOf(0, 2, 3, 4), VAD_AUTO_STOP_OPTIONS)
+        assertEquals(0, normalizeVadAutoStopSec(0))
+        assertEquals(2, normalizeVadAutoStopSec(2))
+        assertEquals(3, normalizeVadAutoStopSec(3))
+        assertEquals(4, normalizeVadAutoStopSec(4))
+        assertEquals(0, normalizeVadAutoStopSec(1))
+        assertEquals(0, normalizeVadAutoStopSec(9))
+        assertEquals(0, normalizeVadAutoStopSec(-2))
+
+        assertEquals("Off", formatVadAutoStopLabel(0, "Off"))
+        assertEquals("Off", formatVadAutoStopLabel(99, "Off"))
+        assertEquals("2 s", formatVadAutoStopLabel(2, "Off"))
+        assertEquals("3 s", formatVadAutoStopLabel(3, "Off"))
+        assertEquals("4 s", formatVadAutoStopLabel(4, "Off"))
+    }
+
+    @Test
+    fun `secondary language normalizes and resolves against primary layout`() {
+        assertEquals(
+            listOf(TypingPreferences.SECONDARY_AUTO, "en", "es", TypingPreferences.SECONDARY_NONE),
+            SECONDARY_LANGUAGE_OPTIONS,
+        )
+        assertEquals("auto", normalizeSecondaryLanguage(null))
+        assertEquals("auto", normalizeSecondaryLanguage("fr"))
+        assertEquals("en", normalizeSecondaryLanguage(" EN "))
+        assertEquals("es", normalizeSecondaryLanguage("es"))
+        assertEquals("none", normalizeSecondaryLanguage("NONE"))
+
+        assertEquals("en", resolveSecondaryLanguageCode("es", "auto"))
+        assertNull(resolveSecondaryLanguageCode("en", "auto"))
+        assertEquals("es", resolveSecondaryLanguageCode("en", "es"))
+        assertNull(resolveSecondaryLanguageCode("es", "es"))
+        assertNull(resolveSecondaryLanguageCode("es", "none"))
+
+        assertEquals(R.string.keyboard_secondary_lang_auto, secondaryLanguageLabelRes("auto"))
+        assertEquals(R.string.keyboard_secondary_lang_en, secondaryLanguageLabelRes("en"))
+        assertEquals(R.string.keyboard_secondary_lang_es, secondaryLanguageLabelRes("es"))
+        assertEquals(R.string.keyboard_secondary_lang_none, secondaryLanguageLabelRes("none"))
+    }
+
+    @Test
+    fun `haptic sync helpers prevent silent contradiction`() {
+        assertEquals(
+            true to HapticIntensity.Medium,
+            reconcileHapticToggle(enabled = true, currentIntensity = HapticIntensity.Off),
+        )
+        assertEquals(
+            true to HapticIntensity.Strong,
+            reconcileHapticToggle(enabled = true, currentIntensity = HapticIntensity.Strong),
+        )
+        assertEquals(
+            false to HapticIntensity.Light,
+            reconcileHapticToggle(enabled = false, currentIntensity = HapticIntensity.Light),
+        )
+        assertEquals(
+            false to HapticIntensity.Off,
+            reconcileHapticIntensity(HapticIntensity.Off),
+        )
+        assertEquals(
+            true to HapticIntensity.Light,
+            reconcileHapticIntensity(HapticIntensity.Light),
+        )
+        assertEquals(
+            true to HapticIntensity.System,
+            reconcileHapticIntensity(HapticIntensity.System),
+        )
+    }
+
+    @Test
+    fun `theme and key style expose unique localized string resources`() {
+        val styleResIds = KeyStyle.entries.map { it.labelRes() }
+        assertEquals(KeyStyle.entries.size, styleResIds.toSet().size)
+        val themeResIds = KeyboardTheme.entries.map { it.titleRes() }
+        assertEquals(KeyboardTheme.entries.size, themeResIds.toSet().size)
     }
 }

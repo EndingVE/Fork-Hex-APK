@@ -17,9 +17,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,8 +31,15 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.TextUnit
+import ly.anoma.hex.sensory.KeyFont
+import ly.anoma.hex.sensory.KeyFontResolver
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,6 +48,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,14 +68,23 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ly.anoma.hex.keyboard.FlatChrome
 import ly.anoma.hex.keyboard.HexColor
@@ -89,11 +108,19 @@ internal fun ThemePage(
     blurRadiusDp: Int,
     darkSystemTheme: Boolean,
     themeRevision: Int,
+    keyFont: KeyFont = KeyFont.Inter,
+    numberRowEnabled: Boolean = false,
     pictureFailed: Boolean,
     onPictureFailedChange: (Boolean) -> Unit,
     picker: ActivityResultLauncher<PickVisualMediaRequest>,
 ) {
-    ThemePreview(typing.theme, themeRevision)
+    val scope = rememberCoroutineScope()
+    ThemePagePreview(
+        settings = typing.theme,
+        revision = themeRevision,
+        keyFont = keyFont,
+        numberRowEnabled = numberRowEnabled,
+    )
     val carouselState = rememberLazyListState()
     LaunchedEffect(Unit) {
         val index = KeyboardTheme.entries.indexOf(themeChoice).coerceAtLeast(0)
@@ -122,7 +149,7 @@ internal fun ThemePage(
     if (themeChoice == KeyboardTheme.Classic) {
         Card {
             Entry(
-                KeyboardTheme.Classic.title,
+                stringResource(KeyboardTheme.Classic.titleRes()),
                 stringResource(R.string.theme_classic_note),
                 value = "",
             )
@@ -142,8 +169,10 @@ internal fun ThemePage(
                     stringResource(R.string.theme_bg_image_remove),
                     value = "",
                     action = {
-                        ThemeImage.remove(context, typing.theme)
-                        onPictureFailedChange(false)
+                        scope.launch {
+                            withContext(Dispatchers.IO) { ThemeImage.remove(context, typing.theme) }
+                            onPictureFailedChange(false)
+                        }
                     },
                 )
             }
@@ -159,7 +188,7 @@ internal fun ThemePage(
                     ThemeOpacity.LEVELS.forEach { level ->
                         val on = level == themeOpacity
                         Box(
-                            Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
+                            Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
                                 .background(colorResource(if (on) R.color.ink else R.color.modifier))
                                 .selectable(selected = on, role = Role.RadioButton) { typing.theme.opacity = level },
                             contentAlignment = Alignment.Center,
@@ -183,30 +212,41 @@ internal fun ThemePage(
                         Label(stringResource(R.string.theme_key_style_title), weight = FontWeight.Medium)
                         Label(
                             if (customKeyStyle == null) {
-                                stringResource(R.string.theme_key_style_default, defaultKeyStyle.label)
+                                stringResource(
+                                    R.string.theme_key_style_default,
+                                    stringResource(defaultKeyStyle.labelRes()),
+                                )
                             } else {
-                                stringResource(R.string.theme_key_style_custom, customKeyStyle.label)
+                                stringResource(
+                                    R.string.theme_key_style_custom,
+                                    stringResource(customKeyStyle.labelRes()),
+                                )
                             },
                             size = 13,
                             muted = true,
                         )
                     }
                     if (customKeyStyle != null) {
-                        Label(
-                            stringResource(R.string.common_reset),
-                            size = 13,
-                            weight = FontWeight.Medium,
-                            mod = Modifier.clip(RoundedCornerShape(8.dp))
+                        Box(
+                            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable(role = Role.Button) { typing.theme.setKeyStyle(themeChoice, null) }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Label(
+                                stringResource(R.string.common_reset),
+                                size = 13,
+                                weight = FontWeight.Medium,
+                            )
+                        }
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     KeyStyle.entries.forEach { option ->
                         val on = option == effectiveKeyStyle
                         Box(
-                            Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
+                            Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
                                 .background(colorResource(if (on) R.color.ink else R.color.modifier))
                                 .selectable(selected = on, role = Role.RadioButton) {
                                     typing.theme.setKeyStyle(
@@ -216,7 +256,12 @@ internal fun ThemePage(
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Label(option.label, size = 13, inverted = on, weight = if (on) FontWeight.Medium else FontWeight.Normal)
+                            Label(
+                                stringResource(option.labelRes()),
+                                size = 13,
+                                inverted = on,
+                                weight = if (on) FontWeight.Medium else FontWeight.Normal,
+                            )
                         }
                     }
                 }
@@ -233,7 +278,7 @@ internal fun ThemePage(
                         ThemeSettings.BLUR_LEVELS.forEach { level ->
                             val on = level == blurRadiusDp
                             Box(
-                                Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
+                                Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
                                     .background(colorResource(if (on) R.color.ink else R.color.modifier))
                                     .selectable(selected = on, role = Role.RadioButton) {
                                         typing.theme.blurRadiusDp = level
@@ -396,14 +441,18 @@ private fun ThemeCarouselCard(
             Modifier.fillMaxWidth().padding(horizontal = 9.dp).padding(bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Label(choice.title, size = 12, weight = FontWeight.Medium, lines = 1)
+            Label(stringResource(choice.titleRes()), size = 12, weight = FontWeight.Medium, lines = 1)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Label(
-                    if (choice == KeyboardTheme.Classic) stringResource(R.string.theme_classic_card_subtitle) else keyStyle.label,
+                    if (choice == KeyboardTheme.Classic) {
+                        stringResource(R.string.theme_classic_card_subtitle)
+                    } else {
+                        stringResource(keyStyle.labelRes())
+                    },
+                    modifier = Modifier.weight(1f),
                     size = 11,
                     muted = true,
                     lines = 1,
-                    mod = Modifier.weight(1f),
                 )
                 if (selected) {
                     Image(
@@ -424,9 +473,16 @@ private enum class ColorTarget(@StringRes val labelRes: Int) {
 }
 
 private val SWATCHES = listOf(
-    0xFFFFFFFF.toInt(), 0xFF8A8A8A.toInt(), 0xFF5A5A5A.toInt(), 0xFF000000.toInt(),
-    0xFFE5322D.toInt(), 0xFFFF9500.toInt(), 0xFF34C759.toInt(), 0xFF38BDF8.toInt(),
-    0xFFA78BFA.toInt(), 0xFFF472B6.toInt(),
+    0xFFFFFFFF.toInt() to R.string.theme_swatch_white,
+    0xFF8A8A8A.toInt() to R.string.theme_swatch_gray,
+    0xFF5A5A5A.toInt() to R.string.theme_swatch_charcoal,
+    0xFF000000.toInt() to R.string.theme_swatch_black,
+    0xFFE5322D.toInt() to R.string.theme_swatch_red,
+    0xFFFF9500.toInt() to R.string.theme_swatch_orange,
+    0xFF34C759.toInt() to R.string.theme_swatch_green,
+    0xFF38BDF8.toInt() to R.string.theme_swatch_sky,
+    0xFFA78BFA.toInt() to R.string.theme_swatch_lavender,
+    0xFFF472B6.toInt() to R.string.theme_swatch_pink,
 )
 
 /** Per-theme custom colour card: target tabs, 2D saturation/value box, hue slider, #RRGGBB input, swatches, live row preview and WCAG warning. */
@@ -527,7 +583,7 @@ private fun ThemeColorCard(
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column {
                 Label(stringResource(R.string.theme_custom_colors_title), weight = FontWeight.Medium)
-                Label(stringResource(R.string.theme_custom_colors_detail, theme.title), size = 13, muted = true)
+                Label(stringResource(R.string.theme_custom_colors_detail, stringResource(theme.titleRes())), size = 13, muted = true)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ColorTarget.entries.forEach { option ->
@@ -538,9 +594,9 @@ private fun ThemeColorCard(
                         else -> customAccent ?: basePalette.accent
                     }
                     Row(
-                        Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
+                        Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
                             .background(colorResource(if (selected) R.color.ink else R.color.modifier))
-                            .clickable(role = Role.RadioButton) { target = option }
+                            .selectable(selected = selected, role = Role.RadioButton) { target = option }
                             .padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -558,8 +614,19 @@ private fun ThemeColorCard(
 
             // 2D Saturation / Value box
             val hueColor = remember(hsv[0]) { Color(HexColor.fromHsv(hsv[0], 1f, 1f)) }
+            val svDesc = stringResource(R.string.theme_sv_picker_desc)
+            val svState = stringResource(
+                R.string.theme_sv_picker_state,
+                (hsv[1] * 100f).toInt(),
+                (hsv[2] * 100f).toInt(),
+                HexColor.format(liveColorInt),
+            )
             Canvas(
                 Modifier.fillMaxWidth().height(160.dp).clip(RoundedCornerShape(12.dp))
+                    .semantics {
+                        contentDescription = svDesc
+                        stateDescription = svState
+                    }
                     .pointerInput(target, theme) {
                         detectTapGestures { pos ->
                             isDragging = false
@@ -596,12 +663,27 @@ private fun ThemeColorCard(
                 drawCircle(Color.White, 8.dp.toPx(), Offset(px, py), style = Stroke(2.dp.toPx()))
             }
 
-            // Hue slider
+            // Hue slider (48dp touch target, 22dp drawn track)
             val hueColors = remember {
                 listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)
             }
-            Canvas(
-                Modifier.fillMaxWidth().height(22.dp).clip(RoundedCornerShape(11.dp))
+            val hueDesc = stringResource(R.string.theme_hue_slider_desc)
+            val hueDeg = hsv[0].toInt()
+            val hueState = pluralStringResource(R.plurals.theme_hue_slider_state, hueDeg, hueDeg)
+            Box(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .semantics {
+                        contentDescription = hueDesc
+                        stateDescription = hueState
+                        progressBarRangeInfo = ProgressBarRangeInfo(hsv[0].coerceIn(0f, 360f), 0f..360f)
+                        setProgress { targetHue ->
+                            val h = targetHue.coerceIn(0f, 360f)
+                            isDragging = false
+                            hsv = floatArrayOf(h, hsv[1], hsv[2])
+                            applyColor(HexColor.fromHsv(h, hsv[1], hsv[2]), updateHsv = false)
+                            true
+                        }
+                    }
                     .pointerInput(target, theme) {
                         detectTapGestures { pos ->
                             isDragging = false
@@ -626,10 +708,13 @@ private fun ThemeColorCard(
                             },
                         )
                     },
+                contentAlignment = Alignment.Center,
             ) {
-                drawRect(Brush.horizontalGradient(hueColors))
-                val hx = (hsv[0].coerceIn(0f, 360f) / 360f) * size.width
-                drawCircle(Color.White, 9.dp.toPx(), Offset(hx, size.height / 2f), style = Stroke(2.5.dp.toPx()))
+                Canvas(Modifier.fillMaxWidth().height(22.dp).clip(RoundedCornerShape(11.dp))) {
+                    drawRect(Brush.horizontalGradient(hueColors))
+                    val hx = (hsv[0].coerceIn(0f, 360f) / 360f) * size.width
+                    drawCircle(Color.White, 9.dp.toPx(), Offset(hx, size.height / 2f), style = Stroke(2.5.dp.toPx()))
+                }
             }
 
             // #RRGGBB field + current swatch
@@ -668,15 +753,37 @@ private fun ThemeColorCard(
                 )
             }
 
-            // Suggested swatches
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                SWATCHES.forEach { swatch ->
-                    val selected = (swatch and 0x00FFFFFF) == (liveColorInt and 0x00FFFFFF)
-                    Box(
-                        Modifier.size(26.dp).clip(CircleShape).background(Color(swatch))
-                            .border(if (selected) 2.dp else 1.dp, if (selected) ink else colorResource(R.color.rule), CircleShape)
-                            .clickable(role = Role.Button) { applyColor(swatch, updateHsv = true) },
-                    )
+            // Suggested swatches (2 rows of 5 for >= 48dp touch targets)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                SWATCHES.chunked(5).forEach { rowSwatches ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        rowSwatches.forEach { (swatch, nameRes) ->
+                            val selected = (swatch and 0x00FFFFFF) == (liveColorInt and 0x00FFFFFF)
+                            val swatchDesc = stringResource(
+                                R.string.theme_swatch_desc,
+                                stringResource(nameRes),
+                                HexColor.format(swatch),
+                            )
+                            Box(
+                                Modifier.weight(1f).heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .selectable(selected = selected, role = Role.RadioButton) {
+                                        applyColor(swatch, updateHsv = true)
+                                    }
+                                    .semantics { contentDescription = swatchDesc },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    Modifier.size(30.dp).clip(CircleShape).background(Color(swatch))
+                                        .border(
+                                            if (selected) 2.dp else 1.dp,
+                                            if (selected) ink else colorResource(R.color.rule),
+                                            CircleShape,
+                                        ),
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -717,7 +824,10 @@ private fun ThemeColorCard(
 
             if (lowContrast) {
                 Label(
-                    stringResource(R.string.theme_low_contrast_warning, String.format("%.1f", contrastRatio)),
+                    stringResource(
+                        R.string.theme_low_contrast_warning,
+                        String.format(Locale.getDefault(), "%.1f", contrastRatio),
+                    ),
                     size = 13,
                     muted = true,
                     lines = 2,
@@ -725,6 +835,198 @@ private fun ThemeColorCard(
             }
 
             ActionButton(stringResource(R.string.theme_reset_colors), enabled = hasCustom) { settings.resetColors(theme) }
+        }
+    }
+}
+
+@Composable
+internal fun ThemePagePreview(
+    settings: ThemeSettings,
+    revision: Int,
+    keyFont: KeyFont,
+    numberRowEnabled: Boolean,
+    scale: Float = 1f,
+) {
+    val context = LocalContext.current
+    val darkTheme = isSystemInDarkTheme()
+    val palette = remember(revision, darkTheme) { resolveThemePalette(context, settings, darkTheme) }
+    val imagePath = remember(revision) { if (settings.theme == KeyboardTheme.Transparent) settings.image else null }
+    val picture by produceState<ImageBitmap?>(null, imagePath) {
+        val path = imagePath
+        value = if (path == null) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                PreviewBitmaps.get(path)?.asImageBitmap()
+            }
+        }
+    }
+    val previewFont = remember(context, keyFont) {
+        when (keyFont) {
+            KeyFont.Inter -> inter
+            KeyFont.Mono -> FontFamily.Monospace
+            KeyFont.System -> FontFamily.Default
+            KeyFont.Rounded -> runCatching {
+                FontFamily(KeyFontResolver.typeface(context, keyFont))
+            }.getOrDefault(FontFamily.Default)
+        }
+    }
+    val classicBg = colorResource(R.color.keyboard)
+    val classicKey = colorResource(R.color.key)
+    val classicPressed = colorResource(R.color.pressed)
+    val classicInk = colorResource(R.color.ink)
+
+    val blurDp = palette?.blurRadiusDp ?: 0
+    val keyStyle = palette?.keyStyle ?: KeyStyle.SoftKeycap
+    val background = if (palette != null) Color(palette.background) else classicBg
+    val rest = if (palette != null) Color(palette.letter) else classicInk
+    val active = if (palette != null) Color(palette.active) else classicInk
+    val accent = if (palette != null) Color(palette.accent) else classicInk
+    val lightGlyphs = palette?.lightGlyphs ?: false
+    val keyFill = when {
+        palette == null -> classicKey
+        palette.keyFill != null -> Color(palette.keyFill)
+        lightGlyphs -> Color.White.copy(alpha = 0.14f)
+        else -> Color.Black.copy(alpha = 0.08f)
+    }
+    val pressedFill = when {
+        palette == null -> classicPressed
+        palette.keyPressed != null -> Color(palette.keyPressed)
+        lightGlyphs -> Color.White.copy(alpha = 0.24f)
+        else -> Color.Black.copy(alpha = 0.16f)
+    }
+    val glassBorder = Color(palette?.panelEdge ?: if (lightGlyphs) 0x44FFFFFF else 0x26000000)
+
+    val previewHeight = ((if (numberRowEnabled) 152 else 116) * scale).dp
+    val keyHeight = (36 * scale).dp
+    val numberKeyHeight = (28 * scale).dp
+    val rows = remember(numberRowEnabled) {
+        buildList {
+            if (numberRowEnabled) add("1 2 3 4 5 6 7 8 9 0" to true)
+            add("Q W E R T Y U" to false)
+            add("A S D F G H J" to false)
+        }
+    }
+
+    Box(Modifier.fillMaxWidth().height(previewHeight).clip(RoundedCornerShape(14.dp)).background(Color(0xFF101216))) {
+        if (picture != null) {
+            Image(
+                picture!!,
+                null,
+                Modifier.matchParentSize().let {
+                    if (blurDp > 0) it.blur((blurDp / 2f).coerceAtLeast(1f).dp) else it
+                },
+                contentScale = ContentScale.Crop,
+            )
+        } else if (blurDp > 0 && palette != null) {
+            Box(
+                Modifier.matchParentSize().background(
+                    Brush.linearGradient(listOf(Color(0xFF282E3A), Color(0xFF171A21), Color(0xFF222733))),
+                ),
+            )
+        }
+        Box(Modifier.matchParentSize().background(background))
+        if (blurDp > 0 && palette != null) {
+            val frostAlpha = (blurDp / 24f).coerceIn(0f, 1f) * 0.10f
+            Box(
+                Modifier.matchParentSize().background(
+                    Brush.verticalGradient(listOf(Color.White.copy(alpha = frostAlpha), Color.Transparent)),
+                ),
+            )
+        }
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = (10 * scale).dp),
+            verticalArrangement = Arrangement.SpaceEvenly,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            val baseFontSize = (18 * Math.sqrt(scale.toDouble())).sp
+            val numberFontSize = (13 * Math.sqrt(scale.toDouble())).sp
+            for ((row, isNumberRow) in rows) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(if (isNumberRow) 4.dp else 6.dp),
+                ) {
+                    for (key in row.split(' ')) {
+                        val pressed = !isNumberRow && key == "H"
+                        ThemePreviewKeyCap(
+                            label = key,
+                            pressed = pressed,
+                            keyStyle = keyStyle,
+                            keyFill = keyFill,
+                            pressedFill = pressedFill,
+                            glassBorder = glassBorder,
+                            restColor = rest,
+                            activeColor = active,
+                            accentColor = accent,
+                            blurDp = blurDp,
+                            lightGlyphs = lightGlyphs,
+                            fontFamily = previewFont,
+                            fontSize = if (isNumberRow) numberFontSize else baseFontSize,
+                            modifier = Modifier.weight(1f).height(if (isNumberRow) numberKeyHeight else keyHeight),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemePreviewKeyCap(
+    label: String,
+    pressed: Boolean,
+    keyStyle: KeyStyle,
+    keyFill: Color,
+    pressedFill: Color,
+    glassBorder: Color,
+    restColor: Color,
+    activeColor: Color,
+    accentColor: Color,
+    blurDp: Int,
+    lightGlyphs: Boolean,
+    fontFamily: FontFamily,
+    fontSize: TextUnit,
+    modifier: Modifier = Modifier,
+) {
+    when (keyStyle) {
+        KeyStyle.FlatMinimal -> {
+            Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                BasicText(label, style = TextStyle(fontFamily = fontFamily, fontSize = fontSize, color = if (pressed) activeColor else restColor))
+                Spacer(Modifier.height(2.dp).width(14.dp).background(if (pressed) accentColor else Color.Transparent))
+            }
+        }
+        KeyStyle.SoftKeycap, KeyStyle.Pill -> {
+            val shape = if (keyStyle == KeyStyle.Pill) RoundedCornerShape(50) else RoundedCornerShape(8.dp)
+            Box(
+                modifier.clip(shape).background(if (pressed) pressedFill else keyFill),
+                contentAlignment = Alignment.Center,
+            ) {
+                BasicText(label, style = TextStyle(fontFamily = fontFamily, fontSize = fontSize, color = if (pressed) activeColor else restColor))
+                if (pressed) {
+                    Spacer(
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp)
+                            .height(2.dp).width(14.dp).clip(RoundedCornerShape(1.dp)).background(accentColor),
+                    )
+                }
+            }
+        }
+        KeyStyle.OutlinedGlass -> {
+            val shape = RoundedCornerShape(8.dp)
+            val frostOverlay = if (blurDp > 0) {
+                val strength = (blurDp / 24f).coerceIn(0f, 1f)
+                Color.White.copy(alpha = if (lightGlyphs) strength * 0.08f else strength * 0.16f)
+            } else {
+                Color.Transparent
+            }
+            Box(
+                modifier.clip(shape)
+                    .background(if (pressed) pressedFill else keyFill)
+                    .background(frostOverlay)
+                    .border(1.dp, if (pressed) accentColor else glassBorder, shape),
+                contentAlignment = Alignment.Center,
+            ) {
+                BasicText(label, style = TextStyle(fontFamily = fontFamily, fontSize = fontSize, color = if (pressed) activeColor else restColor))
+            }
         }
     }
 }

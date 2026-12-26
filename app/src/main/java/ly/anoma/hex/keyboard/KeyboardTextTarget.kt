@@ -19,7 +19,12 @@ internal interface KeyboardTextTarget {
     fun commit(text: String): Boolean
     fun commitContent(uri: Uri, mimeType: String, description: String, linkUri: Uri?): Boolean = false
     fun deleteBefore(length: Int): Boolean
+    fun deleteAfter(length: Int): Boolean = false
     fun deleteCodePointsBefore(count: Int): Boolean
+    fun deleteCodePointsAfter(count: Int): Boolean = false
+    fun setComposingRegion(start: Int, end: Int): Boolean = false
+    fun setComposingText(text: String, newCursorPosition: Int = 1): Boolean = false
+    fun finishComposingText(): Boolean = false
     fun beginBatch()
     fun endBatch()
     fun setSelection(start: Int, end: Int): Boolean
@@ -45,12 +50,17 @@ internal class InputConnectionTarget(private val ime: InputMethodService) : Keyb
     override fun selected() = ic?.getSelectedText(0)?.toString()
     override fun capsMode(mask: Int) = ic?.getCursorCapsMode(mask) ?: 0
     override fun commit(text: String) = ic?.commitText(text, 1) ?: false
-    override fun commitContent(uri: Uri, mimeType: String, description: String, linkUri: Uri?): Boolean {
+    override fun commitContent(uri: Uri, mimeType: String, description: String, linkUri: Uri?): Boolean = runCatching {
         val info = InputContentInfo(uri, ClipDescription(description, arrayOf(mimeType)), linkUri)
-        return ic?.commitContent(info, InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null) ?: false
-    }
+        ic?.commitContent(info, InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null) ?: false
+    }.getOrDefault(false)
     override fun deleteBefore(length: Int) = ic?.deleteSurroundingText(length, 0) ?: false
+    override fun deleteAfter(length: Int) = ic?.deleteSurroundingText(0, length) ?: false
     override fun deleteCodePointsBefore(count: Int) = ic?.deleteSurroundingTextInCodePoints(count, 0) ?: false
+    override fun deleteCodePointsAfter(count: Int) = ic?.deleteSurroundingTextInCodePoints(0, count) ?: false
+    override fun setComposingRegion(start: Int, end: Int) = ic?.setComposingRegion(start, end) ?: false
+    override fun setComposingText(text: String, newCursorPosition: Int) = ic?.setComposingText(text, newCursorPosition) ?: false
+    override fun finishComposingText() = ic?.finishComposingText() ?: false
     override fun beginBatch() { ic?.beginBatchEdit() }
     override fun endBatch() { ic?.endBatchEdit() }
     override fun setSelection(start: Int, end: Int) = ic?.setSelection(start, end) ?: false

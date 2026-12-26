@@ -44,7 +44,8 @@ internal object SpokenText {
         return FrenchSpacing.apply(finished(singleLine, options), language)
     }
 
-    /** Final deterministic guardrails after an AI rewrite: period rule, vocabulary spellings, lowercase, French spacing. */
+    /** Final deterministic guardrails after an AI rewrite: period rule, lowercase, exact vocabulary
+     * casing (no fuzzy aliases), French spacing. */
     fun finishRewritten(rewritten: String, options: SpeechOptions): String {
         val trimmed = rewritten.trim()
         if (trimmed.isEmpty()) return ""
@@ -55,7 +56,13 @@ internal object SpokenText {
         } else {
             singleLine
         }
-        return FrenchSpacing.apply(finished(withPeriodRule, options), language)
+        val lowered = if (options.lowercase) withPeriodRule.lowercase(Locale.ROOT) else withPeriodRule
+        val withVocab = if (options.vocabulary.isNotEmpty()) {
+            VocabularySpelling.apply(options.vocabulary, lowered, aliases = emptyMap())
+        } else {
+            lowered
+        }
+        return FrenchSpacing.apply(withVocab, language)
     }
 
     private fun collapseIfSingleLine(text: String, editorContext: AiEditorContext): String =
@@ -84,14 +91,19 @@ internal object SpokenText {
                        alreadyCleaned: Boolean): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return ""
-        val english = code(language) == "en"
+        val langCode = code(language)
+        val english = langCode == "en"
         // Lists first, so "dash … dash …" stays a list and "comma, new line" keeps its comma.
         val stripped = if (alreadyCleaned) collapse(trimmed) else stripFillers(trimmed, fillers(language))
-        val listed = if (lists) SpokenLists.format(stripped, language) else stripped
+        val listed = when {
+            lists -> SpokenLists.format(stripped, language)
+            punctuation -> SpokenLists.breaking(stripped, language)
+            else -> stripped
+        }
         val cleaned = if (punctuation) SpokenPunctuation.format(listed, language) else listed
         return when (format) {
             LocalFormat.Prose -> polish(cleaned, english)
-            LocalFormat.Notes -> notes(cleaned, english)
+            LocalFormat.Notes -> notes(cleaned, english, langCode)
         }
     }
 
@@ -143,7 +155,25 @@ internal object SpokenText {
         return line + if (ideographic(last)) "。" else "."
     }
 
+    private const val openingSkip = "¿¡«—–“‘\"(["
     private val abbreviations = setOf("mr", "mrs", "ms", "dr", "st", "jr", "sr", "prof", "vs", "etc", "inc", "ltd", "approx", "e.g", "i.e", "sra", "srta", "dra", "ud", "uds", "atte", "ej", "pág", "núm", "tel", "av", "lic", "ing", "arq")
+    private val titleAbbreviations = setOf("mr", "mrs", "ms", "dr", "sr", "sra", "srta", "dra", "prof", "lic", "ing", "arq")
+
+    private fun wordBeforeDot(chars: CharSequence, dotIndex: Int): String {
+        var start = dotIndex
+        while (start > 0 && !chars[start - 1].isWhitespace()) start--
+        return chars.subSequence(start, dotIndex).toString().trimStart { it in openingSkip }.lowercase(Locale.ROOT)
+    }
+
+    private fun isInitialism(word: String): Boolean {
+        val initials = word.split('.')
+        return initials.size >= 2 && initials.all { it.length == 1 && it[0].isLetter() }
+    }
+
+    private fun isSingleInitial(word: String): Boolean = word.length == 1 && word[0].isLetter()
+
+    private fun isNonTitleAbbreviation(word: String): Boolean =
+        word in abbreviations && word !in titleAbbreviations
 
     /** [line] without the full stop that ends it; an ellipsis, "etc." or "U.S." keeps it. */
     fun droppingFinalFullStop(line: String): String {
@@ -153,7 +183,7 @@ internal object SpokenText {
         if (line[stop] == '.') {
             var start = stop
             while (start > 0 && !line[start - 1].isWhitespace()) start--
-            val word = line.substring(start, stop).lowercase(Locale.ROOT)
+            val word = line.substring(start, stop).trimStart { it in openingSkip }.lowercase(Locale.ROOT)
             val initials = word.split('.')
             val initialism = initials.size >= 2 && initials.all { it.length == 1 && it[0].isLetter() }
             if (word.endsWith('.') || initialism || word in abbreviations) return line
@@ -232,10 +262,21 @@ internal object SpokenText {
                     next = false
                 }
                 c == '\n' -> { next = true; ended = false }
-                c in ".!?" -> { ended = true; next = false }
+                c in ".!?" -> {
+                    if (c == '.') {
+                        val word = wordBeforeDot(text, i)
+                        if (isNonTitleAbbreviation(word) || isInitialism(word) || isSingleInitial(word)) {
+                            ended = false
+                            next = false
+                            continue
+                        }
+                    }
+                    ended = true
+                    next = false
+                }
                 c.isWhitespace() -> if (ended) { next = true; ended = false }
                 c in "\"”’')]" && ended -> {}
-                c !in "\"“(¿¡" -> { next = false; ended = false }
+                c !in openingSkip -> { next = false; ended = false }
             }
         }
         return String(chars)
@@ -252,7 +293,14 @@ internal object SpokenText {
 
     // Notes
 
-    private fun notes(text: String, english: Boolean): String {
+    private val notesCheckboxHeader = Regex(
+        "(?iu)^(?:lista de tareas|tareas|pendientes|checklist)\\s*:?$|^(?:to-?dos?|tasks)\\s*:$"
+    )
+    private val notesCheckboxPrefix = Regex(
+        "(?iu)^(?:\\[\\s?\\]\\s*|tarea\\s*:\\s*|pendiente\\s*:\\s*|casilla\\s*:\\s*|checkbox\\s*:\\s*)"
+    )
+
+    private fun notes(text: String, english: Boolean, langCode: String = if (english) "en" else "es"): String {
         if (text.isEmpty()) return ""
         val working = text.replace(notesNewParagraph, "\n\n")
             .replace(notesNewLine, "\n")
@@ -265,18 +313,34 @@ internal object SpokenText {
             if (sentences.size >= 2) lines = sentences.map { "- $it" }
             else if (list != null) lines = listOf(list.first + ":") + list.second.map { "- $it" }
         }
+        val firstNonEmpty = lines.firstNotNullOfOrNull { collapse(it).takeIf(String::isNotEmpty) }
+        val useCheckboxes = firstNonEmpty != null && notesCheckboxHeader.matches(firstNonEmpty)
         return lines.joinToString("\n") { line ->
             val trimmed = collapse(line)
-            if (trimmed.startsWith("- ")) {
-                val note = conciseNote(trimmed.drop(2).trim(), english)
-                if (note.isEmpty()) "" else "- $note"
-            } else conciseNote(trimmed, english)
+            when {
+                trimmed.startsWith("- [ ] ") -> {
+                    val note = conciseNote(trimmed.drop(6).trim(), english, langCode)
+                    if (note.isEmpty()) "" else "- [ ] $note"
+                }
+                trimmed.startsWith("- ") -> {
+                    val body = trimmed.drop(2).trim()
+                    val isTask = useCheckboxes || notesCheckboxPrefix.containsMatchIn(body)
+                    val cleanedBody = body.replace(notesCheckboxPrefix, "").trim()
+                    val note = conciseNote(cleanedBody, english, langCode)
+                    if (note.isEmpty()) "" else if (isTask) "- [ ] $note" else "- $note"
+                }
+                notesCheckboxPrefix.containsMatchIn(trimmed) -> {
+                    val note = conciseNote(trimmed.replace(notesCheckboxPrefix, "").trim(), english, langCode)
+                    if (note.isEmpty()) "" else "- [ ] $note"
+                }
+                else -> conciseNote(trimmed, english, langCode)
+            }
         }.trim()
     }
 
-    private fun conciseNote(line: String, english: Boolean): String {
+    private fun conciseNote(line: String, english: Boolean, langCode: String = if (english) "en" else "es"): String {
         var note = fixSpacing(line)
-        if (english) note = droppingConnectives(note)
+        if (english || langCode == "es") note = droppingConnectives(note, langCode)
         if ((note.endsWith('.') || note.endsWith('。')) && !note.endsWith("...")) note = note.dropLast(1)
         return capitalizeFirstLetter(note.trim(' ', '\t'))
     }
@@ -285,19 +349,26 @@ internal object SpokenText {
         "oh", "well", "anyway", "alright", "basically", "first", "firstly", "second", "secondly", "third", "thirdly",
         "next", "finally", "lastly")
     private val bareConnectives = setOf("and then", "and also", "and", "also", "then", "plus")
+    private val spanishConnectives = listOf("y luego", "y también", "y tambien", "y", "también", "tambien", "luego",
+        "después", "despues", "además", "ademas", "entonces", "bueno", "pues", "vale", "ok", "primero", "segundo",
+        "tercero", "finalmente", "por último", "por ultimo")
+    private val spanishBareConnectives = setOf("y luego", "y también", "y tambien", "y", "también", "tambien", "luego",
+        "después", "despues", "además", "ademas")
 
-    private fun droppingConnectives(line: String): String {
+    private fun droppingConnectives(line: String, langCode: String): String {
+        val list = if (langCode == "es") spanishConnectives else connectives
+        val bare = if (langCode == "es") spanishBareConnectives else bareConnectives
         var note = line
         var changed = true
         while (changed) {
             changed = false
             val lowered = note.lowercase(Locale.ROOT)
-            for (connective in connectives) {
+            for (connective in list) {
                 if (!lowered.startsWith(connective)) continue
                 val rest = note.drop(connective.length)
                 val next = when {
                     rest.startsWith(", ") -> rest.drop(2)
-                    rest.startsWith(" ") && connective in bareConnectives -> rest.drop(1)
+                    rest.startsWith(" ") && connective in bare -> rest.drop(1)
                     else -> continue
                 }
                 val first = next.firstOrNull() ?: continue
@@ -370,15 +441,18 @@ internal object SpokenText {
     }
 
     fun continuingSentence(text: String, isWord: (String) -> Boolean): String {
-        val first = text.firstOrNull() ?: return text
+        val prefixLen = text.indexOfFirst { it != '¿' && it != '¡' }
+        if (prefixLen < 0) return text
+        val rest = text.substring(prefixLen)
+        val first = rest.firstOrNull() ?: return text
         if (!first.isUpperCase()) return text
-        val word = text.takeWhile { it.isLetter() || it == '\'' || it == '’' }
+        val word = rest.takeWhile { it.isLetter() || it == '\'' || it == '’' }
         if (word == "I" || word.startsWith("I'") || word.startsWith("I’")) return text
         val letters = word.filter(Char::isLetter)
         if (letters.length >= 2 && letters == letters.uppercase(Locale.ROOT)) return text
         if (letters.drop(1).any(Char::isUpperCase)) return text
         if (!isWord(word.lowercase(Locale.ROOT))) return text
-        return first.lowercase() + text.substring(1)
+        return text.substring(0, prefixLen) + first.lowercase() + rest.substring(1)
     }
 
     /** Words that are never names, so a capital on them only came from Whisper starting a segment.
@@ -406,10 +480,20 @@ internal object SpokenText {
      * spaces), a line break, or a sentence's mark (closing quotes or brackets after it count too). */
     fun startsSentence(before: String?): Boolean {
         if (before == null) return true
-        for (c in before.reversed()) {
+        var i = before.length - 1
+        while (i >= 0) {
+            val c = before[i]
             if (c == '\n' || c == '\r') return true
-            if (c.isWhitespace() || c in "\"”’')]»") continue
-            return c in ".!?…。"
+            if (c.isWhitespace() || c in "\"”’')]»$openingSkip") {
+                i--
+                continue
+            }
+            if (c in "!?…。") return true
+            if (c == '.') {
+                val word = wordBeforeDot(before, i)
+                return !isNonTitleAbbreviation(word) && !isInitialism(word) && !isSingleInitial(word)
+            }
+            return false
         }
         return true
     }

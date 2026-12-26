@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,6 +44,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -71,6 +73,7 @@ import ly.anoma.hex.sensory.KeySoundEngine
 import ly.anoma.hex.sensory.OneHandedMode
 import ly.anoma.hex.sensory.SensoryPreferences
 import ly.anoma.hex.sensory.SoundProfile
+import ly.anoma.hex.typing.TypingPreferences
 
 private const val SAMPLE_EMOJIS = "😀 😂 🥰 😍 🔥 👍 ❤️ 🐶 ☕ 🚀"
 private val EMOJI_COLUMN_OPTIONS = listOf(6, 7, 8)
@@ -158,6 +161,19 @@ internal fun nearestSoundVolume(volume: Float): Float =
 internal fun formatImportSuccessBanner(tables: Set<String>): String =
     if (tables.isEmpty()) "Fuente importada" else "Fuente importada (${tables.joinToString("/")})"
 
+internal fun reconcileHapticToggle(
+    enabled: Boolean,
+    currentIntensity: HapticIntensity,
+): Pair<Boolean, HapticIntensity> =
+    if (enabled && currentIntensity == HapticIntensity.Off) true to HapticIntensity.Medium
+    else enabled to currentIntensity
+
+internal fun reconcileHapticIntensity(
+    intensity: HapticIntensity,
+): Pair<Boolean, HapticIntensity> =
+    if (intensity == HapticIntensity.Off) false to HapticIntensity.Off
+    else true to intensity
+
 @Composable
 internal fun SnippetsExpandableCard(context: Context) {
     val snippetStore = remember(context) { SnippetStore.shared(context) }
@@ -199,19 +215,24 @@ internal fun SnippetsExpandableCard(context: Context) {
                                 Label(";${item.trigger}", size = 13, weight = FontWeight.Medium)
                                 Label("→ ${item.expansion}", size = 14, muted = true, lines = 2)
                             }
-                            Label(
-                                text = stringResource(R.string.flagship_snippets_delete),
-                                size = 13,
-                                weight = FontWeight.Medium,
-                                mod = Modifier.clip(RoundedCornerShape(8.dp))
+                            Box(
+                                Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable(role = Role.Button) {
                                         scope.launch {
                                             withContext(Dispatchers.IO) { snippetStore.remove(item.trigger) }
                                             entries = withContext(Dispatchers.IO) { snippetStore.list() }
                                         }
                                     }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                            )
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Label(
+                                    text = stringResource(R.string.flagship_snippets_delete),
+                                    size = 13,
+                                    weight = FontWeight.Medium,
+                                )
+                            }
                         }
                     }
                 }
@@ -219,6 +240,7 @@ internal fun SnippetsExpandableCard(context: Context) {
                     value = triggerDraft,
                     onValueChange = { triggerDraft = it.replace("\n", "").replace("\r", "").take(25) },
                     placeholder = stringResource(R.string.flagship_snippets_trigger_hint),
+                    modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                 )
                 if (triggerDraft.isNotBlank()) {
@@ -236,6 +258,7 @@ internal fun SnippetsExpandableCard(context: Context) {
                     value = expansionDraft,
                     onValueChange = { expansionDraft = it.take(500) },
                     placeholder = stringResource(R.string.flagship_snippets_expansion_hint),
+                    modifier = Modifier.fillMaxWidth(),
                     maxLines = 3,
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -244,7 +267,7 @@ internal fun SnippetsExpandableCard(context: Context) {
                         modifier = Modifier,
                         primary = true,
                         enabled = canAdd,
-                        height = 38.dp,
+                        height = 48.dp,
                         fontSize = 14,
                         horizontalPadding = 16.dp,
                     ) {
@@ -311,7 +334,7 @@ internal fun ClipboardExpandableCard(context: Context) {
                 if (confirmClearPinned) {
                     Label(stringResource(R.string.flagship_clipboard_confirm_pinned_title), weight = FontWeight.Medium)
                     Label(
-                        stringResource(R.string.flagship_clipboard_confirm_pinned_body, pinnedCount),
+                        pluralStringResource(R.plurals.flagship_clipboard_confirm_pinned_body, pinnedCount, pinnedCount),
                         size = 13,
                         muted = true,
                         lines = 2,
@@ -337,7 +360,7 @@ internal fun ClipboardExpandableCard(context: Context) {
                             text = stringResource(R.string.flagship_clipboard_clear_recents),
                             modifier = Modifier.weight(1f),
                             enabled = recentsCount > 0,
-                            height = 40.dp,
+                            height = 48.dp,
                             fontSize = 13,
                         ) {
                             clipboardStore.clearRecents()
@@ -348,7 +371,7 @@ internal fun ClipboardExpandableCard(context: Context) {
                             text = stringResource(R.string.flagship_clipboard_clear_pinned),
                             modifier = Modifier.weight(1f),
                             enabled = pinnedCount > 0,
-                            height = 40.dp,
+                            height = 48.dp,
                             fontSize = 13,
                         ) {
                             statusMessage = null
@@ -399,8 +422,8 @@ internal fun EmojisPage(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Label(
                     stringResource(R.string.flagship_emojis_preview_title),
+                    modifier = Modifier.weight(1f),
                     weight = FontWeight.Medium,
-                    mod = Modifier.weight(1f),
                 )
                 Label(
                     "${selectedPack.displayLabel(context)} · ${emojiSizeSp.toInt()} sp",
@@ -454,7 +477,7 @@ internal fun EmojisPage(
                 PillSelectorRow(
                     options = EMOJI_COLUMN_OPTIONS,
                     selected = gridColumns,
-                    labelOf = { stringResource(R.string.flagship_cols_pill, it) },
+                    labelOf = { pluralStringResource(R.plurals.flagship_cols_pill, it, it) },
                     onSelect = { emojiPrefs.gridColumns = it },
                 )
             }
@@ -564,14 +587,19 @@ private fun EmojiPackRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (pack != EmojiPack.System) {
-                            Label(
-                                text = stringResource(R.string.flagship_emojis_delete),
-                                size = 13,
-                                weight = FontWeight.Medium,
-                                mod = Modifier.clip(RoundedCornerShape(8.dp))
+                            Box(
+                                Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable(role = Role.Button, onClick = onDelete)
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                            )
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Label(
+                                    text = stringResource(R.string.flagship_emojis_delete),
+                                    size = 13,
+                                    weight = FontWeight.Medium,
+                                )
+                            }
                         }
                         if (isSelected) {
                             BasicText(
@@ -595,7 +623,7 @@ private fun EmojiPackRow(
                         text = stringResource(R.string.flagship_emojis_download),
                         modifier = Modifier,
                         primary = true,
-                        height = 36.dp,
+                        height = 48.dp,
                         fontSize = 13,
                         horizontalPadding = 12.dp,
                         onClick = onDownload,
@@ -618,14 +646,19 @@ private fun EmojiPackRow(
                             .background(ink),
                     )
                 }
-                Label(
-                    text = stringResource(R.string.flagship_emojis_cancel),
-                    size = 13,
-                    weight = FontWeight.Medium,
-                    mod = Modifier.clip(RoundedCornerShape(8.dp))
+                Box(
+                    Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(role = Role.Button, onClick = onCancel)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                )
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Label(
+                        text = stringResource(R.string.flagship_emojis_cancel),
+                        size = 13,
+                        weight = FontWeight.Medium,
+                    )
+                }
             }
         } else if (state is EmojiFontStore.State.Failed) {
             Label(state.message, size = 12, muted = true, lines = 3)
@@ -730,7 +763,7 @@ private fun CustomEmojiFontCard(
                         },
                         modifier = Modifier.weight(1f),
                         enabled = !customSelected && !importing,
-                        height = 40.dp,
+                        height = 48.dp,
                         fontSize = 13,
                     ) {
                         emojiPrefs.selectedPack = EmojiPack.Custom
@@ -739,7 +772,7 @@ private fun CustomEmojiFontCard(
                         text = stringResource(R.string.flagship_emojis_custom_remove),
                         modifier = Modifier.weight(1f),
                         enabled = !importing,
-                        height = 40.dp,
+                        height = 48.dp,
                         fontSize = 13,
                     ) {
                         scope.launch {
@@ -759,6 +792,8 @@ private fun CustomEmojiFontCard(
 @Composable
 internal fun SensoryPage(
     sensoryPrefs: SensoryPreferences,
+    typing: TypingPreferences,
+    hapticsEnabled: Boolean,
     hapticIntensity: HapticIntensity,
     soundProfile: SoundProfile,
     soundVolume: Float,
@@ -790,16 +825,26 @@ internal fun SensoryPage(
             }
             PillSelectorRow(
                 options = HapticIntensity.entries,
-                selected = hapticIntensity,
+                selected = if (hapticsEnabled) hapticIntensity else HapticIntensity.Off,
                 labelOf = { stringResource(it.labelRes()) },
                 fontSize = 12,
                 onSelect = { intensity ->
-                    sensoryPrefs.hapticIntensity = intensity
-                    if (intensity != HapticIntensity.Off) {
-                        hapticEngine.perform(view, KeyRole.Letter, intensity, enabled = true)
+                    val (nextEnabled, nextIntensity) = reconcileHapticIntensity(intensity)
+                    sensoryPrefs.hapticIntensity = nextIntensity
+                    typing.haptics = nextEnabled
+                    if (nextEnabled) {
+                        hapticEngine.perform(view, KeyRole.Letter, nextIntensity, enabled = true)
                     }
                 },
             )
+            if (!hapticsEnabled && hapticIntensity != HapticIntensity.Off) {
+                Label(
+                    stringResource(R.string.keyboard_sensory_haptics_muted_note),
+                    size = 12,
+                    muted = true,
+                    lines = 2,
+                )
+            }
         }
     }
 

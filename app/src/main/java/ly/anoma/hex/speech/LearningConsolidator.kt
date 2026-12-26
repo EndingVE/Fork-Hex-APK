@@ -23,6 +23,7 @@ internal data class ConsolidationInput(
     val existingStyle: String = "",
     val existingAliases: Map<String, String> = emptyMap(),
     val existingVocabulary: List<String> = emptyList(),
+    val shareEditorContext: Boolean = true,
 )
 
 internal data class ConsolidationOutput(
@@ -33,10 +34,30 @@ internal data class ConsolidationOutput(
     val processedThroughTs: Long,
 )
 
+internal enum class ConsolidationSkipReason {
+    AlreadyRunning,
+    NoPendingCorrections,
+    ThresholdNotReached,
+    NoSamples,
+    NoSamplesFitInPrompt,
+}
+
+internal enum class ConsolidationErrorCode {
+    MalformedOrEmptyOutput,
+    RemoteError,
+}
+
 internal sealed interface ConsolidationStatus {
     data class Ok(val output: ConsolidationOutput, val rulesApplied: Int) : ConsolidationStatus
-    data class Skipped(val reason: String) : ConsolidationStatus
-    data class Error(val message: String) : ConsolidationStatus
+    data class Skipped(
+        val reason: String,
+        val code: ConsolidationSkipReason? = null,
+    ) : ConsolidationStatus
+    data class Error(
+        val message: String,
+        val code: ConsolidationErrorCode = ConsolidationErrorCode.RemoteError,
+        val fallbackReason: FallbackReason? = null,
+    ) : ConsolidationStatus
 }
 
 internal object LearningConsolidator {
@@ -46,12 +67,15 @@ internal object LearningConsolidator {
     private const val SIX_HOURS_MS = 6L * 3_600_000L
     private const val THIRTY_MINUTES_MS = 30L * 60_000L
 
-    private val thinkBlock = Regex("(?is)<think>.*?</think>")
-    private val unclosedThink = Regex("(?is)<think>.*$")
     private val codeFenceStart = Regex("^```[^\\n]*\\n?")
     private val codeFenceEnd = Regex("\\n?```\\s*$")
     private val whitespace = Regex("\\s+")
     private val urlPattern = Regex("(?i)(?:https?://|www\\.|\\S+://)")
+    private val styleSensitiveUrlOrEmail = Regex("""(?i)(?:https?://\S+|www\.\S+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})""")
+    private val styleDigitRun = Regex("""\d{4,}""")
+    private val styleInjectionRegex = Regex(
+        """(?iu)(?:\bignore\s+(?:all\s+)?(?:previous|prior)\b|\bdisregard\b|\bsystem\s*:|\bassistant\s*:|\breveal\b|\bjailbreak\b|\bignora(?:r)?\s+(?:todas?\s+)?(?:las\s+)?instrucciones\b|\bignor[ae]\s+(?:todo|lo\s+anterior)\b|\bolvida(?:r)?\s+(?:todo|las\s+instrucciones)\b|\bnuevas?\s+instrucciones\b|\bact[uú]a\s+como\b)"""
+    )
     private val wordRegex = Regex("""[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*""")
     private val inFlight = AtomicBoolean(false)
     private val executor = Executors.newSingleThreadExecutor { runnable ->
@@ -70,8 +94,9 @@ internal object LearningConsolidator {
         preferences: SpeechPreferences,
         rewriter: OpenCodeGoRewriter,
         isCommonWord: ((String?, String) -> Boolean)? = null,
+        allowCloudRewrite: Boolean = true,
     ) {
-        if (!preferences.aiConsolidation || !preferences.hasApiKey() || inFlight.get()) return
+        if (!allowCloudRewrite || !preferences.aiConsolidation || !preferences.hasApiKey() || inFlight.get()) return
         val pendingCount = learned.pendingConsolidationCount(preferences.lastConsolidatedEventTs)
         if (!shouldAutoConsolidate(pendingCount, System.currentTimeMillis(), preferences.lastConsolidatedAt, preferences.lastConsolidationFailedAt)) {
             return
@@ -91,13 +116,24 @@ internal object LearningConsolidator {
         cancel: RewriteCancel = RewriteCancel(),
     ): ConsolidationStatus {
         if (!inFlight.compareAndSet(false, true)) {
-            return ConsolidationStatus.Skipped("Consolidation already running")
+            return ConsolidationStatus.Skipped(
+                "Consolidation already running",
+                ConsolidationSkipReason.AlreadyRunning,
+            )
         }
         try {
             val pending = learned.pendingConsolidationEvents(preferences.lastConsolidatedEventTs, limit = 30)
-            if (pending.isEmpty()) return ConsolidationStatus.Skipped("No pending corrections")
+            if (pending.isEmpty()) {
+                return ConsolidationStatus.Skipped(
+                    "No pending corrections",
+                    ConsolidationSkipReason.NoPendingCorrections,
+                )
+            }
             if (!force && !shouldAutoConsolidate(pending.size, nowMs, preferences.lastConsolidatedAt, preferences.lastConsolidationFailedAt)) {
-                return ConsolidationStatus.Skipped("Threshold not reached")
+                return ConsolidationStatus.Skipped(
+                    "Threshold not reached",
+                    ConsolidationSkipReason.ThresholdNotReached,
+                )
             }
             val dominantLang = pending.asSequence()
                 .map { it.language.trim() }
@@ -107,6 +143,7 @@ internal object LearningConsolidator {
                 .maxByOrNull { it.value }
                 ?.key
                 ?: preferences.spoken.code
+            val shareContext = preferences.aiShareEditorContext
             val input = ConsolidationInput(
                 samples = pending.map {
                     ConsolidationSample(
@@ -115,15 +152,16 @@ internal object LearningConsolidator {
                         language = it.language,
                         from = it.from,
                         to = it.to,
-                        rawAsr = it.rawAsr,
-                        hexOutput = it.hexOutput,
-                        userFinal = it.userFinal,
+                        rawAsr = if (shareContext) it.rawAsr else "",
+                        hexOutput = if (shareContext) it.hexOutput else "",
+                        userFinal = if (shareContext) it.userFinal else "",
                         asrModel = it.asrModel,
                     )
                 },
-                existingStyle = learned.styleProfile(),
+                existingStyle = if (shareContext) learned.styleProfile() else "",
                 existingAliases = learned.asrAliasMap(),
-                existingVocabulary = preferences.vocabularyTerms,
+                existingVocabulary = if (preferences.customVocabulary) preferences.vocabularyTerms else emptyList(),
+                shareEditorContext = shareContext,
             )
             val combinedCommonCheck: (String) -> Boolean = { word ->
                 val lower = word.lowercase(Locale.ROOT)
@@ -167,9 +205,12 @@ internal object LearningConsolidator {
                     }
                     for ((from, to) in output.asrAliases) {
                         val lang = resolveLang(from, to)
-                        val isCommon = isCommonWord?.invoke(lang, from) == true ||
-                            SpokenText.commonWord(from.lowercase(Locale.ROOT), lang)
-                        learned.recordAsrAlias(from, to, isCommonFrom = isCommon)
+                        val fromWords = from.split(whitespace).filter { it.isNotEmpty() }
+                        val isCommon = fromWords.isNotEmpty() && fromWords.all { w ->
+                            isCommonWord?.invoke(lang, w) == true ||
+                                SpokenText.commonWord(w.lowercase(Locale.ROOT), lang)
+                        }
+                        learned.recordAsrAlias(from, to, isCommonFrom = isCommon, sessionId = "ai_$nowMs")
                     }
                     for ((from, to) in output.typingPairs) {
                         val lang = resolveLang(from, to)
@@ -189,7 +230,7 @@ internal object LearningConsolidator {
                     for (term in output.vocabulary) {
                         learned.recordWord(resolveLang(term), term, weight = 2)
                     }
-                    if (output.styleProfile.isNotBlank()) {
+                    if (shareContext && output.styleProfile.isNotBlank()) {
                         learned.setStyleProfile(output.styleProfile)
                     }
                     learned.flushAsync()
@@ -218,11 +259,18 @@ internal object LearningConsolidator {
         cancel: RewriteCancel = RewriteCancel(),
         model: String = AiConfig.DEFAULT_MODEL,
     ): ConsolidationStatus {
-        if (input.samples.isEmpty()) return ConsolidationStatus.Skipped("No samples")
+        if (input.samples.isEmpty()) {
+            return ConsolidationStatus.Skipped("No samples", ConsolidationSkipReason.NoSamples)
+        }
         val nonce = "batch_" + UUID.randomUUID().toString().replace("-", "").take(12)
         val systemPrompt = buildSystemPrompt(nonce)
         val built = buildUserPrompt(input, nonce)
-        if (built.serializedSamples.isEmpty()) return ConsolidationStatus.Skipped("No samples fit in prompt")
+        if (built.serializedSamples.isEmpty()) {
+            return ConsolidationStatus.Skipped(
+                "No samples fit in prompt",
+                ConsolidationSkipReason.NoSamplesFitInPrompt,
+            )
+        }
         val processedThroughTs = built.serializedSamples.maxOfOrNull { it.timestamp } ?: 0L
         val outcome = rewriter.completeText(
             systemPrompt = systemPrompt,
@@ -236,7 +284,15 @@ internal object LearningConsolidator {
             cancel = cancel,
         )
         return when (outcome) {
-            is CompletionOutcome.Failed -> ConsolidationStatus.Error(outcome.message)
+            is CompletionOutcome.Failed -> ConsolidationStatus.Error(
+                message = outcome.message,
+                code = if (outcome.reason == FallbackReason.InvalidResponse) {
+                    ConsolidationErrorCode.MalformedOrEmptyOutput
+                } else {
+                    ConsolidationErrorCode.RemoteError
+                },
+                fallbackReason = outcome.reason,
+            )
             is CompletionOutcome.Ok -> {
                 val parsed = parseAndValidateInternal(
                     outcome.text,
@@ -248,7 +304,10 @@ internal object LearningConsolidator {
                 val applied = output.asrAliases.size + output.typingPairs.size + output.vocabulary.size +
                     if (output.styleProfile.isNotEmpty()) 1 else 0
                 if (applied == 0 && parsed.recognizedLines == 0) {
-                    ConsolidationStatus.Error("Malformed or empty consolidation output")
+                    ConsolidationStatus.Error(
+                        "Malformed or empty consolidation output",
+                        ConsolidationErrorCode.MalformedOrEmptyOutput,
+                    )
                 } else {
                     ConsolidationStatus.Ok(output, applied)
                 }
@@ -275,22 +334,34 @@ internal object LearningConsolidator {
         }
         val body = StringBuilder()
         body.append(openTag).append('\n')
-        val existingStyle = EditorContextSanitizer.sanitizeStyleProfile(input.existingStyle)
+        val existingStyle = if (input.shareEditorContext) EditorContextSanitizer.sanitizeStyleProfile(input.existingStyle) else ""
         if (existingStyle.isNotEmpty()) body.append("style: ").append(cleanField(existingStyle, 320)).append('\n')
         if (input.existingVocabulary.isNotEmpty()) {
             body.append("vocab: ").append(input.existingVocabulary.take(30).joinToString(", ") { cleanField(it, 32) }).append('\n')
         }
         val serialized = ArrayList<ConsolidationSample>(input.samples.size)
         for (sample in input.samples) {
-            val line = listOf(
-                cleanField(sample.source, 24),
-                cleanField(sample.language, 12),
-                cleanField(sample.from, 64),
-                cleanField(sample.to, 64),
-                cleanField(sample.rawAsr, 120),
-                cleanField(sample.hexOutput, 120),
-                cleanField(sample.userFinal, 120),
-            ).joinToString("\t") + "\n"
+            val fromClean = cleanField(sample.from, 64)
+            val toClean = cleanField(sample.to, 64)
+            val line = if (!input.shareEditorContext) {
+                if (fromClean.isEmpty() || toClean.isEmpty()) continue
+                listOf(
+                    cleanField(sample.source, 24),
+                    cleanField(sample.language, 12),
+                    fromClean,
+                    toClean,
+                ).joinToString("\t") + "\n"
+            } else {
+                listOf(
+                    cleanField(sample.source, 24),
+                    cleanField(sample.language, 12),
+                    fromClean,
+                    toClean,
+                    cleanField(sample.rawAsr, 120),
+                    cleanField(sample.hexOutput, 120),
+                    cleanField(sample.userFinal, 120),
+                ).joinToString("\t") + "\n"
+            }
             if (body.length + line.length + closeTag.length + 1 > MAX_USER_PROMPT_CHARS) break
             body.append(line)
             serialized.add(sample)
@@ -310,14 +381,31 @@ internal object LearningConsolidator {
         processedThroughTs = input.samples.maxOfOrNull { it.timestamp } ?: 0L,
     ).output
 
+    private fun stripThinkBlocks(raw: String): String {
+        if (!raw.contains("<think>", ignoreCase = true)) return raw
+        val out = StringBuilder(raw.length)
+        var pos = 0
+        while (pos < raw.length) {
+            val start = raw.indexOf("<think>", startIndex = pos, ignoreCase = true)
+            if (start < 0) {
+                out.append(raw, pos, raw.length)
+                break
+            }
+            out.append(raw, pos, start)
+            val end = raw.indexOf("</think>", startIndex = start + 7, ignoreCase = true)
+            if (end < 0) break
+            pos = end + 8
+        }
+        return out.toString()
+    }
+
     private fun parseAndValidateInternal(
         rawResponse: String,
         input: ConsolidationInput,
         isCommonWord: ((String) -> Boolean)? = null,
         processedThroughTs: Long,
     ): ParsedConsolidation {
-        var text = thinkBlock.replace(rawResponse, "")
-        text = unclosedThink.replace(text, "").trim()
+        var text = stripThinkBlocks(rawResponse).trim()
         text = codeFenceStart.replace(text, "")
         text = codeFenceEnd.replace(text, "").trim()
 
@@ -364,8 +452,10 @@ internal object LearningConsolidator {
                     val raw = parts[1].trim()
                     if (raw.isNotEmpty()) {
                         recognizedLines++
-                        val sanitized = EditorContextSanitizer.sanitizeStyleProfile(raw)
-                        if (sanitized.isNotEmpty()) rawStyle = sanitized
+                        if (isSafeStyleProfile(raw)) {
+                            val sanitized = EditorContextSanitizer.sanitizeStyleProfile(raw)
+                            if (sanitized.isNotEmpty()) rawStyle = sanitized
+                        }
                     }
                 }
             }
@@ -374,11 +464,21 @@ internal object LearningConsolidator {
         val vocabulary = VocabularySpelling.sanitize(rawVocab)
         val asrAliases = VocabularySpelling.sanitizeAliases(rawAsrAliases, vocabulary, isCommonWord)
         val typingPairs = VocabularySpelling.sanitizeAliases(rawTypingPairs, vocabulary, isCommonWord)
-        val styleProfile = rawStyle.ifEmpty { EditorContextSanitizer.sanitizeStyleProfile(input.existingStyle) }
+        val styleProfile = rawStyle.ifEmpty {
+            if (input.shareEditorContext) EditorContextSanitizer.sanitizeStyleProfile(input.existingStyle) else ""
+        }
         return ParsedConsolidation(
             ConsolidationOutput(asrAliases, typingPairs, vocabulary, styleProfile, processedThroughTs),
             recognizedLines,
         )
+    }
+
+    private fun isSafeStyleProfile(raw: String): Boolean {
+        if (EditorContextSanitizer.containsSensitive(raw)) return false
+        if (styleSensitiveUrlOrEmail.containsMatchIn(raw)) return false
+        if (styleDigitRun.containsMatchIn(raw)) return false
+        if (styleInjectionRegex.containsMatchIn(raw)) return false
+        return true
     }
 
     private fun isSafeGroundedToken(token: String, grounded: Set<String>): Boolean {

@@ -55,6 +55,7 @@ internal object CohereEngine {
             return null
         }
         val clampedThreads = threads.coerceIn(1, 4)
+        val nativeLanguage = if (language.equals("auto", ignoreCase = true)) "" else language
         val bytes = try {
             CohereNative.decode(
                 file = file.absolutePath,
@@ -63,7 +64,7 @@ internal object CohereEngine {
                 count = count,
                 minSamples = minSamples,
                 threads = clampedThreads,
-                language = language,
+                language = nativeLanguage,
                 generation = generation,
             )
         } catch (_: OutOfMemoryError) {

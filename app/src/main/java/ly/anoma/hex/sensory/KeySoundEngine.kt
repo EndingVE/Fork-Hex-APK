@@ -181,6 +181,26 @@ object KeySoundSynth {
     }
 }
 
+/** Pure playback policy helpers for [KeySoundEngine]. */
+internal object KeySoundPolicy {
+    const val DEFAULT_VOLUME = 0.55f
+
+    fun clampVolume(volume: Float): Float =
+        if (volume.isNaN()) DEFAULT_VOLUME else volume.coerceIn(0f, 1f)
+
+    fun shouldPlay(
+        released: Boolean,
+        profile: SoundProfile,
+        hasAudioManager: Boolean,
+        ringerMode: Int,
+        volume: Float,
+    ): Boolean {
+        if (released || profile == SoundProfile.Off || profile == SoundProfile.System) return false
+        if (hasAudioManager && ringerMode != AudioManager.RINGER_MODE_NORMAL) return false
+        return clampVolume(volume) > 0f
+    }
+}
+
 /**
  * Non-blocking synthesized key sound player backed by a lazily initialized [SoundPool].
  * Respects device ringer mode and plays subtle pitch jitter per keystroke.
@@ -243,8 +263,7 @@ class KeySoundEngine(context: Context) {
     }
 
     fun play(role: KeyRole, profile: SoundProfile, volume: Float) {
-        if (released || profile == SoundProfile.Off || profile == SoundProfile.System) return
-        if (audioManager != null && ringerMode != AudioManager.RINGER_MODE_NORMAL) return
+        if (!KeySoundPolicy.shouldPlay(released, profile, audioManager != null, ringerMode, volume)) return
 
         ensureInitialized()
 
@@ -252,7 +271,7 @@ class KeySoundEngine(context: Context) {
         val soundId = soundIds[variant] ?: return
         if (!loadedIds.contains(soundId)) return
 
-        val clampedVolume = if (volume.isNaN()) 0.55f else volume.coerceIn(0f, 1f)
+        val clampedVolume = KeySoundPolicy.clampVolume(volume)
         if (clampedVolume <= 0f) return
 
         val basePitch = if (role == KeyRole.Space || role == KeyRole.Enter) 0.93f else 1.0f
@@ -284,11 +303,17 @@ class KeySoundEngine(context: Context) {
             .build()
 
         pool.setOnLoadCompleteListener { _, sampleId, status ->
-            val file = soundFiles.remove(sampleId)
-            if (status == 0 && !released) {
-                loadedIds.add(sampleId)
-            } else if (status != 0) {
-                runCatching { file?.delete() }
+            var fileToDelete: File? = null
+            synchronized(lock) {
+                val file = soundFiles.remove(sampleId)
+                if (status == 0 && !released) {
+                    loadedIds.add(sampleId)
+                } else if (status != 0) {
+                    fileToDelete = file
+                }
+            }
+            if (fileToDelete != null) {
+                runCatching { fileToDelete?.delete() }
             }
         }
 
@@ -310,7 +335,7 @@ class KeySoundEngine(context: Context) {
                 runCatching {
                     if (!file.isFile || file.length() <= KeySoundSynth.HEADER_BYTES) {
                         val bytes = KeySoundSynth.generateWav(profile, role)
-                        val tmp = File(cacheDir, "${file.name}.tmp")
+                        val tmp = File.createTempFile("${profile.id}_${if (deep) "deep" else "std"}_", ".tmp", cacheDir)
                         try {
                             FileOutputStream(tmp).use {
                                 it.write(bytes)

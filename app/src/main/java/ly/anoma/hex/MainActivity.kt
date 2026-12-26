@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.ContentObserver
-import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -16,6 +15,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -25,6 +26,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -73,6 +75,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) {
+            transcript = savedInstanceState.getString(STATE_TRANSCRIPT).orEmpty()
+            notice = savedInstanceState.getString(STATE_NOTICE)
+        }
         enableEdgeToEdge()
         capture = MicCapture(LocalSpeech(applicationContext),
             update = { next, reason -> phase = next; notice = reason },
@@ -129,7 +135,7 @@ class MainActivity : ComponentActivity() {
     private fun go(next: Int) {
         if (page == 3 && next != 3) { capture.cancel(); transcript = "" }
         page = next
-        prefs.edit().putInt("page", next).apply()
+        prefs.edit { putInt("page", next) }
     }
     private fun refresh() {
         val id = imm.enabledInputMethodList.firstOrNull { it.packageName == packageName }?.id
@@ -140,9 +146,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun askForMic() {
-        if (setup.micNeedsSettings) startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + packageName)))
+        if (setup.micNeedsSettings) startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, ("package:" + packageName).toUri()))
         else {
-            prefs.edit().putBoolean("asked", true).apply()
+            prefs.edit { putBoolean("asked", true) }
             permission.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -163,6 +169,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_TRANSCRIPT, transcript)
+        outState.putString(STATE_NOTICE, notice)
+    }
+
     override fun onResume() { super.onResume(); refreshFromLifecycle(); refreshModelStore() }
     override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus) refreshFromLifecycle() }
     override fun onStop() { capture.cancel(); super.onStop() }
@@ -171,6 +183,11 @@ class MainActivity : ComponentActivity() {
         contentResolver.unregisterContentObserver(changed)
         modelRefreshExecutor.shutdown()
         super.onDestroy()
+    }
+
+    private companion object {
+        const val STATE_TRANSCRIPT = "state_transcript"
+        const val STATE_NOTICE = "state_notice"
     }
 }
 
@@ -188,7 +205,7 @@ private fun HexTheme(content: @Composable () -> Unit) {
 private fun SetupScreen(page: Int, setup: Setup, go: (Int) -> Unit, ask: () -> Unit,
                         enable: () -> Unit, choose: () -> Unit, model: ModelStore.State, download: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    var text by remember(page) { mutableStateOf("") }
+    var text by rememberSaveable(page) { mutableStateOf("") }
     val keyboard = LocalSoftwareKeyboardController.current
     Surface(Modifier.fillMaxSize()) {
         Box(Modifier.safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {

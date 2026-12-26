@@ -18,7 +18,9 @@ import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -48,7 +50,15 @@ internal class LiquidGlassOverlay(
     private var touchY = 0f
     private var intensity = 0f
     private var targetIntensity = 0f
+    private var isActive = false
     private var effectEnabled = true
+
+    // Zero-allocation dirty-rect tracking for 120 Hz partial invalidation.
+    private var prevDirtyLeft = 0
+    private var prevDirtyTop = 0
+    private var prevDirtyRight = 0
+    private var prevDirtyBottom = 0
+    private var hasPrevDirty = false
 
     private var accentR = 1f
     private var accentG = 1f
@@ -85,6 +95,7 @@ internal class LiquidGlassOverlay(
     }
 
     fun onTouchSpot(x: Float, y: Float, active: Boolean) {
+        isActive = active
         if (!effectEnabled) {
             intensity = 0f
             targetIntensity = 0f
@@ -99,7 +110,7 @@ internal class LiquidGlassOverlay(
             intensity = if (active) REDUCED_MOTION_ALPHA else 0f
             targetIntensity = intensity
             stopLoop()
-            invalidate()
+            invalidateHalo()
             return
         }
 
@@ -107,27 +118,31 @@ internal class LiquidGlassOverlay(
         if (active && intensity < 0.35f) {
             intensity = 0.45f
         }
-        invalidate()
+        invalidateHalo()
         if (abs(intensity - targetIntensity) >= SETTLE_EPSILON) {
             startLoop()
+        } else {
+            intensity = targetIntensity
+            stopLoop()
         }
     }
 
     fun applyLook(nextLook: KeyboardLook) {
         look = nextLook
         syncLookColors()
-        invalidate()
+        invalidateHalo()
     }
 
     fun setEffectEnabled(enabled: Boolean) {
         if (effectEnabled == enabled) return
         effectEnabled = enabled
         if (!enabled) {
+            isActive = false
             intensity = 0f
             targetIntensity = 0f
             stopLoop()
         }
-        invalidate()
+        invalidateHalo()
     }
 
     override fun onAttachedToWindow() {
@@ -141,7 +156,7 @@ internal class LiquidGlassOverlay(
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (!effectEnabled || intensity <= DRAW_EPSILON || width <= 0 || height <= 0) return
+        if (!effectEnabled || (!isActive && intensity <= SETTLE_EPSILON) || intensity <= DRAW_EPSILON || width <= 0 || height <= 0) return
 
         val shader = ensureShader()
         if (shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && canvas.isHardwareAccelerated) {
@@ -167,12 +182,60 @@ internal class LiquidGlassOverlay(
         canvas.drawCircle(touchX, touchY, haloRadiusPx, fallbackPaint)
     }
 
+    private fun invalidateHalo() {
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0) return
+        val hasCurrent = effectEnabled && (isActive || intensity > SETTLE_EPSILON) && intensity > DRAW_EPSILON
+        var curL = 0
+        var curT = 0
+        var curR = 0
+        var curB = 0
+        if (hasCurrent) {
+            curL = floor(touchX - haloRadiusPx - DIRTY_PAD_PX).toInt().coerceIn(0, w)
+            curT = floor(touchY - haloRadiusPx - DIRTY_PAD_PX).toInt().coerceIn(0, h)
+            curR = ceil(touchX + haloRadiusPx + DIRTY_PAD_PX).toInt().coerceIn(0, w)
+            curB = ceil(touchY + haloRadiusPx + DIRTY_PAD_PX).toInt().coerceIn(0, h)
+        }
+        val uL: Int
+        val uT: Int
+        val uR: Int
+        val uB: Int
+        if (hasCurrent && hasPrevDirty) {
+            uL = min(curL, prevDirtyLeft)
+            uT = min(curT, prevDirtyTop)
+            uR = max(curR, prevDirtyRight)
+            uB = max(curB, prevDirtyBottom)
+        } else if (hasCurrent) {
+            uL = curL; uT = curT; uR = curR; uB = curB
+        } else if (hasPrevDirty) {
+            uL = prevDirtyLeft; uT = prevDirtyTop; uR = prevDirtyRight; uB = prevDirtyBottom
+        } else {
+            return
+        }
+        if (hasCurrent && curR > curL && curB > curT) {
+            prevDirtyLeft = curL
+            prevDirtyTop = curT
+            prevDirtyRight = curR
+            prevDirtyBottom = curB
+            hasPrevDirty = true
+        } else {
+            hasPrevDirty = false
+        }
+        if (uR > uL && uB > uT) {
+            @Suppress("DEPRECATION")
+            invalidate(uL, uT, uR, uB)
+        }
+    }
+
     private fun onFrame(frameTimeNanos: Long) {
         frameLoopScheduled = false
         if (!isAttachedToWindow || !effectEnabled || !ValueAnimator.areAnimatorsEnabled()) {
+            isActive = false
             intensity = 0f
+            targetIntensity = 0f
             lastFrameNanos = 0L
-            invalidate()
+            invalidateHalo()
             return
         }
 
@@ -187,13 +250,14 @@ internal class LiquidGlassOverlay(
         val step = 1f - exp(-rate * dtSec)
         intensity += (targetIntensity - intensity) * step
 
-        if (abs(intensity - targetIntensity) < SETTLE_EPSILON) {
+        val settled = abs(intensity - targetIntensity) < SETTLE_EPSILON
+        if (settled) {
             intensity = targetIntensity
         }
 
-        invalidate()
+        invalidateHalo()
 
-        if (abs(intensity - targetIntensity) >= SETTLE_EPSILON) {
+        if (!settled && intensity != targetIntensity) {
             startLoop()
         } else {
             lastFrameNanos = 0L
@@ -261,6 +325,7 @@ internal class LiquidGlassOverlay(
 
     private companion object {
         const val HALO_RADIUS_DP = 76f
+        const val DIRTY_PAD_PX = 2f
         const val ATTACK_RATE = 18f
         const val DECAY_RATE = 8.5f
         const val SETTLE_EPSILON = 0.008f

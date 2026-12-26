@@ -8,6 +8,7 @@ internal data class EmojiPrediction(
     val candidates: List<String>,
     val keyword: String,
     val score: Float,
+    val matchedByPrefix: Boolean = false,
 ) {
     val emojis: List<String> get() = candidates
     val alternatives: List<String> get() = candidates.drop(1)
@@ -88,40 +89,58 @@ internal class EmojiPredictor(
     private val lexicon: EmojiLexicon,
     private val frequencies: EmojiFrequencyStore = EmojiFrequencyStore(),
 ) {
-    fun predict(currentToken: String, previousWord: String?, afterSpace: Boolean, canLearn: Boolean): EmojiPrediction? {
+    fun predict(
+        currentToken: String,
+        previousWord: String?,
+        afterSpace: Boolean,
+        canLearn: Boolean,
+        language: String = "en",
+    ): EmojiPrediction? {
         val foldedCurrent = EmojiLexicon.foldAscii(currentToken)
         val usePrevious = afterSpace && foldedCurrent.isNullOrEmpty()
         val source = if (usePrevious) previousWord.orEmpty() else currentToken
         val folded = EmojiLexicon.foldAscii(source) ?: return null
-        if (!eligible(folded)) return null
-        val matches = lexicon.lookupFolded(folded) ?: return null
+        if (!eligible(folded, language)) return null
+        val match = lexicon.lookupFoldedMatch(folded) ?: return null
+        val matches = match.emojis
         if (matches.isEmpty()) return null
 
-        val maximum = if (canLearn) frequencies.maxCount() else 0
+        val localMax = if (canLearn) matches.maxOf { frequencies.count(it) } else 0
         val ranked = ArrayList<Pair<String, Float>>(matches.size)
         for ((index, emoji) in matches.withIndex()) {
-            val normalizedFrequency = if (canLearn && maximum > 0) {
-                frequencies.count(emoji).toFloat() / maximum.toFloat()
+            val normalizedFrequency = if (canLearn && localMax > 0) {
+                frequencies.count(emoji).toFloat() / localMax.toFloat()
             } else 0f
             val baseOrder = 1f - index * 0.1f
             ranked.add(emoji to baseOrder + FREQUENCY_WEIGHT * normalizedFrequency)
         }
         val sorted = ranked.sortedByDescending { it.second }
         val best = sorted.first()
-        return EmojiPrediction(best.first, sorted.map { it.first }, folded, best.second)
+        return EmojiPrediction(
+            best.first,
+            sorted.map { it.first },
+            folded,
+            best.second,
+            matchedByPrefix = match.matchedByPrefix,
+        )
     }
 
     fun recordPick(emoji: String, canLearn: Boolean) {
         if (canLearn) frequencies.increment(emoji)
     }
 
-    private fun eligible(folded: String): Boolean {
+    private fun eligible(folded: String, language: String): Boolean {
         if (folded.length < 2) return false
         if (folded == "http" || folded == "https" || folded == "www") return false
+        val stoplist = LANGUAGE_STOPLIST[language.lowercase()]
+        if (stoplist != null && folded in stoplist) return false
         return folded.all { it in 'a'..'z' }
     }
 
     private companion object {
         const val FREQUENCY_WEIGHT = 0.35f
+        val LANGUAGE_STOPLIST = mapOf(
+            "es" to setOf("son", "si", "sal", "no", "red", "pan", "fin"),
+        )
     }
 }

@@ -93,7 +93,7 @@ internal class GifCache(maxMemoryKb: Int = 16 * 1024) {
             maxBytes: Int = MAX_SHARE_BYTES,
         ): ByteArray? {
             val url = runCatching { URL(urlString) }.getOrNull() ?: return null
-            if (!allowedMediaUrl(url, allowLoopbackHttp)) return null
+            if (!allowedMediaUrl(url, allowLoopbackHttp, rawUrl = urlString)) return null
             val conn = runCatching { url.openConnection() as? HttpURLConnection }.getOrNull() ?: return null
             return try {
                 conn.instanceFollowRedirects = false
@@ -123,9 +123,10 @@ internal class GifCache(maxMemoryKb: Int = 16 * 1024) {
             }
         }
 
-        fun allowedMediaUrl(url: URL, allowLoopbackHttp: Boolean): Boolean {
+        fun allowedMediaUrl(url: URL, allowLoopbackHttp: Boolean, rawUrl: String? = null): Boolean {
             if (url.userInfo != null) return false
             val host = url.host.lowercase(Locale.ROOT)
+            if (!GifUrlValidator.hasStrictAuthority(rawUrl, url, host)) return false
             val loopback = allowLoopbackHttp && url.protocol == "http" && (host == "127.0.0.1" || host == "localhost")
             val productionHost = host == "klipy.com" || host.endsWith(".klipy.com") ||
                 host == "giphy.com" || host.endsWith(".giphy.com")

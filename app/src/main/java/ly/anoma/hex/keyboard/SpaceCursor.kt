@@ -61,12 +61,17 @@ internal class CursorSlide(private val target: KeyboardTextTarget, private val s
         val next = characters.coerceIn(-left.size, right.size)
         if (next == at) return
         at = next
-        val position = when {
-            next < 0 -> start - left[-next - 1]
-            next > 0 -> end + right[next - 1]
-            else -> if (start == end) start else return
+        when {
+            next < 0 -> {
+                val position = (start - left[-next - 1]).coerceAtLeast(0)
+                target.setSelection(position, position)
+            }
+            next > 0 -> {
+                val position = end + right[next - 1]
+                target.setSelection(position, position)
+            }
+            else -> target.setSelection(start, end)
         }
-        target.setSelection(position, position)
     }
 
     private companion object {

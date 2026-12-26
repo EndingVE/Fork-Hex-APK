@@ -28,10 +28,18 @@ internal class PersonalWords(private val model: TypingModel, words: Collection<S
         val byCodes = LinkedHashMap<String, Pair<ByteArray, String>>()
         for (word in words) {
             val lower = word.lowercase()
-            if (lower.length !in 2..TypingWord.MAX_LENGTH || lower.any { !it.isLetter() && it != '\'' }) continue
+            if (lower.length !in 2..TypingWord.MAX_LENGTH || !isValidPersonalWord(lower)) continue
             val encoded = ByteArray(lower.length)
             var ok = true
-            for ((i, c) in lower.withIndex()) { val code = model.code(c); if (code == 0) { ok = false; break }; encoded[i] = code.toByte() }
+            for ((i, c) in lower.withIndex()) {
+                if (c == '-') {
+                    encoded[i] = 0
+                    continue
+                }
+                val code = model.code(c)
+                if (code == 0) { ok = false; break }
+                encoded[i] = code.toByte()
+            }
             if (ok) byCodes.putIfAbsent(lower, encoded to word)
         }
         val sorted = byCodes.values.sortedWith { a, b -> compare(a.first, b.first) }
@@ -92,6 +100,17 @@ internal class PersonalWords(private val model: TypingModel, words: Collection<S
     }
 
     companion object {
+        private fun isValidPersonalWord(lower: String): Boolean {
+            for (i in lower.indices) {
+                val c = lower[i]
+                when {
+                    c.isLetter() || c == '\'' -> Unit
+                    c == '-' -> if (i == 0 || i == lower.lastIndex || !lower[i - 1].isLetter() || !lower[i + 1].isLetter()) return false
+                    else -> return false
+                }
+            }
+            return true
+        }
         private fun compare(a: ByteArray, b: ByteArray): Int {
             for (i in 0 until minOf(a.size, b.size)) {
                 val d = (a[i].toInt() and 255) - (b[i].toInt() and 255)

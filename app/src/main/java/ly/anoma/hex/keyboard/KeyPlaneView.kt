@@ -23,6 +23,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.view.isVisible
 import ly.anoma.hex.R
 import ly.anoma.hex.sensory.KeyFontResolver
 import ly.anoma.hex.sensory.KeyRole
@@ -74,8 +75,32 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private var pendingAccents: Runnable? = null
     private val plane = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val rowsHost = object : FrameLayout(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            measureChildWithMargins(rows, widthMeasureSpec, 0, heightMeasureSpec, 0)
+            val lp = rows.layoutParams as MarginLayoutParams
+            val w = resolveSize(
+                rows.measuredWidth + paddingLeft + paddingRight + lp.leftMargin + lp.rightMargin,
+                widthMeasureSpec,
+            )
+            val h = resolveSize(
+                rows.measuredHeight + paddingTop + paddingBottom + lp.topMargin + lp.bottomMargin,
+                heightMeasureSpec,
+            )
+            trail.measure(
+                MeasureSpec.makeMeasureSpec((w - paddingLeft - paddingRight).coerceAtLeast(0), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec((h - paddingTop - paddingBottom).coerceAtLeast(0), MeasureSpec.EXACTLY),
+            )
+            setMeasuredDimension(w, h)
+        }
         override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = handleFlowIntercept(ev) || super.onInterceptTouchEvent(ev)
-        override fun onTouchEvent(event: MotionEvent): Boolean = handleFlowTouch(event) || super.onTouchEvent(event)
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (handleFlowTouch(event)) {
+                if (event.actionMasked == MotionEvent.ACTION_UP && !flowActive) performClick()
+                return true
+            }
+            return super.onTouchEvent(event)
+        }
+        override fun performClick(): Boolean = super.performClick()
     }
     private val rows = LinearLayout(context)
     private val liquidGlass = LiquidGlassOverlay(context, look)
@@ -104,11 +129,14 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private var deleting = false
     private var repeated = false
     private var lastSpaceLabel: String? = null
+    private var spaceBarBaseRest = look.quiet
+    private var capsLockBar: View? = null
     private val fadeSpaceRunnable = Runnable {
         val tv = spaceKey.label ?: return@Runnable
         if (!look.flat) return@Runnable
-        if (!ValueAnimator.areAnimatorsEnabled()) tv.alpha = 0f
-        else tv.animate().alpha(0f).setDuration(FlatChrome.SPACE_FADE_MS).start()
+        val targetAlpha = if (ime.engine.activeBilingualPair != null) BILINGUAL_SPACE_ALPHA else 0f
+        if (!ValueAnimator.areAnimatorsEnabled()) tv.alpha = targetAlpha
+        else tv.animate().alpha(targetAlpha).setDuration(FlatChrome.SPACE_FADE_MS).start()
     }
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private val spaceGesture = SpaceGesture(KeyboardMetrics.CURSOR_START * density, KeyboardMetrics.CURSOR_STEP * density, slop.toFloat())
@@ -152,7 +180,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         // ?123 switches pages as it goes down, as Gboard's; a slide onto a key types it and comes back.
         modeKey.setOnTouchListener { v, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { roll.down(v); v.isPressed = true; endSlide(); ime.engine.mode() }
+                MotionEvent.ACTION_DOWN -> { roll.down(v); v.isPressed = true; endSlide(); v.performClick() }
                 MotionEvent.ACTION_MOVE -> slideOver(v, e)
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     roll.up(v); v.isPressed = false
@@ -165,7 +193,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         comma = caps.cap(",", context.getString(R.string.keyboard_comma), modifier, isModifier = true) { ime.engine.type(commaText) }.apply {
             role = KeyRole.Modifier
         }
-        typesOnLift(comma, preview = { null }, holds = { emptyList() }, type = { comma.performClick() })
+        typesOnLift(comma, preview = { null }, holds = { emptyList() }, type = {}, clickOnPlainTap = true)
         bottomSlides[comma] = { ime.engine.type(commaText) }
         // Emoji on the letters; on the symbol pages Gboard's 1234 key, which opens its number pad.
         emojiKey = caps.icon(R.drawable.ic_emoji, context.getString(R.string.keyboard_emoji), caps.key,
@@ -179,7 +207,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
             gravity = Gravity.CENTER; includeFontPadding = false; setLineSpacing(0f, 0.9f); visibility = GONE
             emojiKey.glyph(this); look.shadowed(this)
         }, FrameLayout.LayoutParams(-1, -1))
-        typesOnLift(emojiKey, preview = { null }, holds = { emptyList() }, type = { emojiKey.performClick() })
+        typesOnLift(emojiKey, preview = { null }, holds = { emptyList() }, type = {}, clickOnPlainTap = true)
         val typeSpace = { ime.engine.space(spacePoint, if (current?.symbols == false) geometry() else null); spacePoint = null }
         // The flat themes draw the space bar as a thin line, its language beneath.
         spaceKey = (if (look.flat) caps.bar(context.getString(R.string.keyboard_space), typeSpace)
@@ -209,7 +237,13 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                     val characters = spaceGesture.move(e.x, e.y, e.eventTime)
                     if (!spaceGesture.still) removeCallbacks(switchLanguage)
                     if (characters != null) {
+                        val starting = cursorSlide == null
                         (cursorSlide ?: ime.engine.cursorSlide().also { cursorSlide = it }).moveTo(characters)
+                        if (starting) {
+                            spaceKey.rest = look.accent
+                            spaceKey.label?.setTextColor(look.accent)
+                            host.showGestureBanner(context.getString(R.string.strip_cursor_mode))
+                        }
                         if (characters != lastCursorStep) {
                             lastCursorStep = characters
                             ime.hapticEngine.perform(v, KeyRole.Letter, ime.sensoryPrefs.hapticIntensity, vibrates(context, ime.feedback.haptics))
@@ -220,26 +254,51 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                     removeCallbacks(switchLanguage); val pressed = v.isPressed; v.isPressed = false
                     if (pressed && spaceGesture.up()) v.performClick()
                     if (pressed) spaceKey.typedOnLift()
+                    if (cursorSlide != null) {
+                        spaceKey.rest = spaceBarBaseRest
+                        spaceKey.label?.setTextColor(quiet)
+                        host.showGestureBanner(null)
+                    }
                     cursorSlide = null; lastCursorStep = null
                 }
-                MotionEvent.ACTION_CANCEL -> { roll.up(v); removeCallbacks(switchLanguage); v.isPressed = false; cursorSlide = null; lastCursorStep = null }
+                MotionEvent.ACTION_CANCEL -> {
+                    roll.up(v); removeCallbacks(switchLanguage); v.isPressed = false
+                    if (cursorSlide != null) {
+                        spaceKey.rest = spaceBarBaseRest
+                        spaceKey.label?.setTextColor(quiet)
+                        host.showGestureBanner(null)
+                    }
+                    cursorSlide = null; lastCursorStep = null
+                }
             }
             true
         }
         period = caps.cap(".", context.getString(R.string.keyboard_period), modifier, isModifier = true) { ime.engine.type(".") }.apply {
             role = KeyRole.Modifier
         }
-        // Held on the letters page, period offers Gboard's punctuation; on the symbol pages an ellipsis.
+        // Held on the letters page, period offers punctuation (with ¿/¡ for Spanish or TLDs for URL/Email); on symbols an ellipsis.
         typesOnLift(period, preview = { null },
-            holds = { if (current?.symbols == false) LetterFeedback.periodHolds else listOf(LetterFeedback.symbolHolds('.')) },
-            default = { if (current?.symbols == false) LetterFeedback.PERIOD_DEFAULT else 0 },
+            holds = {
+                val p = current
+                if (p != null && !p.symbols) LetterFeedback.periodHoldsFor(p.language.code, p.kind)
+                else listOf(LetterFeedback.symbolHolds('.'))
+            },
+            default = {
+                val p = current
+                if (p != null && !p.symbols) {
+                    val holds = LetterFeedback.periodHoldsFor(p.language.code, p.kind)
+                    if (holds.size == 1) 0 else LetterFeedback.PERIOD_DEFAULT
+                } else {
+                    0
+                }
+            },
             type = { option -> if (option != null) ime.engine.type(option) else period.performClick() })
         bottomSlides[period] = { ime.engine.type(".") }
         enterKey = caps.cap("", context.getString(R.string.keyboard_return), modifier, 17f, isModifier = true, click = ime.engine::enter).apply {
             role = KeyRole.Enter
         }
         enterKey.sound = AudioManager.FX_KEYPRESS_RETURN
-        typesOnLift(enterKey, preview = { null }, holds = { emptyList() }, type = { enterKey.performClick() })
+        typesOnLift(enterKey, preview = { null }, holds = { emptyList() }, type = {}, clickOnPlainTap = true)
         enterIcon.setImageResource(R.drawable.ic_enter)
         enterIcon.imageTintList = ColorStateList.valueOf(ink)
         enterKey.face.addView(enterIcon, FrameLayout.LayoutParams(px(24f * fit.glyph), px(24f * fit.glyph), Gravity.CENTER))
@@ -263,7 +322,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         }
         current = page
         hasNumberRow = numberRow
-        clearCallout(); endSlide(); grid = null; letters.clear(); caseKeys.clear(); slides.clear(); shiftIcon = null; shiftKey = null
+        clearCallout(); endSlide(); grid = null; letters.clear(); caseKeys.clear(); slides.clear(); shiftIcon = null; shiftKey = null; capsLockBar = null
         rows.removeAllViews()
         page.pad?.let { showPad(page, it); return }
         bottom.visibility = VISIBLE
@@ -302,9 +361,18 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
             var at = if (index < 2) (columns - line.length) / 2f else 0f
             val width = if (index < 2) 1f else (columns - 2 * side) / line.length
             if (index == 2) {
+                var shiftDownHandled = false
                 val switch = (if (symbols) caps.cap(context.getString(if (page.more) R.string.keyboard_page_numbers else R.string.keyboard_page_symbols),
                     context.getString(R.string.keyboard_more_symbols), modifier, 15f, isModifier = true, click = ime.engine::shiftUp)
-                else caps.icon(shiftIconFor(page), shiftDescription(page), modifier, { ime.engine.shiftDown(); ime.engine.shiftUp() }, isModifier = true).also { key ->
+                else caps.icon(shiftIconFor(page), shiftDescription(page), modifier, {
+                    if (shiftDownHandled) {
+                        shiftDownHandled = false
+                        ime.engine.shiftUp()
+                    } else {
+                        ime.engine.shiftDown()
+                        ime.engine.shiftUp()
+                    }
+                }, isModifier = true).also { key ->
                     shiftIcon = key.face.getChildAt(0) as ImageView
                     shiftKey = key
                     // Shift acts as it goes down and again as it lifts: a chord types capitals, and a slide
@@ -313,10 +381,18 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                         when (e.actionMasked) {
                             MotionEvent.ACTION_DOWN -> { roll.down(v); v.isPressed = true; endSlide(); ime.engine.shiftDown() }
                             MotionEvent.ACTION_MOVE -> if (v.isPressed) slideOver(v, e)
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            MotionEvent.ACTION_UP -> {
                                 roll.up(v)
                                 val onto = slidOnto; endSlide()
-                                if (onto != null && e.actionMasked == MotionEvent.ACTION_UP) typeSlid(onto, e)
+                                if (onto != null) typeSlid(onto, e)
+                                if (v.isPressed) {
+                                    shiftDownHandled = true
+                                    v.isPressed = false
+                                    v.performClick()
+                                }
+                            }
+                            MotionEvent.ACTION_CANCEL -> {
+                                roll.up(v); endSlide()
                                 if (v.isPressed) { v.isPressed = false; ime.engine.shiftUp() }
                             }
                         }
@@ -345,7 +421,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                 row.add(k, at, width); at += width
                 if (!symbols) { letters[c] = k; caseKeys.add(c to k) }
                 val digit = if (symbols) null else KeyboardLetters.digit(index, position)
-                k.hint(if (numberRow) null else digit?.toString())
+                k.hint(if (numberRow) null else digit?.toString(), showInFlat = ime.feedback.showKeyHints)
                 fun holds() = if (symbols) LetterFeedback.symbolHolds(c)
                     else LetterFeedback.holds(cased(c).single(), language.layoutCode, if (numberRow) null else digit)
                 if (holds().isNotEmpty()) k.setOnLongClickListener { host.openAccents(holds()); true }
@@ -445,7 +521,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
             }
         }
         typesOnLift(k, preview = { null }, holds = { key.hold?.let { listOf(listOf(it)) } ?: emptyList() },
-            type = { option -> if (option != null) ime.engine.type(option) else k.performClick() })
+            type = { option -> if (option != null) ime.engine.type(option) }, clickOnPlainTap = true)
         return k
     }
     /** Small letters beside a big digit sit at its middle, not on its baseline. */
@@ -477,7 +553,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
             addView(lines, LayoutParams(-1, -1)); addView(column); column.addView(items)
             for (op in KeyPads.operators) {
                 val k = caps.cap(op, op, Color.TRANSPARENT, 21f) { ime.engine.type(op) }
-                typesOnLift(k, preview = { null }, holds = { emptyList() }, type = { k.performClick() })
+                typesOnLift(k, preview = { null }, holds = { emptyList() }, type = {}, clickOnPlainTap = true)
                 items.addView(k)
             }
         }
@@ -501,9 +577,17 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         private fun cell() = (measuredWidth - 2 * side) / cells
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-            val w = ((side + 1.5f * cell() - gap / 2) - (side + gap / 2)).roundToInt()
-            val h = measuredHeight - top - under
-            for (i in 0 until items.childCount) items.getChildAt(i).layoutParams = LinearLayout.LayoutParams(w, h / 4)
+            val w = ((side + 1.5f * cell() - gap / 2) - (side + gap / 2)).roundToInt().coerceAtLeast(0)
+            val h = (measuredHeight - top - under).coerceAtLeast(0)
+            val itemH = h / 4
+            for (i in 0 until items.childCount) {
+                val child = items.getChildAt(i)
+                val existing = child.layoutParams
+                if (existing != null && (existing.width != w || existing.height != itemH)) {
+                    existing.width = w
+                    existing.height = itemH
+                }
+            }
             column.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
         }
         override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -517,12 +601,12 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private fun newDeleteKey(): KeyCap = caps.icon(R.drawable.ic_delete, context.getString(R.string.keyboard_delete), modifier, ime.engine::delete, isModifier = true).also { k ->
         k.sound = AudioManager.FX_KEYPRESS_DELETE
         k.role = KeyRole.Delete
-        fun lift(typing: Boolean) {
+        fun lift(typing: Boolean, fireClick: Boolean = true) {
             removeCallbacks(repeatDelete); val pressed = k.isPressed; k.isPressed = false
             val slide = deleteSlide
             when {
                 slide != null -> if (slide.words > 0) ime.engine.deleteSelection()
-                typing && deleting && !repeated && deleteGesture.tap -> k.performClick()
+                fireClick && typing && deleting && !repeated && deleteGesture.tap -> k.performClick()
             }
             if (typing && pressed) k.typedOnLift()
             deleting = false; deleteSlide = null
@@ -547,10 +631,19 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                     val nextWords = deleteSlide?.words ?: 0
                     if (nextWords != prevWords) {
                         ime.hapticEngine.perform(v, KeyRole.WordDelete, ime.sensoryPrefs.hapticIntensity, vibrates(context, ime.feedback.haptics))
+                        host.showGestureBanner(
+                            if (nextWords <= 0) null
+                            else context.resources.getQuantityString(R.plurals.strip_delete_slide, nextWords, nextWords),
+                        )
                     }
                 }
-                MotionEvent.ACTION_UP -> if (roll.up(v)) lift(typing = true)
+                MotionEvent.ACTION_UP -> if (roll.up(v)) {
+                    host.showGestureBanner(null)
+                    if (deleteSlide == null && deleting && !repeated && deleteGesture.tap) v.performClick()
+                    lift(typing = true, fireClick = false)
+                }
                 MotionEvent.ACTION_CANCEL -> {
+                    host.showGestureBanner(null)
                     roll.up(v); removeCallbacks(repeatDelete); deleting = false; v.isPressed = false
                     deleteSlide?.select(0); deleteSlide = null
                 }
@@ -596,8 +689,12 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         for (i in 0 until bottom.childCount) {
             val cap = bottom.getChildAt(i) as? KeyCap ?: continue
             if (cap === spaceKey && look.flat) {
-                cap.applyLook(quiet)
+                spaceBarBaseRest = quiet
+                cap.applyLook(if (cursorSlide != null) look.accent else quiet)
                 spaceKey.label?.setTextColor(quiet)
+            } else if (cap === spaceKey) {
+                spaceBarBaseRest = look.letter
+                cap.applyLook(if (cursorSlide != null) look.accent else look.letter)
             } else {
                 cap.applyLook()
             }
@@ -613,7 +710,8 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
      * options to slide over, and on lifting (or when another key goes down first) [type] with the option
      * chosen, or null for the key's own. */
     private fun typesOnLift(k: KeyCap, preview: () -> String?, holds: () -> List<List<String>>, default: () -> Int = { 0 },
-                            down: (MotionEvent) -> Unit = {}, type: (String?) -> Unit, done: () -> Unit = {}) {
+                            down: (MotionEvent) -> Unit = {}, type: (String?) -> Unit, done: () -> Unit = {},
+                            clickOnPlainTap: Boolean = false) {
         fun finish(): Boolean {
             val option = if (feedback.choosing) feedback.selected() else null
             val pressed = k.isPressed; k.isPressed = false; clearCallout()
@@ -625,8 +723,8 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
             when (e.actionMasked) {
                 // A second finger on the same key is a second press: the first types now.
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                    if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && roll.up(k)) finish()
-                    roll.down(k) { finish() }
+                    if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && roll.up(k) && finish() && clickOnPlainTap) k.performClick()
+                    roll.down(k) { if (finish() && clickOnPlainTap) k.performClick() }
                     clearCallout(); v.isPressed = true
                     down(e)
                     val shown = preview()
@@ -651,7 +749,13 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                     }
                 }
                 // Gboard's lighter second tick when a key types as it lifts, but not for a held option.
-                MotionEvent.ACTION_UP -> if (roll.up(k) && finish()) k.typedOnLift()
+                MotionEvent.ACTION_UP -> if (roll.up(k)) {
+                    val plainTap = finish()
+                    if (plainTap) {
+                        if (clickOnPlainTap) v.performClick()
+                        k.typedOnLift()
+                    }
+                }
                 MotionEvent.ACTION_CANCEL -> if (roll.up(k)) { v.isPressed = false; clearCallout(); done() }
             }
             true
@@ -688,7 +792,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                 return key
             }
         }
-        if (bottom.visibility == VISIBLE) {
+        if (bottom.isVisible) {
             bottom.getLocationOnScreen(onScreen)
             val bx = x - onScreen[0]
             val by = y - onScreen[1]
@@ -709,7 +813,19 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private fun shiftIconFor(page: KeyboardPage) = when { page.locked -> R.drawable.ic_caps_lock; page.shifted -> R.drawable.ic_shift_on; else -> R.drawable.ic_shift }
     /** On the flat themes shift reads as on by its icon and accent tint, staying distinct in high contrast. */
     private fun paintShift(page: KeyboardPage) {
-        shiftKey?.rest = FlatChrome.shiftTint(look.flat, FlatChrome.shiftVisualState(page.shifted, page.locked), look.letter, look.accent)
+        val state = FlatChrome.shiftVisualState(page.shifted, page.locked)
+        shiftKey?.rest = FlatChrome.shiftTint(look.flat, state, look.letter, look.accent)
+        val key = shiftKey ?: return
+        val bar = capsLockBar ?: View(context).also { v ->
+            v.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            val lp = FrameLayout.LayoutParams(dp(18), maxOf(2, dp(2)), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                bottomMargin = dp(6)
+            }
+            key.face.addView(v, lp)
+            capsLockBar = v
+        }
+        bar.setBackgroundColor(look.accent)
+        bar.visibility = if (FlatChrome.capsLockBarVisible(state)) VISIBLE else GONE
     }
     private fun shiftDescription(page: KeyboardPage) = context.getString(if (page.locked) R.string.keyboard_caps_lock else R.string.keyboard_shift)
     /** Shift changed and nothing else: new labels on the same keys. */
@@ -766,11 +882,36 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     }
     private fun geometry(): KeyGrid? {
         grid?.let { return it }
-        val q = letters['q'] ?: return null; val w = letters['w'] ?: return null
-        if (q.width == 0 || w.left == q.left) return null
+        val lines = current?.lines ?: return null
+        if (lines.size < 2 || lines[0].length < 2 || lines[1].isEmpty()) return null
+        val k00 = letters[lines[0][0]] ?: return null
+        val k01 = letters[lines[0][1]] ?: return null
+        val k10 = letters[lines[1][0]] ?: return null
+        if (k00.width == 0 || k01.left == k00.left) return null
         val centres = letters.mapValues { (_, cap) -> capCentre(cap) }
-        return KeyGrid(centres, centres.getValue('w').x - centres.getValue('q').x,
-            centres.getValue('a').y - centres.getValue('q').y, spaceRect(), fit.key.toDouble()).also { grid = it }
+        val c00 = centres.getValue(lines[0][0])
+        val c01 = centres.getValue(lines[0][1])
+        val c10 = centres.getValue(lines[1][0])
+        val pitchX = kotlin.math.abs(c01.x - c00.x).takeIf { it > 0.0 } ?: k00.width.toDouble().coerceAtLeast(1.0)
+        val pitchY = kotlin.math.abs(c10.y - c00.y).takeIf { it > 0.0 } ?: rowHeight.toDouble().coerceAtLeast(1.0)
+        return KeyGrid(centres, pitchX, pitchY, spaceRect(), fit.key.toDouble()).also { grid = it }
+    }
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        measureChildWithMargins(plane, widthMeasureSpec, 0, heightMeasureSpec, 0)
+        val lp = plane.layoutParams as MarginLayoutParams
+        val w = resolveSize(
+            plane.measuredWidth + paddingLeft + paddingRight + lp.leftMargin + lp.rightMargin,
+            widthMeasureSpec,
+        )
+        val h = resolveSize(
+            plane.measuredHeight + paddingTop + paddingBottom + lp.topMargin + lp.bottomMargin,
+            heightMeasureSpec,
+        )
+        liquidGlass.measure(
+            MeasureSpec.makeMeasureSpec((w - paddingLeft - paddingRight).coerceAtLeast(0), MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec((h - paddingTop - paddingBottom).coerceAtLeast(0), MeasureSpec.EXACTLY),
+        )
+        setMeasuredDimension(w, h)
     }
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
@@ -779,23 +920,45 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     fun clearCallout() {
         pendingAccents?.let(::removeCallbacks); pendingAccents = null; feedback.clear()
     }
+    fun refreshKeyHints() {
+        val page = current ?: return
+        if (page.symbols || page.pad != null) return
+        val numberRow = ime.sensoryPrefs.numberRowEnabled
+        val showInFlat = ime.feedback.showKeyHints
+        for ((index, line) in page.lines.withIndex()) {
+            for ((position, c) in line.withIndex()) {
+                val digit = KeyboardLetters.digit(index, position)
+                letters[c]?.hint(if (numberRow) null else digit?.toString(), showInFlat = showInFlat)
+            }
+        }
+    }
+
     fun refreshSpace(flash: Boolean = false) {
         val next = ime.preferences.options(ime.nextEnglish)
+        val bilingual = ime.engine.activeBilingualPair
         spaceKey.contentDescription = context.getString(R.string.keyboard_space_language, next.spoken.label)
-        val labelText = if (next.translate) context.getString(R.string.keyboard_space_translate, next.spoken.label) else next.spoken.label
+        val labelText = when {
+            next.translate -> context.getString(R.string.keyboard_space_translate, next.spoken.label)
+            bilingual != null -> "${bilingual.first.uppercase()} · ${bilingual.second.uppercase()}"
+            else -> next.spoken.label
+        }
         val changed = lastSpaceLabel != null && lastSpaceLabel != labelText
         lastSpaceLabel = labelText
         spaceKey.label?.text = labelText
-        spaceKey.label?.textSize = caps.size(if (next.translate) 12f else 14f)
+        spaceKey.label?.textSize = caps.size(if (next.translate) 12f else if (bilingual != null) 12f else 14f)
         if (look.flat) {
             if (flash || changed) flashSpaceLabel()
+            else if (bilingual != null) spaceKey.label?.alpha = BILINGUAL_SPACE_ALPHA
         } else {
-            spaceKey.label?.alpha = 1f
+            spaceKey.label?.alpha = if (bilingual != null) BILINGUAL_SPACE_ALPHA else 1f
         }
     }
     fun flashSpaceLabel() {
         val tv = spaceKey.label ?: return
-        if (!look.flat) { tv.alpha = 1f; return }
+        if (!look.flat) {
+            tv.alpha = if (ime.engine.activeBilingualPair != null) BILINGUAL_SPACE_ALPHA else 1f
+            return
+        }
         removeCallbacks(fadeSpaceRunnable)
         tv.animate().cancel()
         tv.alpha = 1f
@@ -807,9 +970,14 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         liquidGlass.onTouchSpot(0f, 0f, false)
         removeCallbacks(repeatDelete); removeCallbacks(switchLanguage)
         spaceKey.isPressed = false
+        if (cursorSlide != null) {
+            spaceKey.rest = spaceBarBaseRest
+            spaceKey.label?.setTextColor(quiet)
+        }
         cursorSlide = null; lastCursorStep = null
         deleting = false
         deleteKey?.isPressed = false
+        host.showGestureBanner(null)
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -841,7 +1009,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     }
 
     private fun handleFlowIntercept(e: MotionEvent): Boolean {
-        if (!ime.engine.flowAllowed || current?.symbols == true || current?.pad != null || visibility != VISIBLE) {
+        if (!ime.engine.flowAllowed || current?.symbols == true || current?.pad != null || !isVisible) {
             if (flowActive) { flowActive = false; flowPointerId = -1; trail.clear() }
             return false
         }
@@ -960,5 +1128,6 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
 
     private companion object {
         const val NUMBER_ROW_HEIGHT_RATIO = 0.78f
+        const val BILINGUAL_SPACE_ALPHA = 0.55f
     }
 }

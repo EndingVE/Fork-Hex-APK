@@ -1,20 +1,35 @@
 package ly.anoma.hex.speech
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import java.security.InvalidKeyException
+import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.util.concurrent.atomic.AtomicReference
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+internal sealed interface KeyReadResult {
+    data class Ok(val value: String) : KeyReadResult
+    data object Missing : KeyReadResult
+    data object Locked : KeyReadResult
+    data object Invalidated : KeyReadResult
+}
+
 internal interface ApiKeyStore {
     fun read(): String?
+    fun readDetailed(): KeyReadResult = read()?.let(KeyReadResult::Ok) ?: KeyReadResult.Missing
     fun write(key: String?)
+    fun writeChecked(key: String?): Boolean {
+        write(key)
+        return true
+    }
     fun hasKey(): Boolean
     fun maskedPreview(): String?
 }
@@ -30,47 +45,71 @@ internal object ApiKeyMask {
 internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
     private val prefs = context.applicationContext.getSharedPreferences("speech_secrets", Context.MODE_PRIVATE)
 
-    override fun read(): String? = synchronized(storeLock) {
-        val encoded = prefs.getString(PREF_ENC, null) ?: return null
-        cachedPlaintext(encoded)?.let { return it }
+    override fun read(): String? = (readDetailed() as? KeyReadResult.Ok)?.value
+
+    override fun readDetailed(): KeyReadResult = synchronized(storeLock) {
+        val encoded = prefs.getString(PREF_ENC, null)?.takeIf { it.isNotEmpty() }
+            ?: return KeyReadResult.Missing
+        cachedPlaintext(encoded)?.let { return KeyReadResult.Ok(it) }
         return try {
             val payload = Base64.decode(encoded, Base64.NO_WRAP)
-            if (payload.size <= GCM_IV_LEN) return null
-            val key = loadOrCreateKey() ?: return null
+            if (payload.size <= GCM_IV_LEN) return KeyReadResult.Invalidated
+            val key = loadOrCreateKey() ?: return KeyReadResult.Locked
             val cipher = Cipher.getInstance(TRANSFORMATION)
             val iv = payload.copyOfRange(0, GCM_IV_LEN)
             val ciphertext = payload.copyOfRange(GCM_IV_LEN, payload.size)
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
-            cipher.doFinal(ciphertext).toString(Charsets.UTF_8).trim().takeIf { it.isNotEmpty() }
-                ?.also { cachePlaintext(encoded, it) }
+            val decrypted = cipher.doFinal(ciphertext)
+            val plaintext = try {
+                decrypted.toString(Charsets.UTF_8).trim()
+            } finally {
+                decrypted.fill(0)
+            }
+            if (plaintext.isEmpty()) {
+                KeyReadResult.Missing
+            } else {
+                cachePlaintext(encoded, plaintext)
+                KeyReadResult.Ok(plaintext)
+            }
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            KeyReadResult.Invalidated
+        } catch (_: AEADBadTagException) {
+            KeyReadResult.Invalidated
+        } catch (_: IllegalArgumentException) {
+            KeyReadResult.Invalidated
+        } catch (_: GeneralSecurityException) {
+            KeyReadResult.Locked
         } catch (_: Exception) {
-            null
+            KeyReadResult.Locked
         }
     }
 
-    override fun write(key: String?) = synchronized(storeLock) {
-        invalidateCachedPlaintext()
-        val trimmed = key?.trim().orEmpty()
-        if (trimmed.isEmpty()) {
-            prefs.edit().remove(PREF_ENC).remove(PREF_MASK).apply()
-            return
-        }
-        val plain = trimmed.toByteArray(Charsets.UTF_8)
-        var saved = false
-        try {
-            encryptAndSave(plain, ApiKeyMask.mask(trimmed), regenerate = false)
-            saved = true
-        } catch (_: InvalidKeyException) {
-            resetAlias()
-            saved = runCatching {
-                encryptAndSave(plain, ApiKeyMask.mask(trimmed), regenerate = true)
-            }.isSuccess
-        } catch (_: Exception) {
-            // Do not save a masked preview without ciphertext.
-        } finally {
-            plain.fill(0)
-            if (!saved) {
-                prefs.edit().remove(PREF_ENC).remove(PREF_MASK).apply()
+    override fun write(key: String?) {
+        writeChecked(key)
+    }
+
+    @SuppressLint("ApplySharedPref", "UseKtx") // Synchronous .commit(): Boolean required to report persistence success/failure.
+    override fun writeChecked(key: String?): Boolean {
+        synchronized(storeLock) {
+            invalidateCachedPlaintext()
+            val trimmed = key?.trim().orEmpty()
+            if (trimmed.isEmpty()) {
+                return prefs.edit().remove(PREF_ENC).remove(PREF_MASK).commit()
+            }
+            val plain = trimmed.toByteArray(Charsets.UTF_8)
+            return try {
+                encryptAndSave(plain, ApiKeyMask.mask(trimmed), regenerate = false)
+            } catch (_: KeyPermanentlyInvalidatedException) {
+                // Only regenerate the alias on permanent invalidation; keep the existing ciphertext
+                // intact on transient keystore failures.
+                runCatching {
+                    encryptAndSave(plain, ApiKeyMask.mask(trimmed), regenerate = true)
+                }.getOrDefault(false)
+            } catch (_: Exception) {
+                // Preserve the previously saved encrypted key on transient keystore errors.
+                false
+            } finally {
+                plain.fill(0)
             }
         }
     }
@@ -80,7 +119,8 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
     override fun maskedPreview(): String? =
         if (hasKey()) prefs.getString(PREF_MASK, null)?.takeIf { it.isNotEmpty() } ?: "••••" else null
 
-    private fun encryptAndSave(plain: ByteArray, preview: String, regenerate: Boolean) {
+    @SuppressLint("ApplySharedPref", "UseKtx") // Synchronous .commit(): Boolean required to verify keystore write persisted.
+    private fun encryptAndSave(plain: ByteArray, preview: String, regenerate: Boolean): Boolean {
         if (regenerate) resetAlias()
         val secretKey = loadOrCreateKey() ?: error("Keystore unavailable")
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -92,11 +132,14 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
         System.arraycopy(iv, 0, payload, 0, GCM_IV_LEN)
         System.arraycopy(ciphertext, 0, payload, GCM_IV_LEN, ciphertext.size)
         val encoded = Base64.encodeToString(payload, Base64.NO_WRAP)
-        prefs.edit()
+        val committed = prefs.edit()
             .putString(PREF_ENC, encoded)
             .putString(PREF_MASK, preview)
-            .apply()
-        cachePlaintext(encoded, plain.toString(Charsets.UTF_8))
+            .commit()
+        if (committed) {
+            cachePlaintext(encoded, plain.toString(Charsets.UTF_8))
+        }
+        return committed
     }
 
     private fun loadOrCreateKey(): SecretKey? {
@@ -139,7 +182,6 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
                 cachedKey.compareAndSet(entry, null)
                 return null
             }
-            cachedKey.compareAndSet(entry, entry.copy(cachedAtMs = nowMs))
             return entry.plaintext
         }
 

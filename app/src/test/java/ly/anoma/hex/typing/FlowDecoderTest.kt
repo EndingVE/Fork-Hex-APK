@@ -126,4 +126,113 @@ class FlowDecoderTest {
         val avgMs = nanos / 5_000_000.0
         assertTrue("Expected average latency < 30 ms, was ${"%.2f".format(avgMs)} ms", avgMs < 30.0)
     }
+
+    @Test fun appliesLearnedBigramBonusAndDisplayCasing() {
+        val m = model("en")
+        val tmp = java.io.File.createTempFile("flow_learned", ".dat").apply { deleteOnExit() }
+        val lm = LearnedModel(tmp)
+        repeat(5) { lm.recordWord("en", "ZorBex", previousWord = "hello") }
+        val decoder = FlowDecoder(m, learned = lm)
+        val g = grid("en", 1.0)
+        val cands = decoder.decode(g, swipePath(g, "zorbex"), previous = m.index("hello"), previousText = "hello")
+        assertTrue("Expected ZorBex display casing in ${cands.map { it.text }}", cands.any { it.text == "ZorBex" })
+        assertEquals("en", cands.first().language)
+    }
+
+    @Test fun differentiatesDoubleLettersWithDwellPoints() {
+        val m = model("en")
+        val decoder = FlowDecoder(m)
+        val g = grid("en", 1.0)
+        val pts = ArrayList<KeyPoint>()
+        val letters = listOf('g', 'o', 'd')
+        pts.add(g.centres.getValue('g'))
+        for (i in 1..6) {
+            val t = i / 6.0
+            val a = g.centres.getValue('g')
+            val b = g.centres.getValue('o')
+            pts.add(KeyPoint(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t))
+        }
+        // Dwell tightly on 'o' to signal double 'oo' ("good")
+        val oPt = g.centres.getValue('o')
+        repeat(16) { idx ->
+            val dx = if (idx % 2 == 0) 2.0 else -2.0
+            pts.add(KeyPoint(oPt.x + dx, oPt.y))
+        }
+        for (i in 1..6) {
+            val t = i / 6.0
+            val a = g.centres.getValue('o')
+            val b = g.centres.getValue('d')
+            pts.add(KeyPoint(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t))
+        }
+        val cands = decoder.decode(g, pts)
+        assertTrue("Expected 'good' in ${cands.map { it.text }}", cands.any { it.text.equals("good", ignoreCase = true) })
+    }
+
+    @Test fun bilingualDecodeUpdatesLangPriorAndConfirmLanguageRespectsBounds() {
+        val es = model("es")
+        val en = model("en")
+        val g = grid("es", 1.0)
+        val flow = FlowDecoder(es, secondaryModel = en)
+        assertEquals(0.0, flow.langPrior, 1e-9)
+
+        val esCands = flow.decode(g, swipePath(g, "hola"))
+        assertEquals("es", esCands.first().language)
+        assertEquals("es", flow.lastWinningLanguage)
+        assertTrue("Expected langPrior > 0 after Spanish win, was ${flow.langPrior}", flow.langPrior > 0.0)
+
+        flow.langPrior = 0.0
+        val enCands = flow.decode(g, swipePath(g, "meeting"))
+        assertEquals("en", enCands.first().language)
+        assertEquals("en", flow.lastWinningLanguage)
+        assertTrue("Expected langPrior < 0 after English win, was ${flow.langPrior}", flow.langPrior < 0.0)
+
+        flow.langPrior = 2.4
+        flow.confirmLanguage("es")
+        assertEquals(2.5, flow.langPrior, 1e-9)
+        flow.langPrior = -2.4
+        flow.confirmLanguage("en")
+        assertEquals(-2.5, flow.langPrior, 1e-9)
+
+        flow.resetSentence()
+        assertEquals(-1.25, flow.langPrior, 1e-9)
+
+        // Same-language secondary must not shift langPrior.
+        val single = FlowDecoder(es, secondaryModel = es)
+        single.confirmLanguage("es")
+        assertEquals(0.0, single.langPrior, 1e-9)
+
+        // Near-tie (< 1.0 nat margin between best primary and best secondary) must not shift langPrior.
+        val cognate = listOf("hotel", "color", "local", "total", "final", "normal", "video", "radio", "ideal", "no", "me")
+            .firstNotNullOf { word ->
+                val p = swipePath(g, word)
+                val esC = FlowDecoder(es).decode(g, p).firstOrNull()?.cost ?: return@firstNotNullOf null
+                val enC = FlowDecoder(en).decode(g, p).firstOrNull()?.cost ?: return@firstNotNullOf null
+                if (kotlin.math.abs(esC - enC) < 2.0) Triple(word, esC, enC) else null
+            }
+        val (tieWord, esBest, enBest) = cognate
+        val targetPrior = ((esBest - enBest) + 0.25).coerceIn(-2.5, 2.5)
+        flow.langPrior = targetPrior
+        val nearTie = flow.decode(g, swipePath(g, tieWord))
+        assertTrue(nearTie.isNotEmpty())
+        assertTrue(
+            "Expected margin < 1.0 for '$tieWord' (esBest=$esBest, enBest=$enBest, targetPrior=$targetPrior)",
+            kotlin.math.abs((esBest - targetPrior * 0.5) - (enBest + targetPrior * 0.5)) < 1.0,
+        )
+        assertEquals(
+            "Near-tie decode for '$tieWord' must not shift langPrior (esBest=$esBest, enBest=$enBest, targetPrior=$targetPrior)",
+            targetPrior,
+            flow.langPrior,
+            1e-9,
+        )
+        assertTrue("Expected winner languageMargin < 1.0 on near-tie, was ${nearTie.first().languageMargin}",
+            nearTie.first().languageMargin < 1.0)
+
+        // updateLangPrior = false preserves langPrior even on a clear bilingual win.
+        flow.langPrior = 0.0
+        val noPrior = flow.decode(g, swipePath(g, "meeting"), updateLangPrior = false)
+        assertEquals("en", noPrior.first().language)
+        assertTrue("Expected languageMargin >= 1.0 on clear win, was ${noPrior.first().languageMargin}",
+            noPrior.first().languageMargin >= 1.0)
+        assertEquals(0.0, flow.langPrior, 1e-9)
+    }
 }

@@ -1,18 +1,20 @@
 package ly.anoma.hex.emoji
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.fonts.Font
 import android.graphics.fonts.FontFamily
 import android.net.Uri
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.storage.StorageManager
 import ly.anoma.hex.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.io.IOException
 import java.net.URL
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
@@ -34,6 +36,8 @@ internal object EmojiFontStore {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 45_000
     private const val MAX_REDIRECTS = 6
+    private val STRICT_ASCII_HOST_REGEX =
+        Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
 
     private val ALLOWED_HOSTS = setOf(
         "github.com",
@@ -70,6 +74,7 @@ internal object EmojiFontStore {
     private val packLocks = EmojiPack.entries.associateWith { Any() }
     private val cacheLocks = EmojiPack.entries.associateWith { Any() }
     private val activeJobs = ConcurrentHashMap<EmojiPack, DownloadJob>()
+    private val deletingPacks = ConcurrentHashMap.newKeySet<EmojiPack>()
     private val typefaceCache = ConcurrentHashMap<EmojiPack, CachedTypeface>()
     private val typefaceExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "Hex emoji typeface").apply { isDaemon = true }
@@ -121,32 +126,54 @@ internal object EmojiFontStore {
         }
     }
 
+    internal fun canStartDownload(pack: EmojiPack): Boolean =
+        !deletingPacks.contains(pack) && !activeJobs.containsKey(pack)
+
+    internal fun setDeletingForTest(pack: EmojiPack, deleting: Boolean) {
+        if (deleting) deletingPacks.add(pack) else deletingPacks.remove(pack)
+    }
+
+    internal fun hasActiveJobForTest(pack: EmojiPack): Boolean = activeJobs.containsKey(pack)
+
     fun download(context: Context, pack: EmojiPack) {
         val url = pack.url ?: return
         val app = context.applicationContext
         val job = DownloadJob()
+        val worker = Thread({
+            var result: State = State.Failed(app.getString(R.string.emoji_err_download_failed))
+            try {
+                synchronized(packLocks.getValue(pack)) {
+                    result = runDownload(app, pack, url, job)
+                    completeJobIfActive(pack, job, result)
+                }
+            } finally {
+                completeJobIfActive(pack, job, result)
+            }
+        }, "Hex emoji download (${pack.id})")
         synchronized(stateLock) {
+            if (!canStartDownload(pack)) return
             val existing = packFile(app, pack)
             if (existing != null && existing.isFile && existing.length() > 0L) {
                 updateState(pack, State.Installed(existing, existing.length()))
                 return
             }
             if (activeJobs.putIfAbsent(pack, job) != null) return
+            job.thread = worker
             updateState(pack, State.Downloading(0f))
         }
-        Thread({
-            job.thread = Thread.currentThread()
-            var result: State = State.Failed(app.getString(R.string.emoji_err_download_failed))
-            try {
-                synchronized(packLocks.getValue(pack)) {
-                    result = runDownload(app, pack, url, job)
-                }
-            } finally {
-                activeJobs.remove(pack, job)
-                updateState(pack, result)
-            }
-        }, "Hex emoji download (${pack.id})").start()
+        worker.start()
     }
+
+    private fun completeJobIfActive(pack: EmojiPack, job: DownloadJob, result: State): Boolean =
+        synchronized(stateLock) {
+            if (activeJobs[pack] === job) {
+                mutableStates.value = mutableStates.value.toMutableMap().apply { put(pack, result) }
+                activeJobs.remove(pack, job)
+                true
+            } else {
+                false
+            }
+        }
 
     fun cancelDownload(pack: EmojiPack) {
         val job = activeJobs[pack] ?: return
@@ -160,20 +187,31 @@ internal object EmojiFontStore {
             removeCustomFont(context)
             return
         }
-        val app = context.applicationContext
-        activeJobs[pack]?.let { job ->
-            job.cancelled.set(true)
-            runCatching { job.connection?.disconnect() }
-            runCatching { job.thread?.join(5_000) }
-        }
-        synchronized(packLocks.getValue(pack)) {
-            synchronized(cacheLocks.getValue(pack)) {
-                val target = packFile(app, pack)
-                target?.delete()
-                target?.let { File(it.parentFile, "${it.name}.part").delete() }
-                typefaceCache.remove(pack)
-                updateState(pack, State.NotInstalled)
+        if (!deletingPacks.add(pack)) return
+        try {
+            val app = context.applicationContext
+            val cancelledJob = synchronized(stateLock) { activeJobs[pack] }
+            cancelledJob?.let { job ->
+                job.cancelled.set(true)
+                runCatching { job.connection?.disconnect() }
+                runCatching { job.thread?.join(5_000) }
             }
+            synchronized(packLocks.getValue(pack)) {
+                synchronized(cacheLocks.getValue(pack)) {
+                    val target = packFile(app, pack)
+                    target?.delete()
+                    target?.let { File(it.parentFile, "${it.name}.part").delete() }
+                    typefaceCache.remove(pack)
+                    synchronized(stateLock) {
+                        if (cancelledJob != null && activeJobs[pack] === cancelledJob) {
+                            activeJobs.remove(pack, cancelledJob)
+                        }
+                        mutableStates.value = mutableStates.value.toMutableMap().apply { put(pack, State.NotInstalled) }
+                    }
+                }
+            }
+        } finally {
+            deletingPacks.remove(pack)
         }
     }
 
@@ -219,11 +257,7 @@ internal object EmojiFontStore {
                 return ImportResult.Error(reason)
             }
 
-            val validFont = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                runCatching { Font.Builder(temp).build() }.isSuccess
-            } else {
-                runCatching { Typeface.createFromFile(temp) }.isSuccess
-            }
+            val validFont = runCatching { Font.Builder(temp).build() }.isSuccess
             if (!validFont) {
                 return ImportResult.Error(app.getString(R.string.emoji_err_corrupt_font))
             }
@@ -298,17 +332,26 @@ internal object EmojiFontStore {
     }
 
     private fun buildTypeface(file: File): Typeface? {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val customFallback = runCatching {
-                val font = Font.Builder(file).build()
-                val family = FontFamily.Builder(font).build()
-                Typeface.CustomFallbackBuilder(family)
-                    .setSystemFallback("sans-serif")
-                    .build()
-            }.getOrNull()
-            if (customFallback != null) return customFallback
-        }
+        val customFallback = runCatching {
+            val font = Font.Builder(file).build()
+            val family = FontFamily.Builder(font).build()
+            Typeface.CustomFallbackBuilder(family)
+                .setSystemFallback("sans-serif")
+                .build()
+        }.getOrNull()
+        if (customFallback != null) return customFallback
         return runCatching { Typeface.createFromFile(file) }.getOrNull()
+    }
+
+    @SuppressLint("UsableSpace")
+    private fun availableBytes(context: Context, dir: File): Long {
+        val sm = context.getSystemService(StorageManager::class.java)
+        if (sm != null) {
+            runCatching {
+                return sm.getAllocatableBytes(sm.getUuidForPath(dir))
+            }
+        }
+        return dir.usableSpace
     }
 
     private fun runDownload(
@@ -329,14 +372,14 @@ internal object EmojiFontStore {
         val expectedSize = pack.exactSizeBytes
         val maxAllowedBytes = if (expectedSize > 0L) minOf(expectedSize, MAX_FONT_BYTES) else MAX_FONT_BYTES
         val expectedMin = maxOf(expectedSize, 1L)
-        if (dir.usableSpace <= expectedMin + FREE_SPACE_MARGIN_BYTES) {
+        if (availableBytes(context, dir) <= expectedMin + FREE_SPACE_MARGIN_BYTES) {
             return State.Failed(context.getString(R.string.emoji_err_low_space))
         }
 
         val part = File(dir, "${dest.name}.part")
         part.delete()
         return try {
-            val conn = connect(initialUrl)
+            val conn = connect(initialUrl, job)
             job.connection = conn
             try {
                 val contentLength = conn.contentLengthLong
@@ -344,7 +387,7 @@ internal object EmojiFontStore {
                     return State.Failed(context.getString(R.string.emoji_err_pack_too_large))
                 }
                 val requiredSpace = maxOf(contentLength, expectedMin)
-                if (dir.usableSpace <= requiredSpace + FREE_SPACE_MARGIN_BYTES) {
+                if (availableBytes(context, dir) <= requiredSpace + FREE_SPACE_MARGIN_BYTES) {
                     return State.Failed(context.getString(R.string.emoji_err_low_space))
                 }
 
@@ -475,37 +518,69 @@ internal object EmojiFontStore {
         }
     }
 
-    private fun connect(initialUrl: String): HttpsURLConnection {
-        var target = URL(initialUrl)
+    internal fun isAllowedUrl(target: URL): Boolean {
+        if (target.toExternalForm().any { it.code <= 0x1F || it.code == 0x7F }) return false
+        val host = target.host.lowercase(Locale.ROOT)
+        if (host.isEmpty() || host.length > 253 || !STRICT_ASCII_HOST_REGEX.matches(host)) return false
+        val expectedAuthority = if (target.port == -1) host else "$host:${target.port}"
+        val authorityMatches = target.authority != null && target.authority.lowercase(Locale.ROOT) == expectedAuthority
+        return target.protocol == "https" &&
+            target.userInfo == null &&
+            target.port in listOf(-1, 443) &&
+            authorityMatches &&
+            host in ALLOWED_HOSTS
+    }
+
+    internal fun parseAllowedInitialUrl(initialUrl: String): URL {
+        check(initialUrl.isNotBlank())
+        check(initialUrl == initialUrl.trim())
+        check(initialUrl.none { it.code <= 0x1F || it.code == 0x7F })
+        val target = URL(initialUrl)
+        check(isAllowedUrl(target)) { "Host no permitido: ${target.host.lowercase(Locale.ROOT)}" }
+        return target
+    }
+
+    internal fun resolveAllowedRedirect(base: URL, location: String?): URL {
+        val raw = checkNotNull(location) { "Redirección sin cabecera Location" }
+        check(raw.isNotBlank())
+        check(raw == raw.trim())
+        check(raw.none { it.code <= 0x1F || it.code == 0x7F })
+        val resolved = URL(base, raw)
+        check(isAllowedUrl(resolved)) { "Host no permitido: ${resolved.host.lowercase(Locale.ROOT)}" }
+        return resolved
+    }
+
+    private fun connect(initialUrl: String, job: DownloadJob): HttpsURLConnection {
+        var target = parseAllowedInitialUrl(initialUrl)
         repeat(MAX_REDIRECTS) {
-            val host = target.host.lowercase(Locale.ROOT)
-            check(
-                target.protocol == "https" &&
-                    target.userInfo == null &&
-                    target.port in listOf(-1, 443) &&
-                    host in ALLOWED_HOSTS,
-            ) { "Host no permitido: $host" }
+            if (job.cancelled.get()) throw IOException("Download cancelled")
+            check(isAllowedUrl(target)) { "Host no permitido: ${target.host.lowercase(Locale.ROOT)}" }
             val http = target.openConnection() as HttpsURLConnection
+            job.connection = http
             try {
+                if (job.cancelled.get()) throw IOException("Download cancelled")
                 http.instanceFollowRedirects = false
                 http.connectTimeout = CONNECT_TIMEOUT_MS
                 http.readTimeout = READ_TIMEOUT_MS
                 http.setRequestProperty("User-Agent", "HexEmojiDownloader/1")
                 http.setRequestProperty("Accept-Encoding", "identity")
                 when (http.responseCode) {
-                    200 -> return http
+                    200 -> {
+                        if (job.cancelled.get()) throw IOException("Download cancelled")
+                        return http
+                    }
                     301, 302, 303, 307, 308 -> {
-                        val location = checkNotNull(http.getHeaderField("Location")) {
-                            "Redirección sin cabecera Location"
-                        }
-                        target = URL(target, location)
+                        if (job.cancelled.get()) throw IOException("Download cancelled")
+                        target = resolveAllowedRedirect(target, http.getHeaderField("Location"))
                     }
                     else -> error("Host de fuentes no disponible (HTTP ${http.responseCode})")
                 }
             } catch (e: Exception) {
+                if (job.connection === http) job.connection = null
                 http.disconnect()
                 throw e
             }
+            if (job.connection === http) job.connection = null
             http.disconnect()
         }
         error("Demasiadas redirecciones al descargar fuente")

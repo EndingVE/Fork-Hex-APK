@@ -4,11 +4,15 @@ import android.content.Context
 import android.view.inputmethod.EditorInfo
 import java.io.File
 import java.text.Normalizer
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import kotlin.math.ln
+import ly.anoma.hex.speech.EditorContextSanitizer
+import ly.anoma.hex.speech.JsonLite
 
 /**
  * 100% on-device learned language model (unigrams, bigrams, email addresses/domains,
@@ -49,6 +53,11 @@ internal class LearnedModel(
         val hexOutput: String = "",
         val userFinal: String = "",
         val asrModel: String = "",
+    )
+    data class BackupImportResult(
+        val ok: Boolean,
+        val importedCount: Int = 0,
+        val error: String? = null,
     )
 
     private data class QuickEntry(val label: String, val value: String)
@@ -109,6 +118,8 @@ internal class LearnedModel(
     @Volatile private var logDirty = false
     @Volatile private var loaded = false
     @Volatile private var loadFailed = false
+    @Volatile private var loadFailCount = 0
+    @Volatile private var loadRetryAtMs = 0L
     @Volatile private var loadPending = false
     @Volatile private var mainCreated = false
     @Volatile private var logCreated = false
@@ -282,8 +293,13 @@ internal class LearnedModel(
             loadPending = false
             if (mainReadFailed || logReadFailed) {
                 loadFailed = true
+                loadFailCount = (loadFailCount + 1).coerceAtMost(10)
+                val backoffMs = minOf(MAX_LOAD_RETRY_BACKOFF_MS, LOAD_RETRY_BASE_MS shl minOf(loadFailCount - 1, 6))
+                loadRetryAtMs = clock() + backoffMs
             } else {
                 loadFailed = false
+                loadFailCount = 0
+                loadRetryAtMs = 0L
                 loaded = true
             }
             var lexiconChanged = false
@@ -362,18 +378,39 @@ internal class LearnedModel(
                     }
                 }
             }
+            val aliasTargetCounts = HashMap<String, Int>(asrAliases.size * 2 + parsed.asrAliases.size)
+            for (existing in asrAliases.values) {
+                val folded = fold(existing.toDisplay)
+                aliasTargetCounts[folded] = (aliasTargetCounts[folded] ?: 0) + 1
+            }
             for ((fromNorm, incoming) in parsed.asrAliases) {
+                val toNorm = fold(incoming.toDisplay)
                 val current = asrAliases[fromNorm]
                 if (current == null) {
-                    val toNorm = fold(incoming.toDisplay)
                     if (fromNorm != toNorm && !asrAliases.containsKey(toNorm) &&
-                        asrAliases.values.none { fold(it.toDisplay) == fromNorm }) {
+                        (aliasTargetCounts[fromNorm] ?: 0) == 0
+                    ) {
                         asrAliases[fromNorm] = incoming
+                        aliasTargetCounts[toNorm] = (aliasTargetCounts[toNorm] ?: 0) + 1
                     }
                 } else if (incoming.lastUsed > current.lastUsed ||
-                    (incoming.lastUsed == current.lastUsed && incoming.count > current.count)) {
+                    (incoming.lastUsed == current.lastUsed && incoming.count > current.count)
+                ) {
+                    val existingToNorm = fold(current.toDisplay)
+                    if (toNorm != existingToNorm) {
+                        if (fromNorm == toNorm || asrAliases.containsKey(toNorm) ||
+                            (aliasTargetCounts[fromNorm] ?: 0) != 0
+                        ) {
+                            continue
+                        }
+                        val dec = (aliasTargetCounts[existingToNorm] ?: 1) - 1
+                        if (dec <= 0) aliasTargetCounts.remove(existingToNorm) else aliasTargetCounts[existingToNorm] = dec
+                        aliasTargetCounts[toNorm] = (aliasTargetCounts[toNorm] ?: 0) + 1
+                    }
                     current.fromDisplay = incoming.fromDisplay; current.toDisplay = incoming.toDisplay
                     current.count = incoming.count; current.lastUsed = incoming.lastUsed
+                    current.sessions = incoming.sessions; current.lastSessionId = incoming.lastSessionId
+                    current.requireRepeat = incoming.requireRepeat
                 }
             }
             if (styleProfile.isEmpty() && parsed.styleProfile.isNotEmpty()) {
@@ -429,15 +466,48 @@ internal class LearnedModel(
     }
 
     private fun rebuildAuxiliaryCountsLocked() {
+        trimCorrectionsLocked()
+        trimDemotionsLocked()
+        trimAsrAliasesLocked()
+    }
+
+    private fun trimCorrectionsLocked() {
         correctionCount = corrections.values.sumOf { it.size }
-        while (correctionCount > MAX_CORRECTIONS) evictOneCorrectionLocked()
+        if (correctionCount <= MAX_CORRECTIONS) return
+        val all = ArrayList<Triple<String, String, CorrectionRuleEntry>>(correctionCount)
+        for ((lang, map) in corrections) {
+            for ((k, v) in map) all.add(Triple(lang, k, v))
+        }
+        all.sortWith(compareBy<Triple<String, String, CorrectionRuleEntry>> { it.third.count }.thenBy { it.third.lastUsed })
+        var i = 0
+        while (correctionCount > MAX_CORRECTIONS && i < all.size) {
+            val (lang, k, _) = all[i++]
+            if (corrections[lang]?.remove(k) != null) correctionCount--
+        }
+    }
+
+    private fun trimDemotionsLocked() {
         demotionCount = demotions.values.sumOf { it.size }
-        while (demotionCount > MAX_DEMOTIONS) evictOneDemotionLocked()
-        while (asrAliases.size > MAX_ASR_ALIASES) {
-            val victim = asrAliases.entries.minWithOrNull(
-                compareBy<Map.Entry<String, AsrAliasEntry>> { it.value.count }.thenBy { it.value.lastUsed }
-            )?.key ?: break
-            asrAliases.remove(victim)
+        if (demotionCount <= MAX_DEMOTIONS) return
+        val all = ArrayList<Triple<String, String, DemotionEntry>>(demotionCount)
+        for ((lang, map) in demotions) {
+            for ((k, v) in map) all.add(Triple(lang, k, v))
+        }
+        all.sortWith(compareBy<Triple<String, String, DemotionEntry>> { it.third.count }.thenBy { it.third.lastUsed })
+        var i = 0
+        while (demotionCount > MAX_DEMOTIONS && i < all.size) {
+            val (lang, k, _) = all[i++]
+            if (demotions[lang]?.remove(k) != null) demotionCount--
+        }
+    }
+
+    private fun trimAsrAliasesLocked() {
+        if (asrAliases.size <= MAX_ASR_ALIASES) return
+        val all = ArrayList(asrAliases.entries)
+        all.sortWith(compareBy<Map.Entry<String, AsrAliasEntry>> { it.value.count }.thenBy { it.value.lastUsed })
+        var i = 0
+        while (asrAliases.size > MAX_ASR_ALIASES && i < all.size) {
+            asrAliases.remove(all[i++].key)
         }
     }
 
@@ -496,15 +566,22 @@ internal class LearnedModel(
         previousWord: String? = null,
         weight: Int = 1,
         sentenceStart: Boolean = false,
+        clearDemotion: Boolean = false,
     ) {
         val clean = word.trim()
-        if (isBlockedToken(clean)) return
+        if (isBlockedToken(clean) || EditorContextSanitizer.containsSensitive(clean)) return
         val lower = clean.lowercase()
         val storedDisplay = if (sentenceStart && isSimpleTitleCase(clean)) lower else clean
-        val prevLower = previousWord?.trim()?.takeUnless(::isBlockedToken)?.lowercase()
+        val prevLower = previousWord?.trim()
+            ?.takeUnless { isBlockedToken(it) || EditorContextSanitizer.containsSensitive(it) }
+            ?.lowercase()
         val now = clock()
         synchronized(lock) {
             var lexiconChanged = false
+            if (clearDemotion && demotions[language]?.remove(lower) != null) {
+                demotionCount--
+                lexiconChanged = true
+            }
             val langMap = unigrams.getOrPut(language) { HashMap() }
             val existing = langMap[lower]
             if (existing != null) {
@@ -569,6 +646,7 @@ internal class LearnedModel(
         val cleanFrom = from.trim()
         val cleanTo = to.trim()
         if (isBlockedToken(cleanFrom) || isBlockedToken(cleanTo)) return
+        if (EditorContextSanitizer.containsSensitive(cleanFrom) || EditorContextSanitizer.containsSensitive(cleanTo)) return
         if (cleanFrom.equals(cleanTo, ignoreCase = false)) return
         val fromLower = cleanFrom.lowercase()
         val now = clock()
@@ -612,6 +690,7 @@ internal class LearnedModel(
         if (fromWords.size !in 1..6 || toWords.isEmpty()) return false
         if (isCommonFrom && fromWords.size == 1) return false
         if (hasDisallowedAliasContent(cleanFrom, fromWords) || hasDisallowedAliasContent(cleanTo, toWords)) return false
+        if (EditorContextSanitizer.containsSensitive(cleanFrom) || EditorContextSanitizer.containsSensitive(cleanTo)) return false
         val fromNorm = fold(cleanFrom)
         val toNorm = fold(cleanTo)
         if (fromNorm.isEmpty() || toNorm.isEmpty() || fromNorm == toNorm) return false
@@ -685,6 +764,38 @@ internal class LearnedModel(
             .map { it.toDisplay }
             .distinct()
             .take(limit)
+    }
+
+    /** Combines active ASR canonical terms with top learned unigrams for [language],
+     * deduplicated case-insensitively and bounded by [limit]. */
+    fun topPersonalTerms(language: String, limit: Int = 40): List<String> {
+        if (limit <= 0) return emptyList()
+        synchronized(lock) {
+            val out = ArrayList<String>(minOf(limit, 64))
+            val seen = HashSet<String>()
+            fun addTerm(term: String): Boolean {
+                val clean = term.trim()
+                if (clean.isEmpty()) return false
+                if (!seen.add(clean.lowercase(Locale.ROOT))) return false
+                out.add(clean)
+                return out.size >= limit
+            }
+            val aliases = asrAliases.values
+                .filter(::isActiveAliasLocked)
+                .sortedWith(compareByDescending<AsrAliasEntry> { it.count }.thenByDescending { it.lastUsed })
+            for (alias in aliases) {
+                if (addTerm(alias.toDisplay)) return out
+            }
+            val langMap = unigrams[language] ?: return out
+            val sortedUnigrams = langMap.entries.asSequence()
+                .filter { it.value.count >= 2 && !isDemotedLocked(language, it.key) }
+                .sortedWith(compareByDescending<Map.Entry<String, Unigram>> { it.value.count }
+                    .thenByDescending { it.value.lastUsed })
+            for (entry in sortedUnigrams) {
+                if (addTerm(entry.value.display)) return out
+            }
+            return out
+        }
     }
 
     fun typingCorrections(language: String? = null): List<CorrectionRule> = synchronized(lock) {
@@ -784,9 +895,10 @@ internal class LearnedModel(
     }
 
     fun recordCorrectionEvent(event: CorrectionEvent) {
+        val redacted = redactCorrectionEvent(event)
         synchronized(lock) {
             while (correctionEvents.size >= MAX_CORRECTION_EVENTS) correctionEvents.removeFirst()
-            correctionEvents.addLast(event)
+            correctionEvents.addLast(redacted)
         }
         changedLog()
     }
@@ -795,19 +907,38 @@ internal class LearnedModel(
         correctionEvents.asReversed().take(limit)
     }
 
-    fun removeCorrectionEvent(timestamp: Long) {
+    /** Removes only the first event matching `(timestamp, source, language, from, to)`. */
+    fun removeCorrectionEvent(event: CorrectionEvent) {
         val removed = synchronized(lock) {
-            val beforeSize = correctionEvents.size
-            if (beforeSize == 0) false
-            else {
-                val kept = correctionEvents.filter { it.timestamp != timestamp }
-                if (kept.size == beforeSize) false
-                else {
-                    correctionEvents.clear()
-                    correctionEvents.addAll(kept)
-                    true
+            val iter = correctionEvents.iterator()
+            while (iter.hasNext()) {
+                val cur = iter.next()
+                if (cur.timestamp == event.timestamp &&
+                    cur.source == event.source &&
+                    cur.language == event.language &&
+                    cur.from == event.from &&
+                    cur.to == event.to
+                ) {
+                    iter.remove()
+                    return@synchronized true
                 }
             }
+            false
+        }
+        if (removed) changedLog()
+    }
+
+    /** Removes only the first event with matching [timestamp]. Prefer [removeCorrectionEvent] with the full event. */
+    fun removeCorrectionEvent(timestamp: Long) {
+        val removed = synchronized(lock) {
+            val iter = correctionEvents.iterator()
+            while (iter.hasNext()) {
+                if (iter.next().timestamp == timestamp) {
+                    iter.remove()
+                    return@synchronized true
+                }
+            }
+            false
         }
         if (removed) changedLog()
     }
@@ -823,6 +954,7 @@ internal class LearnedModel(
     fun styleProfile(): String = synchronized(lock) { styleProfile }
 
     fun setStyleProfile(profile: String) {
+        if (EditorContextSanitizer.containsSensitive(profile)) return
         val clean = sanitizeStyleProfile(profile)
         val updated = synchronized(lock) {
             if (styleProfile == clean) false
@@ -1123,6 +1255,392 @@ internal class LearnedModel(
         background.execute { flush() }
     }
 
+    /** Executes/awaits a flush on the model's background executor bounded by [timeoutMs]. */
+    fun flushBlocking(timeoutMs: Long = 250L): Boolean {
+        if (timeoutMs <= 0L) {
+            flush()
+            return !dirty && !logDirty
+        }
+        val latch = CountDownLatch(1)
+        val completed = try {
+            background.execute {
+                try {
+                    flush()
+                } finally {
+                    latch.countDown()
+                }
+            }
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {
+            false
+        }
+        return completed && !dirty && !logDirty
+    }
+
+    /** Exports non-secret learned state (aliases, corrections, unigrams, demotions, styleProfile) as strict JSON. */
+    fun exportBackupJson(): String = synchronized(lock) {
+        buildString {
+            append("{\"schema\":")
+            append(JsonLite.quote(BACKUP_SCHEMA))
+            append(",\"version\":")
+            append(BACKUP_VERSION)
+            append(",\"exportedAt\":")
+            append(clock())
+            append(",\"styleProfile\":")
+            append(JsonLite.quote(sanitizeStyleProfile(styleProfile)))
+            append(",\"unigrams\":[")
+            var first = true
+            for ((lang, map) in unigrams) {
+                for ((_, u) in map) {
+                    if (isBlockedToken(u.display)) continue
+                    if (!first) append(',')
+                    first = false
+                    append("{\"lang\":").append(JsonLite.quote(lang))
+                        .append(",\"word\":").append(JsonLite.quote(u.display))
+                        .append(",\"count\":").append(u.count)
+                        .append(",\"lastUsed\":").append(u.lastUsed)
+                        .append('}')
+                }
+            }
+            append("],\"corrections\":[")
+            first = true
+            for ((lang, map) in corrections) {
+                for ((fromLower, c) in map) {
+                    if (isBlockedToken(fromLower) || isBlockedToken(c.toDisplay)) continue
+                    if (!first) append(',')
+                    first = false
+                    append("{\"lang\":").append(JsonLite.quote(lang))
+                        .append(",\"from\":").append(JsonLite.quote(fromLower))
+                        .append(",\"to\":").append(JsonLite.quote(c.toDisplay))
+                        .append(",\"count\":").append(c.count)
+                        .append(",\"sessions\":").append(c.sessions)
+                        .append(",\"lastSessionId\":").append(JsonLite.quote(c.lastSessionId))
+                        .append(",\"lastUsed\":").append(c.lastUsed)
+                        .append('}')
+                }
+            }
+            append("],\"demotions\":[")
+            first = true
+            for ((lang, map) in demotions) {
+                for ((lower, d) in map) {
+                    if (!first) append(',')
+                    first = false
+                    append("{\"lang\":").append(JsonLite.quote(lang))
+                        .append(",\"word\":").append(JsonLite.quote(lower))
+                        .append(",\"count\":").append(d.count)
+                        .append(",\"lastUsed\":").append(d.lastUsed)
+                        .append('}')
+                }
+            }
+            append("],\"asrAliases\":[")
+            first = true
+            for (a in asrAliases.values) {
+                if (!first) append(',')
+                first = false
+                append("{\"from\":").append(JsonLite.quote(a.fromDisplay))
+                    .append(",\"to\":").append(JsonLite.quote(a.toDisplay))
+                    .append(",\"count\":").append(a.count)
+                    .append(",\"lastUsed\":").append(a.lastUsed)
+                    .append(",\"sessions\":").append(a.sessions)
+                    .append(",\"lastSessionId\":").append(JsonLite.quote(a.lastSessionId))
+                    .append(",\"requireRepeat\":").append(a.requireRepeat)
+                    .append('}')
+            }
+            append("]}")
+        }
+    }
+
+    /** Strictly validates and merges a JSON backup produced by [exportBackupJson]. Rejects unknown keys,
+     * wrong schema/version, malformed records, and sensitive tokens. */
+    fun importBackupJson(raw: String): BackupImportResult {
+        if (raw.isBlank() || raw.length > MAX_BACKUP_JSON_CHARS) {
+            return BackupImportResult(ok = false, error = "Invalid backup size")
+        }
+        if (hasInvalidBackupStructure(raw)) {
+            return BackupImportResult(ok = false, error = "Invalid backup structure")
+        }
+        val root = runCatching { JsonLite.parse(raw, maxNodes = 50_000) }.getOrElse {
+            return BackupImportResult(ok = false, error = "Invalid JSON: ${it.message}")
+        } as? Map<*, *> ?: return BackupImportResult(ok = false, error = "Backup root must be an object")
+
+        if (root.keys.any { it !in BACKUP_ALLOWED_KEYS }) {
+            return BackupImportResult(ok = false, error = "Unexpected top-level key")
+        }
+        if (root["schema"] != BACKUP_SCHEMA) {
+            return BackupImportResult(ok = false, error = "Unsupported backup schema")
+        }
+        val version = asExactInt(root["version"], 1, 1)
+            ?: return BackupImportResult(ok = false, error = "Unsupported backup version")
+        if (version != BACKUP_VERSION) {
+            return BackupImportResult(ok = false, error = "Unsupported backup version")
+        }
+        if (root.containsKey("exportedAt") && asNonNegativeLong(root["exportedAt"]) == null) {
+            return BackupImportResult(ok = false, error = "Invalid exportedAt")
+        }
+
+        val nowMs = clock()
+        val parsedStyle = if (root.containsKey("styleProfile")) {
+            val s = root["styleProfile"] as? String ?: return BackupImportResult(ok = false, error = "Invalid styleProfile")
+            if (hasControlOrBidi(s)) return BackupImportResult(ok = false, error = "Invalid styleProfile characters")
+            if (EditorContextSanitizer.containsSensitive(s)) {
+                return BackupImportResult(ok = false, error = "Sensitive content in styleProfile")
+            }
+            EditorContextSanitizer.sanitizeStyleProfile(s, MAX_STYLE_PROFILE_CHARS)
+        } else null
+
+        val parsedUnigrams = ArrayList<UnigramRow>()
+        if (root.containsKey("unigrams")) {
+            val list = root["unigrams"] as? List<*> ?: return BackupImportResult(ok = false, error = "Invalid unigrams array")
+            if (list.size > MAX_UNIGRAMS) return BackupImportResult(ok = false, error = "Too many unigrams")
+            for (item in list) {
+                val obj = item as? Map<*, *> ?: return BackupImportResult(ok = false, error = "Invalid unigram entry")
+                if (obj.keys.any { it !in BACKUP_UNIGRAM_KEYS }) {
+                    return BackupImportResult(ok = false, error = "Unexpected unigram key")
+                }
+                val lang = (obj["lang"] as? String)?.trim()?.takeIf { it.length in 1..16 && !hasControlOrBidi(it) }
+                    ?: return BackupImportResult(ok = false, error = "Invalid unigram lang")
+                val word = (obj["word"] as? String)?.trim()?.takeIf { it.isNotEmpty() && !hasControlOrBidi(it) }
+                    ?: return BackupImportResult(ok = false, error = "Invalid unigram word")
+                val count = asExactInt(obj["count"], 1, 100_000)
+                    ?: return BackupImportResult(ok = false, error = "Invalid unigram count")
+                val lastUsed = asNonNegativeLong(obj["lastUsed"])?.let { minOf(it, nowMs) }
+                    ?: return BackupImportResult(ok = false, error = "Invalid unigram lastUsed")
+                if (!isBlockedToken(word) && !EditorContextSanitizer.containsSensitive(word)) {
+                    parsedUnigrams.add(UnigramRow(lang, word.lowercase(Locale.ROOT), word, count, lastUsed))
+                }
+            }
+        }
+
+        val parsedCorrections = ArrayList<CorrectionRow>()
+        if (root.containsKey("corrections")) {
+            val list = root["corrections"] as? List<*> ?: return BackupImportResult(ok = false, error = "Invalid corrections array")
+            if (list.size > MAX_CORRECTIONS) return BackupImportResult(ok = false, error = "Too many corrections")
+            for (item in list) {
+                val obj = item as? Map<*, *> ?: return BackupImportResult(ok = false, error = "Invalid correction entry")
+                if (obj.keys.any { it !in BACKUP_CORRECTION_KEYS }) {
+                    return BackupImportResult(ok = false, error = "Unexpected correction key")
+                }
+                val lang = (obj["lang"] as? String)?.trim()?.takeIf { it.length in 1..16 && !hasControlOrBidi(it) }
+                    ?: return BackupImportResult(ok = false, error = "Invalid correction lang")
+                val from = (obj["from"] as? String)?.trim()?.takeIf { it.isNotEmpty() && !hasControlOrBidi(it) }
+                    ?: return BackupImportResult(ok = false, error = "Invalid correction from")
+                val to = (obj["to"] as? String)?.trim()?.takeIf { it.isNotEmpty() && !hasControlOrBidi(it) }
+                    ?: return BackupImportResult(ok = false, error = "Invalid correction to")
+                val count = asExactInt(obj["count"], 1, 100_000)
+                    ?: return BackupImportResult(ok = false, error = "Invalid correction count")
+                val sessions = asExactInt(obj["sessions"], 0, 100_000)
+                    ?: return BackupImportResult(ok = false, error = "Invalid correction sessions")
+                val lastSessionId = if (obj.containsKey("lastSessionId")) {
+                    val sid = obj["lastSessionId"] as? String
+                        ?: return BackupImportResult(ok = false, error = "Invalid correction lastSessionId")
+                    if (sid.length > MAX_BACKUP_SESSION_ID_CHARS || hasControlOrBidi(sid)) {
+                        return BackupImportResult(ok = false, error = "Invalid correction lastSessionId")
+                    }
+                    sid
+                } else ""
+                val lastUsed = asNonNegativeLong(obj["lastUsed"])?.let { minOf(it, nowMs) }
+                    ?: return BackupImportResult(ok = false, error = "Invalid correction lastUsed")
+                if (!isBlockedToken(from) && !isBlockedToken(to) &&
+                    !EditorContextSanitizer.containsSensitive(from) && !EditorContextSanitizer.containsSensitive(to)
+                ) {
+                    parsedCorrections.add(
+                        CorrectionRow(lang, from.lowercase(Locale.ROOT), to, count, sessions, sanitize(lastSessionId), lastUsed)
+                    )
+                }
+            }
+        }
+
+        val parsedDemotions = ArrayList<DemotionRow>()
+        if (root.containsKey("demotions")) {
+            val list = root["demotions"] as? List<*> ?: return BackupImportResult(ok = false, error = "Invalid demotions array")
+            if (list.size > MAX_DEMOTIONS) return BackupImportResult(ok = false, error = "Too many demotions")
+            for (item in list) {
+                val obj = item as? Map<*, *> ?: return BackupImportResult(ok = false, error = "Invalid demotion entry")
+                if (obj.keys.any { it !in BACKUP_DEMOTION_KEYS }) {
+                    return BackupImportResult(ok = false, error = "Unexpected demotion key")
+                }
+                val lang = (obj["lang"] as? String)?.trim()?.takeIf { it.length in 1..16 && !hasControlOrBidi(it) }
+                    ?: return BackupImportResult(ok = false, error = "Invalid demotion lang")
+                val word = (obj["word"] as? String)?.trim()?.lowercase(Locale.ROOT)
+                    ?.takeIf { it.length in 1..64 && !hasControlOrBidi(it) }
+                    ?: return BackupImportResult(ok = false, error = "Invalid demotion word")
+                val count = asExactInt(obj["count"], 1, 100_000)
+                    ?: return BackupImportResult(ok = false, error = "Invalid demotion count")
+                val lastUsed = asNonNegativeLong(obj["lastUsed"])?.let { minOf(it, nowMs) }
+                    ?: return BackupImportResult(ok = false, error = "Invalid demotion lastUsed")
+                if (!isBlockedToken(word) && !EditorContextSanitizer.containsSensitive(word)) {
+                    parsedDemotions.add(DemotionRow(lang, word, count, lastUsed))
+                }
+            }
+        }
+
+        val parsedAliases = ArrayList<AliasRow>()
+        if (root.containsKey("asrAliases")) {
+            val list = root["asrAliases"] as? List<*> ?: return BackupImportResult(ok = false, error = "Invalid asrAliases array")
+            if (list.size > MAX_ASR_ALIASES) return BackupImportResult(ok = false, error = "Too many asrAliases")
+            for (item in list) {
+                val obj = item as? Map<*, *> ?: return BackupImportResult(ok = false, error = "Invalid alias entry")
+                if (obj.keys.any { it !in BACKUP_ALIAS_KEYS }) {
+                    return BackupImportResult(ok = false, error = "Unexpected alias key")
+                }
+                val from = (obj["from"] as? String)?.trim()?.takeIf { it.length in 2..64 && !hasControlOrBidi(it) }
+                    ?: return BackupImportResult(ok = false, error = "Invalid alias from")
+                val to = (obj["to"] as? String)?.trim()?.takeIf { it.length in 2..64 && !hasControlOrBidi(it) }
+                    ?: return BackupImportResult(ok = false, error = "Invalid alias to")
+                val count = asExactInt(obj["count"], 1, MAX_BACKUP_ALIAS_COUNT)
+                    ?: return BackupImportResult(ok = false, error = "Invalid alias count")
+                val lastUsed = asNonNegativeLong(obj["lastUsed"])?.let { minOf(it, nowMs) }
+                    ?: return BackupImportResult(ok = false, error = "Invalid alias lastUsed")
+                if (obj.containsKey("sessions")) {
+                    asExactInt(obj["sessions"], 1, 100_000)
+                        ?: return BackupImportResult(ok = false, error = "Invalid alias sessions")
+                }
+                val lastSessionId = if (obj.containsKey("lastSessionId")) {
+                    val sid = obj["lastSessionId"] as? String
+                        ?: return BackupImportResult(ok = false, error = "Invalid alias lastSessionId")
+                    if (sid.length > MAX_BACKUP_SESSION_ID_CHARS || hasControlOrBidi(sid)) {
+                        return BackupImportResult(ok = false, error = "Invalid alias lastSessionId")
+                    }
+                    sid
+                } else ""
+                if (obj.containsKey("requireRepeat") && obj["requireRepeat"] !is Boolean) {
+                    return BackupImportResult(ok = false, error = "Invalid alias requireRepeat")
+                }
+                val fromWords = from.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
+                val toWords = to.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
+                val fromNorm = fold(from)
+                val toNorm = fold(to)
+                if (fromWords.size in 1..6 && toWords.isNotEmpty() && fromNorm.isNotEmpty() && toNorm.isNotEmpty() &&
+                    fromNorm != toNorm &&
+                    !hasDisallowedAliasContent(from, fromWords) && !hasDisallowedAliasContent(to, toWords) &&
+                    !EditorContextSanitizer.containsSensitive(from) && !EditorContextSanitizer.containsSensitive(to)
+                ) {
+                    parsedAliases.add(
+                        AliasRow(
+                            fromNormalized = fromNorm,
+                            from = sanitize(from),
+                            to = sanitize(to),
+                            count = count.coerceAtMost(MAX_BACKUP_ALIAS_COUNT),
+                            lastUsed = lastUsed,
+                            sessions = 1,
+                            lastSessionId = sanitize(lastSessionId).ifEmpty { "import" },
+                            requireRepeat = true,
+                        )
+                    )
+                }
+            }
+        }
+
+        var imported = 0
+        var lexiconChanged = false
+        synchronized(lock) {
+            for (u in parsedUnigrams) {
+                val langMap = unigrams.getOrPut(u.lang) { HashMap() }
+                val existing = langMap[u.lower]
+                if (existing == null) {
+                    langMap[u.lower] = Unigram(u.display, u.count, u.lastUsed)
+                    imported++
+                    if (u.count >= 2) lexiconChanged = true
+                } else if (u.lastUsed > existing.lastUsed || (u.lastUsed == existing.lastUsed && u.count > existing.count)) {
+                    val wasLearned = existing.count >= 2
+                    existing.display = u.display
+                    existing.count = u.count
+                    existing.lastUsed = u.lastUsed
+                    imported++
+                    if (wasLearned != (existing.count >= 2)) lexiconChanged = true
+                }
+            }
+            for (c in parsedCorrections) {
+                val langMap = corrections.getOrPut(c.lang) { HashMap() }
+                val existing = langMap[c.fromLower]
+                if (existing == null) {
+                    langMap[c.fromLower] = CorrectionRuleEntry(c.toDisplay, c.count, c.sessions, c.lastSessionId, c.lastUsed)
+                    imported++
+                } else if (c.lastUsed > existing.lastUsed || (c.lastUsed == existing.lastUsed && c.count > existing.count)) {
+                    existing.toDisplay = c.toDisplay
+                    existing.count = c.count
+                    existing.sessions = c.sessions
+                    existing.lastSessionId = c.lastSessionId
+                    existing.lastUsed = c.lastUsed
+                    imported++
+                }
+            }
+            for (d in parsedDemotions) {
+                val langMap = demotions.getOrPut(d.lang) { HashMap() }
+                val existing = langMap[d.lower]
+                if (existing == null) {
+                    langMap[d.lower] = DemotionEntry(d.count, d.lastUsed)
+                    imported++
+                    lexiconChanged = true
+                } else if (d.lastUsed > existing.lastUsed || (d.lastUsed == existing.lastUsed && d.count > existing.count)) {
+                    existing.count = d.count
+                    existing.lastUsed = d.lastUsed
+                    imported++
+                    lexiconChanged = true
+                }
+            }
+            val aliasTargetCounts = HashMap<String, Int>(asrAliases.size * 2 + parsedAliases.size)
+            for (existing in asrAliases.values) {
+                val folded = fold(existing.toDisplay)
+                aliasTargetCounts[folded] = (aliasTargetCounts[folded] ?: 0) + 1
+            }
+            for (a in parsedAliases) {
+                val toNorm = fold(a.to)
+                val existing = asrAliases[a.fromNormalized]
+                if (existing == null) {
+                    if (a.fromNormalized != toNorm && !asrAliases.containsKey(toNorm) &&
+                        (aliasTargetCounts[a.fromNormalized] ?: 0) == 0
+                    ) {
+                        asrAliases[a.fromNormalized] = AsrAliasEntry(
+                            fromNormalized = a.fromNormalized,
+                            fromDisplay = a.from,
+                            toDisplay = a.to,
+                            count = a.count,
+                            lastUsed = a.lastUsed,
+                            sessions = 1,
+                            lastSessionId = a.lastSessionId,
+                            requireRepeat = true,
+                        )
+                        aliasTargetCounts[toNorm] = (aliasTargetCounts[toNorm] ?: 0) + 1
+                        imported++
+                    }
+                } else if (a.lastUsed > existing.lastUsed || (a.lastUsed == existing.lastUsed && a.count > existing.count)) {
+                    val existingToNorm = fold(existing.toDisplay)
+                    if (toNorm != existingToNorm) {
+                        if (a.fromNormalized == toNorm || asrAliases.containsKey(toNorm) ||
+                            (aliasTargetCounts[a.fromNormalized] ?: 0) != 0
+                        ) {
+                            continue
+                        }
+                        val dec = (aliasTargetCounts[existingToNorm] ?: 1) - 1
+                        if (dec <= 0) aliasTargetCounts.remove(existingToNorm) else aliasTargetCounts[existingToNorm] = dec
+                        aliasTargetCounts[toNorm] = (aliasTargetCounts[toNorm] ?: 0) + 1
+                    }
+                    existing.fromDisplay = a.from
+                    existing.toDisplay = a.to
+                    existing.count = a.count
+                    existing.lastUsed = a.lastUsed
+                    existing.sessions = 1
+                    existing.lastSessionId = a.lastSessionId
+                    existing.requireRepeat = true
+                    imported++
+                }
+            }
+            if (!parsedStyle.isNullOrEmpty()) {
+                styleProfile = parsedStyle
+                imported++
+            }
+            rebuildWordIndexLocked()
+            rebuildAuxiliaryCountsLocked()
+            if (imported > 0) {
+                revision++
+                if (lexiconChanged) lexiconRevision++
+            }
+        }
+        if (imported > 0) changed()
+        return BackupImportResult(ok = true, importedCount = imported)
+    }
+
     private data class UnigramRow(val lang: String, val lower: String, val display: String, val count: Int, val lastUsed: Long)
     private data class BigramRow(val lang: String, val prev: String, val next: String, val count: Int, val lastUsed: Long)
     private data class EmailRow(val lower: String, val email: String, val count: Int, val lastUsed: Long)
@@ -1164,6 +1682,9 @@ internal class LearnedModel(
     fun flush() {
         var reschedule = false
         synchronized(ioLock) {
+            if (loadFailed && !loaded && clock() >= loadRetryAtMs) {
+                loadSync(force = false)
+            }
             val existingOnDisk = (!mainCreated && file.isFile) || (!logCreated && correctionsLogFile.isFile)
             if (loadFailed || (!loaded && (loadPending || existingOnDisk))) {
                 if (loadPending && !loadFailed) reschedule = true
@@ -1273,7 +1794,8 @@ internal class LearnedModel(
             }
             if (writeLog) {
                 val logText = buildString {
-                    for (ev in eventsSnap) {
+                    for (rawEv in eventsSnap) {
+                        val ev = redactCorrectionEvent(rawEv)
                         append(ev.timestamp).append('\t')
                             .append(sanitize(ev.source)).append('\t')
                             .append(sanitize(ev.language)).append('\t')
@@ -1340,6 +1862,8 @@ internal class LearnedModel(
                 bigramPrunePending = false
                 loadPending = false
                 loadFailed = false
+                loadFailCount = 0
+                loadRetryAtMs = 0L
                 loaded = true
                 logDirty = false
                 logCreated = false
@@ -1422,14 +1946,8 @@ internal class LearnedModel(
         return out.toString()
     }
 
-    private fun sanitizeStyleProfile(s: String): String {
-        val out = StringBuilder(minOf(s.length, MAX_STYLE_PROFILE_CHARS))
-        for (c in s) {
-            if (out.length >= MAX_STYLE_PROFILE_CHARS) break
-            out.append(if (c == '\t' || c == '\n' || c == '\r' || c == '<' || c == '>') ' ' else c)
-        }
-        return out.toString().trim()
-    }
+    private fun sanitizeStyleProfile(s: String): String =
+        EditorContextSanitizer.sanitizeStyleProfile(s, MAX_STYLE_PROFILE_CHARS)
 
     private fun splitTabs(line: String, out: ArrayList<String>) {
         out.clear()
@@ -1461,6 +1979,25 @@ internal class LearnedModel(
         private const val LEARNED_FILENAME = "hex_learned_v1.dat"
         private const val CORRECTIONS_LOG_FILENAME = "hex_corrections_v1.tsv"
         private const val FLUSH_DELAY_MS = 2_000L
+        private const val LOAD_RETRY_BASE_MS = 1_000L
+        private const val MAX_LOAD_RETRY_BACKOFF_MS = 60_000L
+        private const val BACKUP_SCHEMA = "hex_learned_backup"
+        private const val BACKUP_VERSION = 1
+        private const val MAX_BACKUP_JSON_CHARS = 2_000_000
+        private const val MAX_BACKUP_CONTAINERS = 50_000
+        private const val MAX_BACKUP_SESSION_ID_CHARS = 64
+        private const val MAX_BACKUP_ALIAS_COUNT = 1_000
+        private const val MAX_EXACT_DOUBLE_LONG = 9_007_199_254_740_991.0
+        private val BACKUP_ALLOWED_KEYS = setOf(
+            "schema", "version", "exportedAt", "styleProfile", "unigrams", "corrections", "demotions", "asrAliases",
+        )
+        private val BACKUP_UNIGRAM_KEYS = setOf("lang", "word", "count", "lastUsed")
+        private val BACKUP_CORRECTION_KEYS = setOf("lang", "from", "to", "count", "sessions", "lastSessionId", "lastUsed")
+        private val BACKUP_DEMOTION_KEYS = setOf("lang", "word", "count", "lastUsed")
+        private val BACKUP_ALIAS_KEYS = setOf("from", "to", "count", "lastUsed", "sessions", "lastSessionId", "requireRepeat")
+        private val FULL_REDACT_FIELD_REGEX = Regex(
+            """(?is)(?:-----BEGIN [A-Z0-9 -]*PRIVATE KEY|\b(?:set-)?cookie\s*:\s*(?:[^=\r\n;,\s]+\s*=|(?:PHPSESSID|JSESSIONID|SESSIONID|SID|CSRF|XSRF|__Host-|__Secure-|auth|session|token)(?:\b|_))|\bauthorization\s*:|\bx-api-key\s*:|\b(?:seed\s+(?:phrases?|words?)|mnemonic\s+(?:phrases?|words?)|passphrase\s+\S+\s+\S+|recovery\s+(?:backup\s+)?(?:codes?|keys?|phrases?|words?)|recovery\s+\d{4,}|frase\s+semilla)\b|\b(?:mnemonic|passphrase)\s*[:=])""",
+        )
         val EMAIL_REGEX = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
         private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
         private val HEX_TOKEN_REGEX = Regex("^[0-9a-fA-F]{16,}$")
@@ -1475,6 +2012,9 @@ internal class LearnedModel(
             "ghp_",
             "gho_",
             "github_pat_",
+            "glpat-",
+            "npm_",
+            "hf_",
             "AIza",
             "AKIA",
             "xoxb-",
@@ -1490,9 +2030,16 @@ internal class LearnedModel(
         )
         val DEFAULT_DOMAINS = listOf("gmail.com", "outlook.com", "hotmail.com", "icloud.com", "yahoo.com")
         private val TOKEN_WRAPPERS = charArrayOf('(', ')', '<', '>', '[', ']', '?', '!', ',', ';', ':', '"', '\'')
+        private val SENSITIVE_SEPARATORS = Regex("[_-]+")
+        private val CAMEL_LOWER_UPPER = Regex("""([\p{Ll}])([\p{Lu}])""")
+        private val CAMEL_ACRONYM_WORD = Regex("""([\p{Lu}]+)([\p{Lu}][\p{Ll}])""")
+        private val LETTER_DIGIT = Regex("""([\p{L}])(\d)""")
+        private val DIGIT_LETTER = Regex("""(\d)([\p{L}])""")
         private val SENSITIVE = Regex(
-            "(password|passcode|pin|otp|cvv|cvc|2fa|token|clave|c[oó]digo|verif|secret|tarjeta|card|contrase[nñ]a|nip|totp|mfa|seed|mnemonic|passphrase|iban|ccv|recovery|one[- ]time|auth|backup|respaldo|ssn|routing|swift|bearer|api[- ]key)",
-            RegexOption.IGNORE_CASE,
+            """(?iu)(?:\b(?:passwords?|pass\s+words?|passwort|mot\s+de\s+passe|codice|passord|cartes?|kreditkarte|senhas?|wachtwoord|has[lł]o|passcodes?|pins?|otps?|cvv|cvc|2\s*fa|tokens?|claves?|c[oó]digos?|secrets?|tarjetas?|credit\s*cards?|cards?|contrase[nñ]as?|contrasenas?|nips?|totp|mfa|seeds?(?:\s+(?:phrases?|words?))?|mnemonics?|passphrases?|iban|ccv|recovery(?:\s+(?:backup\s+)?(?:codes?|keys?|phrases?|words?))?|one[- ]time|ssn|routing|swift|bearer|api\s+keys?|bank\s+accounts?|security\s+codes?|frases?\s+semilla)\b|\bverif\w*|\bauth(?:enticat\w*|oriz\w*|\s+codes?|\s+tokens?)?\b|\b(?:(?:backup|respaldo)\s+(?:codes?|keys?|phrases?|words?|c[oó]digos?|claves?|frases?)|(?:codes?|keys?|c[oó]digos?|claves?)\s+de\s+respaldo)\b)""",
+        )
+        private val SENSITIVE_AUTOFILL_HINTS = Regex(
+            """(?i)(?:passwords?|pass\s*words?|passwort|mot[-_ ]?de[-_ ]?passe|codice|passord|one[-_ ]?time|credit\s*cards?|card\s*number|card\s*expiration|bank\s*accounts?|passcodes?|security\s*codes?|\b(?:otps?|2\s*fa|mfa|totp|pins?|cvv|cvc|csc|cartes?|iban|routing|secrets?|tokens?|claves?|c[oó]digos?|tarjetas?|cards?|contrase[nñ]as?|contrasenas?|seeds?|mnemonics?|passphrases?|api\s*keys?)\b)""",
         )
         private val EMAIL_TRIGGERS = setOf("correo", "email", "mail", "e-mail")
         private val ID_TRIGGERS = setOf("cedula", "ci", "dni", "rut", "rif", "documento")
@@ -1616,6 +2163,98 @@ internal class LearnedModel(
             return true
         }
 
+        private fun hasInvalidBackupStructure(raw: String): Boolean {
+            var inString = false
+            var escaped = false
+            var containers = 0
+            var i = 0
+            val len = raw.length
+            while (i < len) {
+                val c = raw[i]
+                if (c.isHighSurrogate()) {
+                    if (i + 1 >= len || !raw[i + 1].isLowSurrogate()) return true
+                    i += 2
+                    escaped = false
+                    continue
+                }
+                if (c.isLowSurrogate()) return true
+                if (inString) {
+                    if (escaped) {
+                        escaped = false
+                    } else if (c == '\\') {
+                        escaped = true
+                    } else if (c == '"') {
+                        inString = false
+                    }
+                } else {
+                    if (c == '"') {
+                        inString = true
+                    } else if (c == '{' || c == '[') {
+                        containers++
+                        if (containers > MAX_BACKUP_CONTAINERS) return true
+                    }
+                }
+                i++
+            }
+            return false
+        }
+
+        private fun hasControlOrBidi(s: String): Boolean =
+            EditorContextSanitizer.containsInvisibleOrControl(s)
+
+        private fun redactEventField(text: String): String {
+            if (text.isEmpty()) return ""
+            if (FULL_REDACT_FIELD_REGEX.containsMatchIn(text)) return "[REDACTED]"
+            if (!EditorContextSanitizer.containsSensitive(text)) return text
+            val redacted = EditorContextSanitizer.sanitizeBeforeCursor(
+                text,
+                maxChars = maxOf(text.length * 2, text.length + 32),
+            ).orEmpty()
+            return if (EditorContextSanitizer.containsSensitive(redacted)) "[REDACTED]" else redacted
+        }
+
+        private fun redactCorrectionEvent(event: CorrectionEvent): CorrectionEvent = event.copy(
+            from = redactEventField(event.from),
+            to = redactEventField(event.to),
+            rawAsr = redactEventField(event.rawAsr),
+            hexOutput = redactEventField(event.hexOutput),
+            userFinal = redactEventField(event.userFinal),
+        )
+
+        private fun asExactInt(raw: Any?, min: Int, max: Int): Int? {
+            val d = raw as? Double ?: return null
+            if (!d.isFinite() || d % 1.0 != 0.0 || d < min || d > max) return null
+            return d.toInt()
+        }
+
+        private fun asNonNegativeLong(raw: Any?): Long? {
+            val d = raw as? Double ?: return null
+            if (!d.isFinite() || d % 1.0 != 0.0 || d < 0.0 || d > MAX_EXACT_DOUBLE_LONG) return null
+            return d.toLong()
+        }
+
+        private fun normalizeSensitiveFieldText(raw: CharSequence): String =
+            EditorContextSanitizer.foldHomoglyphs(
+                EditorContextSanitizer.normalizeForPrompt(raw.toString())
+            )
+                .replace(SENSITIVE_SEPARATORS, " ")
+                .replace(CAMEL_LOWER_UPPER, "$1 $2")
+                .replace(CAMEL_ACRONYM_WORD, "$1 $2")
+                .replace(LETTER_DIGIT, "$1 $2")
+                .replace(DIGIT_LETTER, "$1 $2")
+
+        /** Whether autofill hints indicate a credential, payment card, bank account, or OTP field. */
+        fun hasSensitiveAutofillHints(hints: Array<String>?): Boolean {
+            if (hints.isNullOrEmpty()) return false
+            return hints.any { hint ->
+                if (hint.isBlank()) return@any false
+                val normalized = normalizeSensitiveFieldText(hint)
+                SENSITIVE_AUTOFILL_HINTS.containsMatchIn(hint) ||
+                    SENSITIVE_AUTOFILL_HINTS.containsMatchIn(normalized) ||
+                    SENSITIVE.containsMatchIn(normalized)
+            }
+        }
+
         /** Whether a field's own metadata says it receives a secret or one-time code. Used to stop
          * personal-data recording even when the app forgot to mark the field as a password. */
         fun isSensitiveEditor(info: EditorInfo?): Boolean {
@@ -1625,7 +2264,9 @@ internal class LearnedModel(
             info.label?.let(pieces::add)
             info.fieldName?.let(pieces::add)
             info.privateImeOptions?.let(pieces::add)
-            return pieces.any { SENSITIVE.containsMatchIn(it) }
+            return pieces.any { piece ->
+                SENSITIVE.containsMatchIn(normalizeSensitiveFieldText(piece))
+            }
         }
     }
 }

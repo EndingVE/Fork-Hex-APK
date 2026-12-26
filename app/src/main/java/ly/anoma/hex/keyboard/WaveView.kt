@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.view.View
+import androidx.core.graphics.withScale
 import kotlin.math.max
 
 /**
@@ -23,28 +24,31 @@ internal class WaveView(context: Context, private val look: KeyboardLook, privat
     private var glowWidth = -1f
     private var glowHeight = -1f
 
+    private fun updateGlowShader(w: Int, h: Int) {
+        if (w <= 0 || h <= 0) return
+        glowWidth = w.toFloat()
+        glowHeight = h.toFloat()
+        glow.shader = RadialGradient(
+            w / 2f, h / 2f, w * 0.5f,
+            intArrayOf(look.accent, look.accent and 0x00FFFFFF),
+            floatArrayOf(0f, 1f), Shader.TileMode.CLAMP,
+        )
+    }
+
     fun applyLook() {
         if (width > 0 && height > 0) {
-            glowWidth = width.toFloat()
-            glowHeight = height.toFloat()
-            glow.shader = RadialGradient(
-                width / 2f, height / 2f, width * 0.5f,
-                intArrayOf(look.accent, look.accent and 0x00FFFFFF),
-                floatArrayOf(0f, 1f), Shader.TileMode.CLAMP,
-            )
+            updateGlowShader(width, height)
         } else {
             glowWidth = -1f
             glowHeight = -1f
+            glow.shader = null
         }
         invalidate()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (w <= 0 || h <= 0) return
-        glowWidth = w.toFloat(); glowHeight = h.toFloat()
-        glow.shader = RadialGradient(w / 2f, h / 2f, w * 0.5f,
-            intArrayOf(look.accent, look.accent and 0x00FFFFFF), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
+        updateGlowShader(w, h)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -53,6 +57,7 @@ internal class WaveView(context: Context, private val look: KeyboardLook, privat
         if (wave <= 0.002f) return
         val n = m.bars.size
         val w = width.toFloat(); val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
         val cy = h / 2f
         val step = w / (n - 1)
         val maxH = h * 0.86f
@@ -62,11 +67,13 @@ internal class WaveView(context: Context, private val look: KeyboardLook, privat
 
         // A faint breathing glow behind the bars: it is what stays alive when the room is quiet.
         val strength = (0.05f + 0.10f * m.breath * (1f - m.smoothLevel) + 0.10f * m.smoothLevel) * shown
-        if (glowWidth != w || glowHeight != h) onSizeChanged(width, height, width, height)
+        if (glow.shader == null || glowWidth != w || glowHeight != h) {
+            updateGlowShader(width, height)
+        }
         glow.alpha = (strength * 255f).toInt().coerceIn(0, 255)
-        canvas.save(); canvas.scale(1f, h / w * 2.2f, w / 2f, cy)
-        canvas.drawCircle(w / 2f, cy, w * 0.5f, glow)
-        canvas.restore()
+        canvas.withScale(1f, h / w * 2.2f, w / 2f, cy) {
+            drawCircle(w / 2f, cy, w * 0.5f, glow)
+        }
 
         val edgeColour = if (look.shadow != 0) look.shadow else 0
         for (pass in 0..(if (edgeColour != 0) 1 else 0)) {

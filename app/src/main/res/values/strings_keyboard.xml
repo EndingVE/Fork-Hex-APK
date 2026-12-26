@@ -6,7 +6,9 @@
     <string name="keyboard_cancel_dictation">Cancel dictation</string>
     <string name="keyboard_finish_dictation">Finish dictation</string>
     <string name="keyboard_transcribing">Transcribing</string>
+    <string name="keyboard_transcribing_progress">Transcribing…</string>
     <string name="keyboard_structuring">Structuring</string>
+    <string name="keyboard_structuring_progress">Structuring…</string>
     <string name="keyboard_recording">Recording</string>
     <string name="keyboard_literal">“%1$s”</string>
     <string name="keyboard_keep">Keep %1$s</string>
@@ -105,6 +107,8 @@
     <string name="clipboard_pin">Pin</string>
     <string name="clipboard_unpin">Unpin</string>
     <string name="clipboard_delete">Delete</string>
+    <string name="clipboard_expand">Expand clip</string>
+    <string name="clipboard_collapse">Collapse clip</string>
 
     <!-- Edit pad -->
     <string name="edit_pad_select">Select</string>
@@ -113,6 +117,7 @@
     <string name="edit_pad_cut">Cut</string>
     <string name="edit_pad_paste">Paste</string>
     <string name="edit_pad_undo">Undo</string>
+    <string name="edit_pad_redo">Redo</string>
     <string name="edit_pad_home">Home</string>
     <string name="edit_pad_end">End</string>
     <string name="edit_pad_delete">Delete</string>
@@ -141,6 +146,30 @@
     <string name="ai_bar_err_rate">Rate limited</string>
     <string name="ai_bar_err_timeout">Timed out</string>
     <string name="ai_bar_err_network">No connection</string>
+
+    <!-- Wave C1 strip, post-dictation, custom prompt, and ergonomics -->
+    <plurals name="strip_undo_words">
+        <item quantity="one">Undo (%1$d word)</item>
+        <item quantity="other">Undo (%1$d words)</item>
+    </plurals>
+    <plurals name="strip_delete_slide">
+        <item quantity="one">Delete: %1$d word</item>
+        <item quantity="other">Delete: %1$d words</item>
+    </plurals>
+    <string name="strip_cursor_mode">‹ Cursor ›</string>
+    <string name="strip_reinsert_dictation">Reinsert</string>
+    <string name="strip_post_original">Original</string>
+    <string name="strip_post_formal">Formal</string>
+    <string name="strip_post_list">List</string>
+    <string name="strip_post_undo">Undo</string>
+    <string name="strip_dismiss_post_dictation">Dismiss dictation actions</string>
+    <string name="strip_word_forgotten">Forgot “%1$s”</string>
+    <string name="keyboard_dictation_near_limit">10 seconds left</string>
+    <string name="keyboard_ai_missing_key_notice">Add an OpenCode Go API key in Settings</string>
+    <string name="ai_custom_prompt_hint">Instruction for AI…</string>
+    <string name="ai_custom_prompt_empty">Type an instruction first</string>
+    <string name="ai_saved_snippet_notice">Saved as snippet ;%1$s</string>
+    <string name="ai_saved_snippet_failed">Could not save snippet</string>
 
     <!-- Hex's settings › Keyboard. -->
     <string name="settings_auto_capitalisation">Auto-capitalisation</string>

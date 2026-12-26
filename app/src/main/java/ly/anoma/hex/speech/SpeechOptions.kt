@@ -3,6 +3,7 @@ package ly.anoma.hex.speech
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.Resources
+import androidx.core.content.edit
 
 /** A keyboard layout's language: its keys, accents and typing model. Dictation languages are
  * [DictationLanguage]; a language can be dictated without a layout of its own. */
@@ -57,7 +58,9 @@ internal data class SpeechOptions(val spoken: DictationLanguage,
                                    val fieldLabel: String? = null,
                                    val aliases: Map<String, String> = emptyMap(),
                                    val learnedTerms: List<String> = emptyList(),
-                                   val styleProfile: String = "")
+                                   val styleProfile: String = "",
+                                   val bilingualDictation: Boolean = false,
+                                   val speechModelSnapshot: SpeechModel? = null)
 internal class SpeechPreferences internal constructor(
     private val prefs: SharedPreferences,
     private val typing: SharedPreferences,
@@ -71,7 +74,7 @@ internal class SpeechPreferences internal constructor(
     // Null means Automatic; never save the resolved locale over that choice.
     var language: DictationLanguage?
         get() = DictationLanguage.matching(prefs.getString("spoken", null))
-        set(value) { prefs.edit().putString("spoken", value?.code).apply() }
+        set(value) { prefs.edit { putString("spoken", value?.code) } }
     // Keyboard › Keyboard layout when chosen there (null while the layout follows dictation).
     val spoken: DictationLanguage
         get() = language ?: Resources.getSystem().configuration.locales.let { locales ->
@@ -79,7 +82,7 @@ internal class SpeechPreferences internal constructor(
         }
     var speechModel: SpeechModel?
         get() = SpeechModel.fromId(prefs.getString("speechModel", null))
-        set(value) { prefs.edit().putString("speechModel", value?.id).apply() }
+        set(value) { prefs.edit { putString("speechModel", value?.id) } }
 
     fun effectiveSpeechModel(context: Context): SpeechModel = SpeechModelRouter.defaultSelected(
         speechModel,
@@ -89,79 +92,97 @@ internal class SpeechPreferences internal constructor(
     )
     var translation: Boolean
         get() = prefs.getBoolean("translation", false)
-        set(value) { prefs.edit().putBoolean("translation", value).apply() }
+        set(value) { prefs.edit { putBoolean("translation", value) } }
     // Settings › Dictation › Lowercase: everything dictation writes, after local formatting.
     var lowercase: Boolean
         get() = prefs.getBoolean("lowercase", false)
-        set(value) { prefs.edit().putBoolean("lowercase", value).apply() }
+        set(value) { prefs.edit { putBoolean("lowercase", value) } }
     // Off, no line ends with a full stop; "?" and "!" stay.
     var endWithPeriod: Boolean
         get() = prefs.getBoolean("endWithPeriod", true)
-        set(value) { prefs.edit().putBoolean("endWithPeriod", value).apply() }
+        set(value) { prefs.edit { putBoolean("endWithPeriod", value) } }
     // Say "first, second" or "bullet" for a list (English and Spanish).
     var formatLists: Boolean
         get() = prefs.getBoolean("formatLists", true)
-        set(value) { prefs.edit().putBoolean("formatLists", value).apply() }
+        set(value) { prefs.edit { putBoolean("formatLists", value) } }
     // Say "comma" or "question mark" for the mark.
     var spokenPunctuation: Boolean
         get() = prefs.getBoolean("spokenPunctuation", true)
-        set(value) { prefs.edit().putBoolean("spokenPunctuation", value).apply() }
+        set(value) { prefs.edit { putBoolean("spokenPunctuation", value) } }
     // Custom vocabulary: names and terms spelled your way, kept even while the switch is off.
     var customVocabulary: Boolean
         get() = prefs.getBoolean("customVocabulary", false)
-        set(value) { prefs.edit().putBoolean("customVocabulary", value).apply() }
+        set(value) { prefs.edit { putBoolean("customVocabulary", value) } }
     var vocabularyTerms: List<String>
         get() = prefs.getString("vocabularyTerms", null)?.split('\n').orEmpty().filter(String::isNotEmpty)
-        set(value) { prefs.edit().putString("vocabularyTerms", VocabularySpelling.sanitize(value).joinToString("\n")).apply() }
+        set(value) { prefs.edit { putString("vocabularyTerms", VocabularySpelling.sanitize(value).joinToString("\n")) } }
     var aiRewrite: Boolean
         get() = prefs.getBoolean("aiRewrite", false)
-        set(value) { prefs.edit().putBoolean("aiRewrite", value).apply() }
+        set(value) { prefs.edit { putBoolean("aiRewrite", value) } }
     // Off by default: editor text and field metadata stay on the device unless explicitly shared.
     var aiShareEditorContext: Boolean
         get() = prefs.getBoolean("aiShareEditorContext", false)
-        set(value) { prefs.edit().putBoolean("aiShareEditorContext", value).apply() }
+        set(value) { prefs.edit { putBoolean("aiShareEditorContext", value) } }
     var aiPreset: AiPreset
         get() = AiPreset.entries.firstOrNull { it.name == prefs.getString("aiPreset", null) } ?: AiPreset.Auto
-        set(value) { prefs.edit().putString("aiPreset", value.name).apply() }
+        set(value) { prefs.edit { putString("aiPreset", value.name) } }
     var aiModel: String
         get() = prefs.getString("aiModel", null)?.trim()?.takeIf { it.isNotEmpty() } ?: AiConfig.DEFAULT_MODEL
         set(value) {
             val clean = value.replace('\n', ' ').replace('\r', ' ').trim().ifEmpty { AiConfig.DEFAULT_MODEL }
-            prefs.edit().putString("aiModel", clean).apply()
+            prefs.edit { putString("aiModel", clean) }
         }
     var aiInstructions: String
         get() = prefs.getString("aiInstructions", null).orEmpty()
-        set(value) { prefs.edit().putString("aiInstructions", value.trim().take(AiConfig.MAX_CUSTOM_INSTRUCTIONS)).apply() }
+        set(value) { prefs.edit { putString("aiInstructions", value.trim().take(AiConfig.MAX_CUSTOM_INSTRUCTIONS)) } }
     var aiCachedModels: List<String>
         get() = prefs.getString("aiCachedModels", null)?.split('\n').orEmpty().map(String::trim).filter(String::isNotEmpty)
         set(value) {
             val clean = value.map(String::trim).filter(String::isNotEmpty).distinct().joinToString("\n")
-            prefs.edit().putString("aiCachedModels", clean).apply()
+            prefs.edit { putString("aiCachedModels", clean) }
         }
     var aiKeyRevision: Long
         get() = prefs.getLong("aiKeyRevision", 0L)
-        private set(value) { prefs.edit().putLong("aiKeyRevision", value).apply() }
+        private set(value) { prefs.edit { putLong("aiKeyRevision", value) } }
     var aiConsolidation: Boolean
         get() = prefs.getBoolean("aiConsolidation", false)
-        set(value) { prefs.edit().putBoolean("aiConsolidation", value).apply() }
+        set(value) { prefs.edit { putBoolean("aiConsolidation", value) } }
     var lastConsolidatedAt: Long
         get() = prefs.getLong("lastConsolidatedAt", 0L)
-        set(value) { prefs.edit().putLong("lastConsolidatedAt", value).apply() }
+        set(value) { prefs.edit { putLong("lastConsolidatedAt", value) } }
     var lastConsolidationFailedAt: Long
         get() = prefs.getLong("lastConsolidationFailedAt", 0L)
-        set(value) { prefs.edit().putLong("lastConsolidationFailedAt", value).apply() }
+        set(value) { prefs.edit { putLong("lastConsolidationFailedAt", value) } }
     var lastConsolidatedEventTs: Long
         get() = prefs.getLong("lastConsolidatedEventTs", 0L)
-        set(value) { prefs.edit().putLong("lastConsolidatedEventTs", value).apply() }
+        set(value) { prefs.edit { putLong("lastConsolidatedEventTs", value) } }
+    var bilingualDictation: Boolean
+        get() = prefs.getBoolean("bilingualDictation", false)
+        set(value) { prefs.edit { putBoolean("bilingualDictation", value) } }
+    var vadAutoStopSec: Int
+        get() = prefs.getInt("vadAutoStopSec", 0).takeIf { it in VALID_VAD_AUTO_STOP_SECS } ?: 0
+        set(value) {
+            val clean = value.takeIf { it in VALID_VAD_AUTO_STOP_SECS } ?: 0
+            prefs.edit { putInt("vadAutoStopSec", clean) }
+        }
+    var aiPreviewMode: String
+        get() = prefs.getString("aiPreviewMode", DEFAULT_AI_PREVIEW_MODE)
+            ?.takeIf { it in VALID_AI_PREVIEW_MODES } ?: DEFAULT_AI_PREVIEW_MODE
+        set(value) {
+            val clean = value.takeIf { it in VALID_AI_PREVIEW_MODES } ?: DEFAULT_AI_PREVIEW_MODE
+            prefs.edit { putString("aiPreviewMode", clean) }
+        }
 
-    fun saveApiKey(raw: String?) {
+    fun saveApiKey(raw: String?): Boolean {
         val trimmed = raw?.trim().orEmpty()
-        keyStore.write(trimmed.ifEmpty { null })
+        val persisted = keyStore.writeChecked(trimmed.ifEmpty { null })
+        if (!persisted) return false
         if (trimmed.isEmpty() || !keyStore.hasKey()) {
-            prefs.edit().putBoolean("aiRewrite", false).putLong("aiKeyRevision", aiKeyRevision + 1L).apply()
+            prefs.edit { putBoolean("aiRewrite", false).putLong("aiKeyRevision", aiKeyRevision + 1L) }
         } else {
             aiKeyRevision += 1L
         }
+        return true
     }
 
     fun readApiKey(): String? = keyStore.read()
@@ -208,6 +229,13 @@ internal class SpeechPreferences internal constructor(
             aliases = aliases,
             learnedTerms = learnedTerms,
             styleProfile = if (cloudContextAllowed) styleProfile else "",
+            bilingualDictation = bilingualDictation,
         )
+    }
+
+    companion object {
+        internal const val DEFAULT_AI_PREVIEW_MODE = "smart"
+        internal val VALID_AI_PREVIEW_MODES = setOf("smart", "always", "direct")
+        internal val VALID_VAD_AUTO_STOP_SECS = setOf(0, 2, 3, 4)
     }
 }

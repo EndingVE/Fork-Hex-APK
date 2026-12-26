@@ -35,6 +35,16 @@ import ly.anoma.hex.speech.SpeechModel
 import ly.anoma.hex.speech.SpeechPreferences
 import ly.anoma.hex.speech.Whisper
 
+internal val VAD_AUTO_STOP_OPTIONS = listOf(0, 2, 3, 4)
+
+internal fun normalizeVadAutoStopSec(sec: Int): Int =
+    if (sec in SpeechPreferences.VALID_VAD_AUTO_STOP_SECS) sec else 0
+
+internal fun formatVadAutoStopLabel(sec: Int, offLabel: String): String {
+    val clean = normalizeVadAutoStopSec(sec)
+    return if (clean == 0) offLabel else "$clean s"
+}
+
 @Composable
 internal fun DictationPage(
     speech: SpeechPreferences,
@@ -42,6 +52,8 @@ internal fun DictationPage(
     activeModel: SpeechModel,
     modelStates: Map<SpeechModel, ModelStore.State>,
     selectedLanguage: DictationLanguage?,
+    bilingualDictation: Boolean,
+    vadAutoStopSec: Int,
     translate: Boolean,
     lowercase: Boolean,
     endWithPeriod: Boolean,
@@ -125,6 +137,28 @@ internal fun DictationPage(
         ) { speech.translation = it }
         Rule()
         Toggle(
+            stringResource(R.string.dictation_bilingual_title),
+            stringResource(R.string.dictation_bilingual_detail),
+            bilingualDictation,
+        ) { speech.bilingualDictation = it }
+        Rule()
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column {
+                Label(stringResource(R.string.dictation_vad_title), weight = FontWeight.Medium)
+                Label(stringResource(R.string.dictation_vad_detail), size = 13, muted = true)
+            }
+            val offLabel = stringResource(R.string.dictation_vad_off)
+            PillSelectorRow(
+                options = VAD_AUTO_STOP_OPTIONS,
+                selected = normalizeVadAutoStopSec(vadAutoStopSec),
+                labelOf = { sec ->
+                    if (sec == 0) offLabel else stringResource(R.string.dictation_vad_seconds, sec)
+                },
+                onSelect = { speech.vadAutoStopSec = it },
+            )
+        }
+        Rule()
+        Toggle(
             stringResource(R.string.dictation_vocabulary),
             stringResource(R.string.dictation_vocabulary_detail),
             customVocabulary,
@@ -192,7 +226,7 @@ internal fun DictationModelsPage(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Label(candidate.label, weight = FontWeight.Medium, mod = Modifier.weight(1f))
+                    Label(candidate.label, modifier = Modifier.weight(1f), weight = FontWeight.Medium)
                     if (isActive) {
                         Box(
                             Modifier.clip(RoundedCornerShape(50)).background(ink)

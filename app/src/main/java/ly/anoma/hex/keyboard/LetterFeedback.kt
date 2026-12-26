@@ -45,6 +45,25 @@ internal class LetterFeedback(private val host: ViewGroup, private val look: Key
     private val rowHeight get() = (dp(36) * glyph).roundToInt()
     val choosing get() = holding
     fun selected() = rows.getOrNull(row)?.getOrNull(index)
+    fun applyLook() {
+        scrim.setBackgroundColor(look.scrim)
+        singlePanel?.let { bar ->
+            bar.background = face(look.panel, 10, true)
+            singleLabel?.apply {
+                setTextColor(look.panelInk)
+                useInter(if (look.flat) 400 else 500)
+            }
+            bar.invalidate()
+        }
+        panel?.let { bar ->
+            if (bar !== singlePanel) {
+                bar.background = face(look.panel, 10, true)
+                highlight()
+                bar.invalidate()
+            }
+        }
+        scrim.invalidate()
+    }
     fun clear() {
         panel?.let { host.overlay.remove(it) }; panel = null; rows = emptyList(); holding = false
         if (dimmed) { host.overlay.remove(scrim); dimmed = false }
@@ -135,7 +154,7 @@ internal class LetterFeedback(private val host: ViewGroup, private val look: Key
             val lower = c.lowercaseChar()
             val raw = when (language) {
                 "es" -> when (lower) {
-                    'a' -> "aáàäâãåąæāª"; 'e' -> "eéèëêęėē"; 'i' -> "iíïìîįī"; 'o' -> "oóòöôõøœōº"; 'u' -> "uúüùûū"; else -> accents[lower]
+                    'a' -> "aáàäâãåąæāª"; 'e' -> "eéèëêęėē"; 'i' -> "iíïìîįī"; 'o' -> "oóòöôõøœōº"; 'u' -> "uúüùûū"; 'n' -> "nńñ"; else -> accents[lower]
                 }
                 "nb" -> when (lower) {
                     'a' -> "aàáâäãā"; 'o' -> "oôöòóœōõ"; 'æ' -> "æä"; 'ø' -> "øö"; else -> accents[lower]
@@ -177,6 +196,17 @@ internal class LetterFeedback(private val host: ViewGroup, private val look: Key
          * first), with the comma under the finger. */
         val periodHolds = listOf(listOf("(", ")", "#", "!", ",", "?"), listOf("-", ":", "@", "'", "/", ";"),
             listOf("·", "_", "&", "%", "\"", "+"))
+        /** Spanish adds inverted ¿ and ¡ on the first row while keeping the comma at [PERIOD_DEFAULT]. */
+        val spanishPeriodHolds = listOf(listOf("(", ")", "¡", "!", ",", "?", "¿"), listOf("-", ":", "@", "'", "/", ";"),
+            listOf("·", "_", "&", "%", "\"", "+", "#"))
+        /** Domain suffixes offered on long-pressing period in URL and email fields. */
+        val urlEmailPeriodHolds = listOf(listOf(".com", ".es", ".org", ".net", ".io"))
         const val PERIOD_DEFAULT = 4
+
+        fun periodHoldsFor(language: String, fieldKind: FieldKind = FieldKind.Text): List<List<String>> = when {
+            fieldKind == FieldKind.Url || fieldKind == FieldKind.Email -> urlEmailPeriodHolds
+            language == "es" -> spanishPeriodHolds
+            else -> periodHolds
+        }
     }
 }

@@ -32,7 +32,8 @@ internal class DeleteSlide(private val target: KeyboardTextTarget, private val c
         val next = count.coerceIn(0, lengths.size)
         if (next == words) return
         words = next
-        target.setSelection(if (next == 0) cursor else cursor - lengths[next - 1], cursor)
+        val start = if (next == 0) cursor.coerceAtLeast(0) else (cursor - lengths[next - 1]).coerceAtLeast(0)
+        target.setSelection(start, cursor.coerceAtLeast(0))
     }
 
     companion object {
@@ -57,6 +58,7 @@ internal class DeleteSlide(private val target: KeyboardTextTarget, private val c
         private fun extend(cp: Int): Boolean {
             val type = Character.getType(cp)
             return cp in 0x1F3FB..0x1F3FF || cp in 0xFE00..0xFE0F || cp in 0xE0100..0xE01EF ||
+                cp in 0xE0020..0xE007F ||
                 type == Character.NON_SPACING_MARK.toInt() || type == Character.ENCLOSING_MARK.toInt() ||
                 type == Character.COMBINING_SPACING_MARK.toInt()
         }

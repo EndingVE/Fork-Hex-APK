@@ -15,7 +15,6 @@
     <string name="common_done">Hecho</string>
     <string name="common_add">Agregar</string>
     <string name="common_on">Activado</string>
-    <string name="common_off">Desactivado</string>
     <string name="common_automatic">Automático</string>
     <string name="common_selected">Seleccionado</string>
     <string name="common_custom">Personalizado</string>
@@ -73,8 +72,11 @@
     <string name="page_licences">Licencias de código abierto</string>
 
     <!-- Ajustes: Inicio -->
-    <string name="home_setup_pending_one">Terminar configuración · %1$d paso</string>
-    <string name="home_setup_pending_other">Terminar configuración · %1$d pasos</string>
+    <plurals name="home_setup_pending">
+        <item quantity="one">Terminar configuración · %1$d paso</item>
+        <item quantity="many">Terminar configuración · %1$d pasos</item>
+        <item quantity="other">Terminar configuración · %1$d pasos</item>
+    </plurals>
     <string name="home_dictate">Dictar</string>
     <string name="home_transcribing">Transcribiendo…</string>
     <string name="home_structuring">Estructurando…</string>
@@ -138,13 +140,18 @@
     <string name="ai_preset_prompt_label">Prompt IA</string>
     <string name="ai_preset_prompt_summary">Objetivos, viñetas y detalles claros para IA</string>
     <string name="ai_custom_instructions_title">Instrucciones personalizadas (opcional)</string>
-    <string name="ai_custom_instructions_detail">Máximo %1$d caracteres</string>
+    <plurals name="ai_custom_instructions_detail">
+        <item quantity="one">Máximo %1$d carácter</item>
+        <item quantity="many">Máximo %1$d caracteres</item>
+        <item quantity="other">Máximo %1$d caracteres</item>
+    </plurals>
     <string name="ai_custom_instructions_hint">ej. español conciso, tono directo</string>
     <string name="ai_api_key_title">API key de OpenCode Go</string>
     <string name="ai_api_key_saved">Guardada cifrada (%1$s)</string>
     <string name="ai_api_key_empty">Almacenada cifrada en este dispositivo</string>
     <string name="ai_api_key_hint_replace">Introduce una nueva API key para reemplazar</string>
     <string name="ai_api_key_hint_paste">Pega tu API key…</string>
+    <string name="ai_api_key_save_failed">No se pudo guardar la API key en este dispositivo. Inténtalo de nuevo.</string>
     <string name="ai_model_title">Modelo</string>
     <string name="ai_model_detail">OpenCode Go (/chat/completions)</string>
     <string name="ai_custom_model_hint">ID de modelo personalizado…</string>
@@ -175,7 +182,17 @@
     <string name="keyboard_quick_data_preset_email">Correo</string>
     <string name="keyboard_quick_data_preset_account">Cuenta</string>
     <string name="keyboard_quick_data_preset_phone">Teléfono</string>
-    <string name="keyboard_learning_summary_counts">%1$d reglas · %2$d pendientes</string>
+    <plurals name="keyboard_learning_rules_count">
+        <item quantity="one">%1$d regla</item>
+        <item quantity="many">%1$d reglas</item>
+        <item quantity="other">%1$d reglas</item>
+    </plurals>
+    <plurals name="keyboard_learning_pending_count">
+        <item quantity="one">%1$d pendiente</item>
+        <item quantity="many">%1$d pendientes</item>
+        <item quantity="other">%1$d pendientes</item>
+    </plurals>
+    <string name="keyboard_learning_summary_pair">%1$s · %2$s</string>
     <string name="keyboard_learning_summary_default">Reglas y estilo en el dispositivo</string>
     <string name="keyboard_gif_search_title">Búsqueda de GIF (KLIPY / GIPHY)</string>
     <string name="keyboard_gif_search_summary">KLIPY: %1$s · GIPHY: %2$s</string>
@@ -204,6 +221,40 @@
     <string name="theme_key_style_title">Estilo de teclas</string>
     <string name="theme_key_style_default">Predeterminado · %1$s</string>
     <string name="theme_key_style_custom">Personalizado · %1$s</string>
+    <string name="theme_key_style_flat">Plano</string>
+    <string name="theme_key_style_keycap">Teclas</string>
+    <string name="theme_key_style_glass">Cristal</string>
+    <string name="theme_key_style_pill">Píldora</string>
+    <string name="theme_name_oled">Negro OLED</string>
+    <string name="theme_name_transparent">Transparente</string>
+    <string name="theme_name_white">Blanco</string>
+    <string name="theme_name_classic">Clásico</string>
+    <string name="theme_name_material_you">Material You</string>
+    <string name="theme_name_frosted_glass">Cristal esmerilado</string>
+    <string name="theme_name_carbon">Grafito carbón</string>
+    <string name="theme_name_nord">Nord medianoche</string>
+    <string name="theme_name_warm_paper">Papel cálido</string>
+    <string name="theme_name_forest">Bosque esmeralda</string>
+    <string name="theme_name_sunset">Atardecer terracota</string>
+    <string name="theme_sv_picker_desc">Selector de saturación y brillo</string>
+    <string name="theme_sv_picker_state">Saturación %1$d%%, brillo %2$d%%, %3$s</string>
+    <string name="theme_hue_slider_desc">Matiz</string>
+    <plurals name="theme_hue_slider_state">
+        <item quantity="one">%1$d grado</item>
+        <item quantity="many">%1$d grados</item>
+        <item quantity="other">%1$d grados</item>
+    </plurals>
+    <string name="theme_swatch_white">Blanco</string>
+    <string name="theme_swatch_gray">Gris</string>
+    <string name="theme_swatch_charcoal">Carbón</string>
+    <string name="theme_swatch_black">Negro</string>
+    <string name="theme_swatch_red">Rojo</string>
+    <string name="theme_swatch_orange">Naranja</string>
+    <string name="theme_swatch_green">Verde</string>
+    <string name="theme_swatch_sky">Azul cielo</string>
+    <string name="theme_swatch_lavender">Lavanda</string>
+    <string name="theme_swatch_pink">Rosa</string>
+    <string name="theme_swatch_desc">%1$s (%2$s)</string>
     <string name="theme_blur_title">Desenfoque de fondo</string>
     <string name="theme_blur_detail">Intensidad del efecto esmerilado en superficies translúcidas</string>
     <string name="theme_high_contrast_title">Alto contraste</string>
@@ -223,8 +274,11 @@
     <string name="learning_consolidation_detail_missing_key">Guarda primero una API key de OpenCode Go en Dictado › Estructuración IA</string>
     <string name="learning_consolidate_now">Consolidar ahora</string>
     <string name="learning_consolidating">Consolidando…</string>
-    <string name="learning_consolidated_one">1 regla consolidada</string>
-    <string name="learning_consolidated_other">%1$d reglas consolidadas</string>
+    <plurals name="learning_consolidated">
+        <item quantity="one">%1$d regla consolidada</item>
+        <item quantity="many">%1$d reglas consolidadas</item>
+        <item quantity="other">%1$d reglas consolidadas</item>
+    </plurals>
     <string name="learning_style_title">Perfil de estilo</string>
     <string name="learning_style_detail">Aplicado al estructurar dictados con IA (máx. 320 caracteres)</string>
     <string name="learning_style_hint">ej. Español conciso, saludos en minúsculas, sin exclamaciones…</string>

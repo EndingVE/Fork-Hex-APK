@@ -1,16 +1,20 @@
 package ly.anoma.hex.media
 
+import android.content.SharedPreferences
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.URL
 import java.net.URLDecoder
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -326,12 +330,378 @@ class GifProviderTest {
         assertTrue(GifPreferences.KEY_KLIPY !in backing)
     }
 
+    @Test fun gifPreferencesSaveCustomKeysReturnsWriteCheckedOutcome() {
+        val backing = mutableMapOf<String, String>()
+        var shouldSucceed = false
+        val fakeStore = object : GifSecretStore {
+            override fun read(key: String): String? = backing[key]
+            override fun write(key: String, value: String?) {
+                writeChecked(key, value)
+            }
+            override fun writeChecked(key: String, value: String?): Boolean {
+                if (!shouldSucceed) return false
+                if (value == null) backing.remove(key) else backing[key] = value
+                return true
+            }
+        }
+        val prefs = GifPreferences(fakeStore)
+
+        assertFalse(prefs.saveCustomKlipyKey("  klipy-secret  "))
+        assertFalse(prefs.saveCustomGiphyKey("  giphy-secret  "))
+        assertNull(backing[GifPreferences.KEY_KLIPY])
+        assertNull(backing[GifPreferences.KEY_GIPHY])
+
+        shouldSucceed = true
+        assertTrue(prefs.saveCustomKlipyKey("  klipy-secret  "))
+        assertTrue(prefs.saveCustomGiphyKey("  giphy-secret  "))
+        assertEquals("klipy-secret", backing[GifPreferences.KEY_KLIPY])
+        assertEquals("giphy-secret", backing[GifPreferences.KEY_GIPHY])
+
+        shouldSucceed = false
+        assertFalse(prefs.saveCustomKlipyKey(null))
+        assertFalse(prefs.saveCustomGiphyKey("   "))
+        assertEquals("klipy-secret", backing[GifPreferences.KEY_KLIPY])
+        assertEquals("giphy-secret", backing[GifPreferences.KEY_GIPHY])
+
+        shouldSucceed = true
+        assertTrue(prefs.saveCustomKlipyKey(null))
+        assertTrue(prefs.saveCustomGiphyKey("   "))
+        assertNull(backing[GifPreferences.KEY_KLIPY])
+        assertNull(backing[GifPreferences.KEY_GIPHY])
+    }
+
     @Test fun gifDownloadAllowsLoopbackOnlyInTestsAndEnforcesSizeLimit() {
         LoopbackServer { 200 to "GIF89a" }.use { server ->
             val url = server.baseUrl + "/media.gif"
             assertNull(GifCache.downloadBytes(url, allowLoopbackHttp = false))
             assertArrayEquals("GIF89a".toByteArray(Charsets.UTF_8), GifCache.downloadBytes(url, allowLoopbackHttp = true))
             assertNull(GifCache.downloadBytes(url, allowLoopbackHttp = true, maxBytes = 3))
+        }
+    }
+
+    @Test fun shareUrlValidatorAndProvidersRejectUntrustedShareUrls() {
+        val giphyHosts = setOf("giphy.com")
+        assertTrue(GifUrlValidator.isTrustedShareUrl("https://giphy.com/gifs/abc", giphyHosts))
+        assertTrue(GifUrlValidator.isTrustedShareUrl("https://media0.giphy.com/a.gif", giphyHosts))
+        assertTrue(GifUrlValidator.isTrustedShareUrl("https://giphy.com:443/gifs/abc", giphyHosts))
+        assertFalse(GifUrlValidator.isTrustedShareUrl("http://giphy.com/gifs/abc", giphyHosts))
+        assertFalse(GifUrlValidator.isTrustedShareUrl("https://user@giphy.com/gifs/abc", giphyHosts))
+        assertFalse(GifUrlValidator.isTrustedShareUrl("https://giphy.com:8443/gifs/abc", giphyHosts))
+        assertFalse(GifUrlValidator.isTrustedShareUrl("https://evilgiphy.com/gifs/abc", giphyHosts))
+        assertFalse(GifUrlValidator.isTrustedShareUrl("https://evil.com/phish", giphyHosts))
+
+        assertEquals(
+            "https://media0.giphy.com/original.gif",
+            GifUrlValidator.validatedShareUrl("https://evil.com/phish", "https://media0.giphy.com/original.gif", giphyHosts),
+        )
+        assertEquals(
+            "",
+            GifUrlValidator.validatedShareUrl("https://evil.com/phish", "https://evil-cdn.example/a.gif", giphyHosts),
+        )
+
+        val evilGiphyBody = """
+            {
+              "data": [{
+                "id": "x1",
+                "title": "Evil",
+                "url": "https://evil.example/steal",
+                "images": {
+                  "original": {"url": "https://media1.giphy.com/ok.gif", "width": "10", "height": "10", "size": "100"}
+                }
+              }]
+            }
+        """.trimIndent()
+        val evilKlipyBody = """
+            {
+              "result": true,
+              "data": [{
+                "id": "k1",
+                "slug": "bad-link",
+                "itemurl": "https://phish.example/steal",
+                "file": {
+                  "hd": {"gif": {"url": "https://static.klipy.com/ok.gif", "width": 10, "height": 10, "size": 100}}
+                }
+              }]
+            }
+        """.trimIndent()
+        LoopbackServer { path ->
+            if (path.startsWith("/v1/gifs/")) 200 to evilGiphyBody else 200 to evilKlipyBody
+        }.use { server ->
+            val giphy = GiphyGifProvider({ "k" }, server.baseUrl, allowLoopbackHttp = true)
+            assertEquals("https://media1.giphy.com/ok.gif", giphy.trending()!!.items.single().shareUrl)
+            val klipy = KlipyGifProvider({ "k" }, server.baseUrl, allowLoopbackHttp = true)
+            assertEquals("https://static.klipy.com/ok.gif", klipy.trending()!!.items.single().shareUrl)
+        }
+    }
+
+    @Test fun gifPreferencesPresenceAndFingerprintAvoidDecryptingKeys() {
+        val raw = mutableMapOf<String, String>()
+        val noDecryptStore = object : GifSecretStore {
+            override fun read(key: String): String? = throw AssertionError("UI checks must not decrypt keys")
+            override fun write(key: String, value: String?) {
+                if (value == null) raw.remove(key) else raw[key] = value
+            }
+            override fun hasKey(key: String): Boolean = !raw[key].isNullOrEmpty()
+            override fun rawToken(key: String): String? = raw[key]
+        }
+        val prefs = GifPreferences(noDecryptStore)
+        assertFalse(prefs.hasCustomKlipyKey())
+        assertFalse(prefs.hasCustomGiphyKey())
+        val emptyFp = prefs.customKeyFingerprint()
+        assertTrue(emptyFp.length == 64)
+
+        prefs.customKlipyKey = "enc-klipy-1"
+        assertTrue(prefs.hasCustomKlipyKey())
+        assertFalse(prefs.hasCustomGiphyKey())
+        val withKlipyFp = prefs.customKeyFingerprint()
+        assertNotEquals(emptyFp, withKlipyFp)
+
+        prefs.customGiphyKey = "enc-giphy-1"
+        assertTrue(prefs.hasCustomGiphyKey())
+        assertNotEquals(withKlipyFp, prefs.customKeyFingerprint())
+    }
+
+    @Test fun urlValidatorsRejectParserDifferentialHostVectorsAndAllowValidQueries() {
+        val giphyHosts = setOf("giphy.com")
+        val maliciousUrls = listOf(
+            "https://evil.com%2f.giphy.com/gifs/a",
+            "https://evil.com%5c.giphy.com/gifs/a",
+            "https://evil.com%40.giphy.com/gifs/a",
+            "https://evil.com%3f.giphy.com/gifs/a",
+            "https://evil.com%23.giphy.com/gifs/a",
+            "https://evil.com%00.giphy.com/gifs/a",
+            "https://evil.com;a=.giphy.com/gifs/a",
+            "https://evil.com\u202e.giphy.com/gifs/a",
+            "https://evil.com\u00a0.giphy.com/gifs/a",
+            "https://.giphy.com/gifs/a",
+            "https://foo..giphy.com/gifs/a",
+            "https://evil.com\\.giphy.com/gifs/a",
+            "https://evil.com\\@giphy.com/gifs/a",
+            "https://giphy.com\r\nX-Test: 1/gifs/a",
+        )
+        for (bad in maliciousUrls) {
+            assertFalse("Expected isTrustedShareUrl to reject $bad", GifUrlValidator.isTrustedShareUrl(bad, giphyHosts))
+            val parsed = runCatching { URL(bad) }.getOrNull()
+            assertTrue(
+                "Expected URL to be unparseable or rejected by allowedMediaUrl: $bad",
+                parsed == null || !GifCache.allowedMediaUrl(parsed, allowLoopbackHttp = false, rawUrl = bad),
+            )
+        }
+
+        val controlPathQueryVectors = listOf(
+            "https://giphy.com/gifs/a\r\nX-Test: 1" to false,
+            "https://giphy.com/gifs/\u0000a" to false,
+            "https://giphy.com/gifs/\u001fa" to false,
+            "https://giphy.com/gifs/\u007fa" to false,
+            "https://giphy.com/?x=1\r\nInjected: yes" to false,
+            "http://127.0.0.1:8080/a\r\nX:1" to true,
+        )
+        for ((bad, allowLoopback) in controlPathQueryVectors) {
+            if (!allowLoopback) {
+                assertFalse("Expected isTrustedShareUrl to reject $bad", GifUrlValidator.isTrustedShareUrl(bad, giphyHosts))
+            }
+            assertFalse(
+                "Expected allowedMediaUrl(rawUrl) to reject $bad",
+                GifCache.allowedMediaUrl(URL(bad), allowLoopbackHttp = allowLoopback, rawUrl = bad),
+            )
+            assertFalse(
+                "Expected allowedMediaUrl(rawUrl=null) to reject $bad",
+                GifCache.allowedMediaUrl(URL(bad), allowLoopbackHttp = allowLoopback),
+            )
+        }
+
+        val edgeWhitespaceAndControlVectors = listOf(
+            "\u0000https://giphy.com/a",
+            " https://giphy.com/gifs/a",
+            "https://giphy.com/gifs/a ",
+        )
+        for (bad in edgeWhitespaceAndControlVectors) {
+            assertFalse("Expected isTrustedShareUrl to reject $bad", GifUrlValidator.isTrustedShareUrl(bad, giphyHosts))
+            assertFalse(
+                "Expected allowedMediaUrl(rawUrl) to reject $bad",
+                GifCache.allowedMediaUrl(URL(bad), allowLoopbackHttp = false, rawUrl = bad),
+            )
+        }
+
+        val validWithPort = "https://giphy.com:443/gifs/abc"
+        val validWithPipeQuery = "https://media0.giphy.com/media/abc/giphy.gif?cid=1|2&rid=test"
+        val validLoopback = "http://127.0.0.1:8080/a.gif"
+        assertTrue(GifUrlValidator.isTrustedShareUrl(validWithPort, giphyHosts))
+        assertTrue(GifUrlValidator.isTrustedShareUrl(validWithPipeQuery, giphyHosts))
+        assertTrue(GifCache.allowedMediaUrl(URL(validWithPort), allowLoopbackHttp = false))
+        assertTrue(GifCache.allowedMediaUrl(URL(validWithPipeQuery), allowLoopbackHttp = false))
+        assertTrue(GifCache.allowedMediaUrl(URL(validLoopback), allowLoopbackHttp = true))
+        assertTrue(GifCache.allowedMediaUrl(URL(validLoopback), allowLoopbackHttp = true, rawUrl = validLoopback))
+    }
+
+    private class InMemorySharedPreferences : SharedPreferences {
+        private val data = LinkedHashMap<String, Any?>()
+        var commitSucceeds: Boolean = true
+
+        override fun getAll(): MutableMap<String, *> = LinkedHashMap(data)
+        override fun getString(key: String, defValue: String?): String? = data[key] as? String ?: defValue
+        @Suppress("UNCHECKED_CAST")
+        override fun getStringSet(key: String, defValues: MutableSet<String>?): MutableSet<String>? =
+            (data[key] as? Set<String>)?.toMutableSet() ?: defValues
+        override fun getInt(key: String, defValue: Int): Int = data[key] as? Int ?: defValue
+        override fun getLong(key: String, defValue: Long): Long = data[key] as? Long ?: defValue
+        override fun getFloat(key: String, defValue: Float): Float = data[key] as? Float ?: defValue
+        override fun getBoolean(key: String, defValue: Boolean): Boolean = data[key] as? Boolean ?: defValue
+        override fun contains(key: String): Boolean = data.containsKey(key)
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            private val pending = LinkedHashMap<String, Any?>()
+            private var clearAll = false
+            override fun putString(key: String, value: String?) = apply { pending[key] = value }
+            override fun putStringSet(key: String, values: MutableSet<String>?) = apply { pending[key] = values?.toSet() }
+            override fun putInt(key: String, value: Int) = apply { pending[key] = value }
+            override fun putLong(key: String, value: Long) = apply { pending[key] = value }
+            override fun putFloat(key: String, value: Float) = apply { pending[key] = value }
+            override fun putBoolean(key: String, value: Boolean) = apply { pending[key] = value }
+            override fun remove(key: String) = apply { pending[key] = null }
+            override fun clear() = apply { clearAll = true }
+            override fun commit(): Boolean {
+                if (!commitSucceeds) return false
+                apply()
+                return true
+            }
+            override fun apply() {
+                if (clearAll) data.clear()
+                for ((k, v) in pending) if (v == null) data.remove(k) else data[k] = v
+            }
+        }
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+    }
+
+    @Test fun androidGifSecretStoreWriteCheckedPersistsCachesAndReadZeroFillsBuffer() {
+        val prefs = InMemorySharedPreferences()
+        var lastDecryptedBuffer: ByteArray? = null
+        var decryptCalls = 0
+        val store = AndroidGifSecretStore(
+            prefs = prefs,
+            encryptCiphertext = { plain, regenerate ->
+                assertFalse(regenerate)
+                "enc:${plain.toString(Charsets.UTF_8)}"
+            },
+            decryptCiphertext = { encoded ->
+                decryptCalls++
+                encoded.removePrefix("enc:").toByteArray(Charsets.UTF_8).also { lastDecryptedBuffer = it }
+            },
+        )
+        AndroidGifSecretStore.invalidateCachedPlaintext()
+        try {
+            assertTrue(store.writeChecked(GifPreferences.KEY_KLIPY, "  my-secret-token  "))
+            assertEquals("enc:my-secret-token", prefs.getString("${GifPreferences.KEY_KLIPY}_enc", null))
+            assertNull(prefs.getString(GifPreferences.KEY_KLIPY, null))
+
+            // Cached plaintext returned without invoking decryptCiphertext
+            assertEquals("my-secret-token", store.read(GifPreferences.KEY_KLIPY))
+            assertEquals(0, decryptCalls)
+
+            // After invalidating cache, read() decrypts and zero-fills the returned ByteArray
+            AndroidGifSecretStore.invalidateCachedPlaintext()
+            assertEquals("my-secret-token", store.read(GifPreferences.KEY_KLIPY))
+            assertEquals(1, decryptCalls)
+            val buf = lastDecryptedBuffer
+            assertNotNull(buf)
+            assertTrue("Decrypted ByteArray must be zero-filled", buf!!.all { it == 0.toByte() })
+        } finally {
+            AndroidGifSecretStore.invalidateCachedPlaintext()
+        }
+    }
+
+    @Test fun androidGifSecretStoreWriteCheckedFailedCommitDoesNotCacheOrOverwrite() {
+        val prefs = InMemorySharedPreferences()
+        var decryptCalls = 0
+        val store = AndroidGifSecretStore(
+            prefs = prefs,
+            encryptCiphertext = { plain, _ -> "enc:${plain.toString(Charsets.UTF_8)}" },
+            decryptCiphertext = { encoded ->
+                decryptCalls++
+                encoded.removePrefix("enc:").toByteArray(Charsets.UTF_8)
+            },
+        )
+        AndroidGifSecretStore.invalidateCachedPlaintext()
+        try {
+            assertTrue(store.writeChecked(GifPreferences.KEY_KLIPY, "old-secret"))
+            assertEquals("enc:old-secret", prefs.getString("${GifPreferences.KEY_KLIPY}_enc", null))
+
+            prefs.commitSucceeds = false
+            assertFalse(store.writeChecked(GifPreferences.KEY_KLIPY, "new-secret"))
+            assertEquals("enc:old-secret", prefs.getString("${GifPreferences.KEY_KLIPY}_enc", null))
+            assertEquals("old-secret", store.read(GifPreferences.KEY_KLIPY))
+            assertEquals(1, decryptCalls)
+        } finally {
+            AndroidGifSecretStore.invalidateCachedPlaintext()
+        }
+    }
+
+    @Test fun androidGifSecretStoreInvalidatedRetriesOnceTransientPreservesCiphertext() {
+        val prefs = InMemorySharedPreferences()
+        val regenerateFlags = mutableListOf<Boolean>()
+        var mode = "ok"
+        val store = AndroidGifSecretStore(
+            prefs = prefs,
+            encryptCiphertext = { plain, regenerate ->
+                regenerateFlags += regenerate
+                when {
+                    mode == "invalidated" && !regenerate -> throw IllegalStateException("key_invalidated")
+                    mode == "transient" -> throw RuntimeException("keystore busy")
+                    else -> "enc:${plain.toString(Charsets.UTF_8)}"
+                }
+            },
+            decryptCiphertext = { encoded -> encoded.removePrefix("enc:").toByteArray(Charsets.UTF_8) },
+            isKeyInvalidated = { it is IllegalStateException && it.message == "key_invalidated" },
+        )
+        AndroidGifSecretStore.invalidateCachedPlaintext()
+        try {
+            mode = "invalidated"
+            assertTrue(store.writeChecked(GifPreferences.KEY_KLIPY, "fresh-secret"))
+            assertEquals(listOf(false, true), regenerateFlags)
+            assertEquals("enc:fresh-secret", prefs.getString("${GifPreferences.KEY_KLIPY}_enc", null))
+
+            regenerateFlags.clear()
+            mode = "transient"
+            assertFalse(store.writeChecked(GifPreferences.KEY_KLIPY, "must-not-save"))
+            assertEquals(listOf(false), regenerateFlags)
+            assertEquals("enc:fresh-secret", prefs.getString("${GifPreferences.KEY_KLIPY}_enc", null))
+            assertNull(prefs.getString(GifPreferences.KEY_KLIPY, null))
+        } finally {
+            AndroidGifSecretStore.invalidateCachedPlaintext()
+        }
+    }
+
+    @Test fun androidGifSecretStoreLegacyMigrationPersistsOrPreservesOnTransientFailure() {
+        val prefs = InMemorySharedPreferences()
+        var failEncrypt = false
+        val store = AndroidGifSecretStore(
+            prefs = prefs,
+            encryptCiphertext = { plain, _ ->
+                if (failEncrypt) throw RuntimeException("transient keystore error")
+                "enc:${plain.toString(Charsets.UTF_8)}"
+            },
+            decryptCiphertext = { encoded -> encoded.removePrefix("enc:").toByteArray(Charsets.UTF_8) },
+        )
+        AndroidGifSecretStore.invalidateCachedPlaintext()
+        try {
+            // Transient failure when encKey(key) already exists (F-01 regression):
+            // leave legacy key intact, preserve existing ciphertext, return null.
+            prefs.edit()
+                .putString(GifPreferences.KEY_KLIPY, "  legacy-secret  ")
+                .putString("${GifPreferences.KEY_KLIPY}_enc", "enc:existing-secret")
+                .commit()
+            failEncrypt = true
+            assertNull(store.read(GifPreferences.KEY_KLIPY))
+            assertEquals("  legacy-secret  ", prefs.getString(GifPreferences.KEY_KLIPY, null))
+            assertEquals("enc:existing-secret", prefs.getString("${GifPreferences.KEY_KLIPY}_enc", null))
+
+            // On success, removes legacy key, stores encKey(key), and returns trimmed clean value.
+            failEncrypt = false
+            assertEquals("legacy-secret", store.read(GifPreferences.KEY_KLIPY))
+            assertNull(prefs.getString(GifPreferences.KEY_KLIPY, null))
+            assertEquals("enc:legacy-secret", prefs.getString("${GifPreferences.KEY_KLIPY}_enc", null))
+        } finally {
+            AndroidGifSecretStore.invalidateCachedPlaintext()
         }
     }
 }

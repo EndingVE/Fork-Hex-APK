@@ -6,15 +6,24 @@ internal object WhisperPromptBuilder {
     private const val MAX_VOCABULARY_CHARS = 280
     private const val MAX_CONTEXT_CHARS = 120
     private const val SPANISH_SEED = "Español con tildes y signos ¿? ¡!."
+    private const val BILINGUAL_SEED = "Español con tildes ¿? ¡! and English technical terms."
 
     fun build(options: SpeechOptions): String? {
         val parts = ArrayList<String>(3)
-        if (!options.translate && options.spoken == DictationLanguage.Spanish) parts += SPANISH_SEED
+        if (!options.translate && options.editorContext != AiEditorContext.SingleLine) {
+            when {
+                options.bilingualDictation -> parts += BILINGUAL_SEED
+                options.spoken == DictationLanguage.Spanish -> parts += SPANISH_SEED
+            }
+        }
 
         val vocabulary = boundedVocabulary(options.vocabulary, options.learnedTerms)
         if (vocabulary.isNotEmpty()) parts += "Términos: $vocabulary"
 
-        val context = options.localBeforeCursor?.let { EditorContextSanitizer.tailAtWordBoundary(it, MAX_CONTEXT_CHARS) }.orEmpty()
+        val context = options.localBeforeCursor
+            ?.let { EditorContextSanitizer.sanitizeBeforeCursor(it) }
+            ?.let { EditorContextSanitizer.tailAtWordBoundary(it, MAX_CONTEXT_CHARS) }
+            .orEmpty()
         if (context.isNotBlank()) parts += context
 
         return parts.joinToString(" ")

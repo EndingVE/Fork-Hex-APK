@@ -6,10 +6,10 @@ import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.widget.ImageView
@@ -18,6 +18,7 @@ import android.widget.TextView
 import ly.anoma.hex.R
 import ly.anoma.hex.keyboard.KeyboardLook
 import ly.anoma.hex.useInter
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
@@ -38,8 +39,12 @@ internal class EditPadView(
         fun onCopy()
         fun onPaste()
         fun onHome()
+        fun onHome(selecting: Boolean) = onHome()
         fun onEnd()
+        fun onEnd(selecting: Boolean) = onEnd()
         fun onUndo()
+        fun onRedo() {}
+        fun onPadFeedback() {}
         fun onBackspace()
         fun onClose()
     }
@@ -67,18 +72,21 @@ internal class EditPadView(
     private lateinit var cutBtn: TextView
     private lateinit var pasteBtn: TextView
     private lateinit var undoBtn: TextView
+    private lateinit var redoBtn: TextView
     private lateinit var homeBtn: TextView
     private lateinit var endBtn: TextView
     private lateinit var backspaceBtn: ImageView
     private lateinit var abcBtn: TextView
 
     private val actionButtons = ArrayList<TextView>()
+    private var cachedSelectActiveBg: GradientDrawable? = null
+    private var cachedSelectIdleBg: StateListDrawable? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var backspaceRepeating = false
     private val backspaceRepeatRunnable = object : Runnable {
         override fun run() {
             if (!backspaceRepeating) return
-            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            listener.onPadFeedback()
             listener.onBackspace()
             mainHandler.postDelayed(this, BACKSPACE_REPEAT_MS)
         }
@@ -111,7 +119,14 @@ internal class EditPadView(
             copyBtn = makeButton(context.getString(R.string.edit_pad_copy)) { listener.onCopy() }
             cutBtn = makeButton(context.getString(R.string.edit_pad_cut)) { listener.onCut() }
             pasteBtn = makeButton(context.getString(R.string.edit_pad_paste)) { listener.onPaste() }
-            undoBtn = makeButton(context.getString(R.string.edit_pad_undo)) { listener.onUndo() }
+            undoBtn = makeButton("↶") { listener.onUndo() }.apply {
+                textSize = 17f * fit.glyph
+                contentDescription = context.getString(R.string.edit_pad_undo)
+            }
+            redoBtn = makeButton("↷") { listener.onRedo() }.apply {
+                textSize = 17f * fit.glyph
+                contentDescription = context.getString(R.string.edit_pad_redo)
+            }
 
             row1.addView(selectBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = gap })
             row1.addView(selectAllBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
@@ -119,8 +134,8 @@ internal class EditPadView(
             row2.addView(copyBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = gap })
             row2.addView(cutBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
 
-            row3.addView(pasteBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = gap })
-            row3.addView(undoBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+            row3.addView(undoBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = gap })
+            row3.addView(redoBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
 
             addView(row1, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply { bottomMargin = gap })
             addView(row2, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply { bottomMargin = gap })
@@ -129,18 +144,19 @@ internal class EditPadView(
         topSection.addView(sideGrid, LayoutParams(0, LayoutParams.MATCH_PARENT, 1.0f).apply { marginStart = gap })
         addView(topSection, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 
-        // Bottom bar: Inicio, Fin, ⌫, ABC
-        homeBtn = makeButton(context.getString(R.string.edit_pad_home)) { listener.onHome() }
-        endBtn = makeButton(context.getString(R.string.edit_pad_end)) { listener.onEnd() }
+        // Bottom bar: Home, End, Paste, ⌫, ABC (keeps undo/redo >= 40 dp wide on 360 dp screens)
+        homeBtn = makeButton(context.getString(R.string.edit_pad_home)) { listener.onHome(selecting) }
+        endBtn = makeButton(context.getString(R.string.edit_pad_end)) { listener.onEnd(selecting) }
         backspaceBtn = makeBackspaceButton()
         abcBtn = makeButton(context.getString(R.string.keyboard_letters_label)) { listener.onClose() }
 
         bottomBar.addView(homeBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = gap })
         bottomBar.addView(endBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = gap })
+        bottomBar.addView(pasteBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = gap })
         bottomBar.addView(backspaceBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = gap })
         bottomBar.addView(abcBtn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
 
-        val bottomH = (44f * fit.key * density).roundToInt().coerceAtLeast(dp(38))
+        val bottomH = (44f * fit.key * density).roundToInt().coerceAtLeast(dp(40))
         addView(bottomBar, LayoutParams(LayoutParams.MATCH_PARENT, bottomH).apply { topMargin = gap })
     }
 
@@ -155,10 +171,9 @@ internal class EditPadView(
             isFocusable = true
             setPadding(dp(4), dp(2), dp(4), dp(2))
             setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                listener.onPadFeedback()
                 onClick()
             }
-            attachPressState(this)
         }
         actionButtons.add(tv)
         return tv
@@ -166,26 +181,45 @@ internal class EditPadView(
 
     @SuppressLint("ClickableViewAccessibility")
     private fun makeBackspaceButton(): ImageView {
+        var handledByTouch = false
         return ImageView(context).apply {
             setImageResource(R.drawable.ic_delete)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             contentDescription = context.getString(R.string.edit_pad_delete)
             isFocusable = true
             setPadding(dp(10), dp(10), dp(10), dp(10))
+            setOnClickListener {
+                if (handledByTouch) {
+                    handledByTouch = false
+                    return@setOnClickListener
+                }
+                listener.onPadFeedback()
+                listener.onBackspace()
+            }
             setOnTouchListener { v, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        paintButtonBackground(v, pressed = true, isModifier = true)
-                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        v.isPressed = true
+                        listener.onPadFeedback()
                         listener.onBackspace()
                         backspaceRepeating = true
                         mainHandler.removeCallbacks(backspaceRepeatRunnable)
                         mainHandler.postDelayed(backspaceRepeatRunnable, BACKSPACE_INITIAL_DELAY_MS)
                         true
                     }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    MotionEvent.ACTION_UP -> {
                         stopBackspaceRepeat()
-                        paintButtonBackground(v, pressed = false, isModifier = true)
+                        val wasPressed = v.isPressed
+                        v.isPressed = false
+                        if (wasPressed) {
+                            handledByTouch = true
+                            v.performClick()
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        stopBackspaceRepeat()
+                        v.isPressed = false
                         true
                     }
                     else -> false
@@ -197,37 +231,13 @@ internal class EditPadView(
     fun cancelGestures() {
         stopBackspaceRepeat()
         if (::backspaceBtn.isInitialized) {
-            paintButtonBackground(backspaceBtn, pressed = false, isModifier = true)
+            backspaceBtn.isPressed = false
         }
     }
 
     private fun stopBackspaceRepeat() {
         backspaceRepeating = false
         mainHandler.removeCallbacks(backspaceRepeatRunnable)
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    private fun attachPressState(view: View) {
-        view.setOnTouchListener { v, event ->
-            val isMod = v === abcBtn
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    if (v === selectBtn && selecting) {
-                        paintSelectState()
-                    } else {
-                        paintButtonBackground(v, pressed = true, isModifier = isMod)
-                    }
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (v === selectBtn) {
-                        paintSelectState()
-                    } else {
-                        paintButtonBackground(v, pressed = false, isModifier = isMod)
-                    }
-                }
-            }
-            false
-        }
     }
 
     fun resetSelectionMode() {
@@ -239,15 +249,21 @@ internal class EditPadView(
 
     fun applyLook(nextLook: KeyboardLook) {
         look = nextLook
+        cachedSelectActiveBg = GradientDrawable().apply {
+            cornerRadius = dp(8).toFloat()
+            setColor(look.highlight)
+            setStroke(maxOf(1, dp(1)), look.accent)
+        }
+        cachedSelectIdleBg = buildButtonStateList(isModifier = false)
         for (btn in actionButtons) {
             if (btn === selectBtn) continue
             val isMod = btn === abcBtn
             btn.setTextColor(if (isMod) look.active else look.panelInk)
             look.shadowed(btn)
-            paintButtonBackground(btn, pressed = false, isModifier = isMod)
+            btn.background = buildButtonStateList(isModifier = isMod)
         }
         backspaceBtn.imageTintList = ColorStateList.valueOf(look.active)
-        paintButtonBackground(backspaceBtn, pressed = false, isModifier = true)
+        backspaceBtn.background = buildButtonStateList(isModifier = true)
         paintSelectState()
         trackpad.applyLook(nextLook)
     }
@@ -255,29 +271,39 @@ internal class EditPadView(
     private fun paintSelectState() {
         if (selecting) {
             selectBtn.setTextColor(look.active)
-            selectBtn.background = GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
-                setColor(look.highlight)
-                setStroke(maxOf(1, dp(1)), look.accent)
-            }
+            selectBtn.background = cachedSelectActiveBg
         } else {
             selectBtn.setTextColor(look.panelInk)
-            paintButtonBackground(selectBtn, pressed = false, isModifier = false)
+            selectBtn.background = cachedSelectIdleBg
         }
         look.shadowed(selectBtn)
     }
 
-    private fun paintButtonBackground(view: View, pressed: Boolean, isModifier: Boolean) {
-        val fill = when {
-            pressed -> if (look.pressed != 0) look.pressed else look.highlight
+    private fun buildButtonStateList(isModifier: Boolean): StateListDrawable {
+        val radius = dp(8).toFloat()
+        val strokeWidth = if (look.keyStroke > 0) dp(look.keyStroke) else maxOf(1, dp(1))
+        val pressedFill = if (look.pressed != 0) look.pressed else look.highlight
+        val normalFill = when {
             isModifier -> if (look.modifier != 0) look.modifier else look.panelEdge
             else -> if (look.keyFill != 0) look.keyFill else look.panel
         }
-        val stroke = if (look.keyStroke != 0) look.keyStroke else look.panelEdge
-        view.background = GradientDrawable().apply {
-            cornerRadius = dp(8).toFloat()
-            setColor(fill)
-            setStroke(maxOf(1, dp(1)), stroke)
+        return StateListDrawable().apply {
+            addState(
+                intArrayOf(android.R.attr.state_pressed),
+                GradientDrawable().apply {
+                    cornerRadius = radius
+                    setColor(pressedFill)
+                    setStroke(strokeWidth, look.panelEdge)
+                },
+            )
+            addState(
+                intArrayOf(),
+                GradientDrawable().apply {
+                    cornerRadius = radius
+                    setColor(normalFill)
+                    setStroke(strokeWidth, look.panelEdge)
+                },
+            )
         }
     }
 
@@ -309,6 +335,7 @@ internal class EditPadView(
 
         private var lastX = 0f
         private var lastY = 0f
+        private var lastMoveTimeMs = 0L
         private var accumX = 0f
         private var accumY = 0f
         private var touchActive = false
@@ -339,6 +366,7 @@ internal class EditPadView(
                     parent?.requestDisallowInterceptTouchEvent(true)
                     lastX = event.x
                     lastY = event.y
+                    lastMoveTimeMs = event.eventTime
                     accumX = 0f
                     accumY = 0f
                     touchActive = true
@@ -351,10 +379,13 @@ internal class EditPadView(
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.x - lastX
                     val dy = event.y - lastY
+                    val dtMs = (event.eventTime - lastMoveTimeMs).coerceAtLeast(1L)
                     lastX = event.x
                     lastY = event.y
-                    accumX += dx
-                    accumY += dy
+                    lastMoveTimeMs = event.eventTime
+                    val mult = trackpadMultiplier(hypot(dx, dy) / dtMs.toFloat())
+                    accumX += dx * mult
+                    accumY += dy * mult
 
                     thumbX = event.x.coerceIn(0f, width.toFloat())
                     thumbY = event.y.coerceIn(0f, height.toFloat())
@@ -365,7 +396,7 @@ internal class EditPadView(
                         accumX -= stepsX * stepX
                         accumY -= stepsY * stepY
                         rippleAlpha = 180
-                        performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
+                        listener.onPadFeedback()
                         listener.onMoveCursor(stepsX, stepsY, selecting)
                     } else if (rippleAlpha > 60) {
                         rippleAlpha = (rippleAlpha - 12).coerceAtLeast(60)
@@ -443,5 +474,15 @@ internal class EditPadView(
         private const val STEP_Y_DP = 24f
         private const val BACKSPACE_INITIAL_DELAY_MS = 400L
         private const val BACKSPACE_REPEAT_MS = 50L
+        private const val MEDIUM_SPEED_PX_PER_MS = 0.45f
+        private const val FAST_SPEED_PX_PER_MS = 1.2f
+
+        /** Velocity acceleration multiplier for trackpad cursor movement: 1x slow, 2x medium, 3x fast. */
+        internal fun trackpadMultiplier(speedPxPerMs: Float): Int = when {
+            !speedPxPerMs.isFinite() || speedPxPerMs < 0f -> 1
+            speedPxPerMs >= FAST_SPEED_PX_PER_MS -> 3
+            speedPxPerMs >= MEDIUM_SPEED_PX_PER_MS -> 2
+            else -> 1
+        }
     }
 }

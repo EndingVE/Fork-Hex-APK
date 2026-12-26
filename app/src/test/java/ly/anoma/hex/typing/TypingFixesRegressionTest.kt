@@ -441,4 +441,110 @@ class TypingFixesRegressionTest {
             assertTrue("Expected blocked personal token: $tok", lm.personalTokenSuggestions(tok.take(3), null).isEmpty())
         }
     }
+
+    @Test fun spatialDecoderAllowsOneEditDamerauLevenshteinAgainstLearnedWords() {
+        val m = model("en")
+        val g = grid("en")
+        val lm = LearnedModel(File(temp.root, "spatial_dl1.dat"))
+        repeat(4) { lm.recordWord("en", "Zorbex") }
+        val decoder = SpatialDecoder(m).apply { learned = lm }
+
+        val omitted = "zorbx".map { c -> g.centres.getValue(c).let { decoder.score(g, it.x, it.y) } }
+        val dec = decoder.decide("zorbx", omitted, previous = -1, swears = false)
+        assertTrue("Expected Zorbex for 1-edit 'zorbx' in ${dec.readings.map { it.text }} / ${dec.replace}",
+            dec.replace.equals("Zorbex", ignoreCase = true) || dec.readings.any { it.text.equals("Zorbex", ignoreCase = true) })
+    }
+
+    @Test fun mergeBranchInFinishSetsPrimaryWinningLanguageAndUpdatesLangPrior() {
+        val en = model("en")
+        val es = model("es")
+        val base = grid("en")
+        val g = KeyGrid(
+            centres = base.centres,
+            pitchX = base.pitchX,
+            pitchY = base.pitchY,
+            space = KeyRect(2.0 * base.pitchX, 3.0 * base.pitchY, 8.0 * base.pitchX, 4.0 * base.pitchY),
+        )
+        val w = TypingWord(SpatialDecoder(en), spatial = true, secondaryDecoder = SpatialDecoder(es))
+        w.langPrior = 0.0
+
+        // Space tapped on 'c' (just above the spacebar) merges "deli" + "ate" -> "delicate".
+        w.reset("")
+        w.tapWord(g, "deli")
+        val cPt = g.centres.getValue('c')
+        val spaceTap = KeyPoint(cPt.x, cPt.y)
+        val firstFix = w.finish(' ', space = spaceTap, grid = g)
+        val afterFirst = if (firstFix != null) firstFix.replacement + " " else "deli "
+        w.reset(afterFirst)
+        w.langPrior = -1.0
+        w.tapWord(g, "ate")
+        val mergedFix = w.finish(' ')
+        assertNotNull("Expected merge correction for 'deli ate' -> 'delicate'", mergedFix)
+        assertEquals("delicate", mergedFix!!.replacement.lowercase())
+        assertEquals("en", mergedFix.language)
+        assertEquals("en", w.lastWinningLanguage)
+        assertTrue("Expected langPrior > -1.0 after English merge, was ${w.langPrior}", w.langPrior > -1.0)
+    }
+
+    @Test fun boundaryAndStartsSentenceSupportSpanishOpeningsAndAbbreviations() {
+        for (c in listOf('¿', '¡', '«', '—', '–')) {
+            assertTrue("Expected boundary('$c')", TypingWord.boundary(c))
+        }
+        val es = TypingWord(SpatialDecoder(model("es")), spatial = true)
+        for (before in listOf("¿", "¡", "«", "—", "–")) {
+            assertTrue("Expected startsWord('$before')", es.startsWord(before))
+        }
+
+        // Opening marks at start or after sentence-ending punctuation start a sentence.
+        for (before in listOf("", "¿", "¡", "«", "— ", "Hola. ¿", "Hola. ¡", "Hola. «", "Hola. — ", "Hola. \"¿", "Hola. (“")) {
+            assertTrue("Expected startsSentence(\"$before\") == true", TypingWord.startsSentence(before))
+        }
+        // Opening marks mid-sentence stay false.
+        for (before in listOf("Hola ¿", "Hola «", "Hola — ", "Hola. ¿como")) {
+            assertFalse("Expected startsSentence(\"$before\") == false", TypingWord.startsSentence(before))
+        }
+        // Spanish and English abbreviations + initial chains stay false.
+        for (before in listOf(
+            "Sr. ", "Sra. ", "Srta. ", "Dr. ", "Dra. ", "Ud. ", "Uds. ", "pág. ", "pag. ",
+            "ej. ", "núm. ", "num. ", "tel. ", "Av. ", "etc. ", "vs. ", "Mr. ", "Mrs. ", "Ms. ",
+            "Prof. ", "St. ", "No. ", "fig. ", "p. ej. ", "e.g. ", "i.e. ", "U.S. ",
+        )) {
+            assertFalse("Expected startsSentence(\"$before\") == false", TypingWord.startsSentence(before))
+        }
+    }
+
+    @Test fun explicitAndRestoredAllowFixesWhileUndoneLiteralBlocksUntilCleared() {
+        val es = model("es")
+        val en = model("en")
+        val gEs = grid("es")
+        val wEs = TypingWord(SpatialDecoder(es), spatial = true)
+
+        // explicit() does not block staticFix, Capitals, or ContextWords.
+        wEs.reset("hola ")
+        wEs.explicit("tambien")
+        assertEquals("también", wEs.replacement())
+
+        wEs.reset("¿")
+        wEs.explicit("como")
+        assertEquals("cómo", wEs.replacement())
+
+        val wEn = TypingWord(SpatialDecoder(en), spatial = true)
+        wEn.reset("see you ")
+        wEn.explicit("monday")
+        assertEquals("Monday", wEn.replacement())
+
+        // restored() allows staticFix / ContextWords / Capitals by default.
+        wEs.restored("tambien", "hola ")
+        assertEquals("también", wEs.replacement())
+        wEn.restored("monday", "see you ")
+        assertEquals("Monday", wEn.replacement())
+
+        // restored(..., undone = true) blocks autocorrect until pop() empties the word or reset().
+        wEs.restored("tambien", "hola ", undone = true)
+        assertNull(wEs.replacement())
+        repeat("tambien".length) { wEs.pop() }
+        assertEquals("", wEs.token)
+        wEs.tapWord(gEs, "tambien")
+        assertEquals("también", wEs.replacement())
+    }
 }

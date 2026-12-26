@@ -469,4 +469,166 @@ class FlagshipIntegrationTest {
         assertEquals("hola", target.buffer.toString())
         assertTrue("Failed type commit must clear strip instead of showing predictions", shown.isEmpty())
     }
+
+    @Test fun spaceAndDeleteSelectionNotifyTextActivityWhenMutating() {
+        val learned = LearnedModel(File(temp.root, "learned_activity.bin"))
+        val snippets = SnippetStore(File(temp.root, "snippets_activity.tsv"))
+        val target = EditorFakeTarget("hola")
+        var activityCount = 0
+        val engine = buildEngine(
+            target = target,
+            learned = learned,
+            snippetStore = snippets,
+            onTextActivity = { activityCount++ },
+        ) {}
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            initialSelStart = target.buffer.length
+            initialSelEnd = target.buffer.length
+        })
+        engine.configureTyping()
+
+        engine.space()
+        assertEquals("hola ", target.buffer.toString())
+        assertEquals(1, activityCount)
+
+        target.commitResult = false
+        engine.space()
+        assertEquals("Failed space must not notify text activity", 1, activityCount)
+
+        target.commitResult = true
+        target.buffer.append("uno dos")
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            initialSelStart = target.buffer.length
+            initialSelEnd = target.buffer.length
+        })
+        engine.configureTyping()
+        activityCount = 0
+        engine.deleteSlide()?.select(2)
+        engine.deleteSelection()
+        assertEquals(1, activityCount)
+    }
+
+    @Test fun clipboardSnippetExpansionBlockedInIncognitoAndSensitiveEditors() {
+        val learned = LearnedModel(File(temp.root, "learned_clip_block.bin"))
+        val snippets = SnippetStore(File(temp.root, "snippets_clip_block.tsv"))
+        snippets.put("cp", "VAL:{clipboard}", "Clip")
+
+        val target = EditorFakeTarget("test ")
+        val engine = KeyboardEngine(
+            target = target,
+            feedback = EmailSuggestionsTest.FakeConfig(learnFromTyping = false),
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(EmailSuggestionsTest.model(it)) },
+            clock = { 1000L },
+            learned = learned,
+            snippetStore = snippets,
+            clipboardText = { "SECRET-TOKEN" },
+        )
+        engine.surface = object : KeyboardSurface {
+            override fun showPage(page: KeyboardPage) {}
+            override fun suggestions(slots: List<Suggestion>) {}
+        }
+
+        // Normal field expands {clipboard}.
+        engine.startInput(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT })
+        engine.configureTyping()
+        for (c in ";cp") engine.type(c.toString())
+        engine.pickSuggestion("VAL:{clipboard}")
+        assertEquals("test VAL:SECRET-TOKEN", target.buffer.toString())
+
+        // Incognito field blocks {clipboard}.
+        target.buffer.setLength(0)
+        target.buffer.append("inc ")
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        })
+        engine.configureTyping()
+        for (c in ";cp") engine.type(c.toString())
+        engine.pickSuggestion("VAL:{clipboard}")
+        assertEquals("inc VAL:", target.buffer.toString())
+
+        // Sensitive editor (OTP) blocks {clipboard}.
+        target.buffer.setLength(0)
+        target.buffer.append("otp ")
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            hintText = "Código OTP"
+        })
+        engine.configureTyping()
+        for (c in ";cp") engine.type(c.toString())
+        engine.pickSuggestion("VAL:{clipboard}")
+        assertEquals("otp VAL:", target.buffer.toString())
+    }
+
+    @Test fun activeSelectionBlocksDictationReplaceUndoAndAiNonSelectionUndo() {
+        val learned = LearnedModel(File(temp.root, "learned_sel_guard.bin"))
+        val snippets = SnippetStore(File(temp.root, "snippets_sel_guard.tsv"))
+        val target = EditorFakeTarget("Hola")
+        val engine = buildEngine(target, learned, snippets) {}
+
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            initialSelStart = target.buffer.length
+            initialSelEnd = target.buffer.length
+        })
+        engine.configureTyping()
+
+        val inserted = engine.insertDictation("Mundo", "es", aiUsedBeforeCursor = true)
+        assertEquals(" Mundo", inserted)
+        assertEquals("Hola Mundo", target.buffer.toString())
+
+        // Simulate active selection via EditorFakeTarget.selected()
+        target.selectedText = "Ho"
+        assertFalse(engine.replaceLastDictation(inserted, " planeta"))
+        assertFalse(engine.undoLastDictation(inserted))
+        assertEquals("Hola Mundo", target.buffer.toString())
+
+        // Non-matching active selection also blocks undoAiTextReplacement else branch
+        assertFalse(
+            engine.undoAiTextReplacement(
+                TextRewriteController.UndoSnapshot(
+                    originalText = "Viejo",
+                    replacedText = "Mundo",
+                    isSelection = false,
+                ),
+            ),
+        )
+        assertEquals("Hola Mundo", target.buffer.toString())
+
+        // Simulate active selection via selStart != selEnd even when selected() is empty
+        target.selectedText = ""
+        engine.updateSelection(10, 10, 2, 6)
+        assertFalse(engine.replaceLastDictation(inserted, " planeta"))
+        assertFalse(engine.undoLastDictation(inserted))
+        assertFalse(
+            engine.undoAiTextReplacement(
+                TextRewriteController.UndoSnapshot(
+                    originalText = "Viejo",
+                    replacedText = "Mundo",
+                    isSelection = false,
+                ),
+            ),
+        )
+        assertEquals("Hola Mundo", target.buffer.toString())
+    }
+
+    @Test fun gifShareUrlValidationAndAzertyRowIndicesAreSafe() {
+        assertTrue(MediaPanelView.isSafeGifShareUrl("https://giphy.com/gifs/abc"))
+        assertTrue(MediaPanelView.isSafeGifShareUrl("https://media.giphy.com/media/abc.gif"))
+        assertTrue(MediaPanelView.isSafeGifShareUrl("https://klipy.com/gifs/xyz"))
+        assertTrue(MediaPanelView.isSafeGifShareUrl("https://static.klipy.com/a.gif"))
+        assertFalse(MediaPanelView.isSafeGifShareUrl("http://giphy.com/gifs/abc"))
+        assertFalse(MediaPanelView.isSafeGifShareUrl("https://user:pass@giphy.com/gifs/abc"))
+        assertFalse(MediaPanelView.isSafeGifShareUrl("https://giphy.com:8443/gifs/abc"))
+        assertFalse(MediaPanelView.isSafeGifShareUrl("https://evil.example/giphy.com"))
+        assertFalse(MediaPanelView.isSafeGifShareUrl("javascript:alert(1)"))
+
+        val frLines = KeyboardLetters.rows("fr")
+        assertEquals('a', frLines[0][0])
+        assertEquals('z', frLines[0][1])
+        assertEquals('q', frLines[1][0])
+    }
 }

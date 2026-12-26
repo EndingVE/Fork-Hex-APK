@@ -14,7 +14,10 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.graphics.withTranslation
+import androidx.core.view.isNotEmpty
 import ly.anoma.hex.R
+import ly.anoma.hex.labelRes
 import ly.anoma.hex.speech.AiPreset
 import ly.anoma.hex.speech.DictationLanguage
 import ly.anoma.hex.speech.OpenCodeGoRewriter
@@ -103,15 +106,15 @@ internal class SpeechMenu(
                         show(Page.Home, resetScroll = false)
                     }
                     if (prefs.aiRewrite) {
-                        row(s(R.string.keyboard_menu_ai_preset), more(prefs.aiPreset.label), MenuIcon.Preset) {
+                        row(s(R.string.keyboard_menu_ai_preset), more(s(prefs.aiPreset.labelRes())), MenuIcon.Preset) {
                             show(Page.AiPreset)
                         }
                     }
-                    if (ime.engine.allowCloudRewrite) {
-                        row(s(R.string.keyboard_menu_ai_bar), "", MenuIcon.Ai) {
-                            close()
-                            onOpenAiBar()
-                        }
+                }
+                if (ime.engine.allowCloudRewrite) {
+                    row(s(R.string.keyboard_menu_ai_bar), "", MenuIcon.Ai) {
+                        close()
+                        onOpenAiBar()
                     }
                 }
                 row(
@@ -168,7 +171,7 @@ internal class SpeechMenu(
                 }
             }
             Page.AiPreset -> AiPreset.entries.forEach { value ->
-                row(value.label, if (prefs.aiPreset == value) chosen else "") {
+                row(s(value.labelRes()), if (prefs.aiPreset == value) chosen else "") {
                     prefs.aiPreset = value
                     close()
                 }
@@ -178,7 +181,7 @@ internal class SpeechMenu(
     }
 
     private fun sectionHeader(label: String) {
-        if (body.childCount > 0) {
+        if (body.isNotEmpty()) {
             body.addView(
                 View(context).apply { setBackgroundColor(look.rule) },
                 LinearLayout.LayoutParams(-1, maxOf(1, dp(1) / 2)).apply {
@@ -259,59 +262,58 @@ internal class SpeechMenu(
             val h = bounds.height().toFloat()
             if (w <= 0f || h <= 0f) return
             val s = minOf(w, h) / 18f
-            canvas.save()
-            canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
-            canvas.scale(s, s)
-            paint.strokeWidth = 1.55f
-            when (icon) {
-                MenuIcon.Ai -> {
-                    canvas.drawLine(9f, 2.5f, 9f, 15.5f, paint)
-                    canvas.drawLine(2.5f, 9f, 15.5f, 9f, paint)
-                    canvas.drawLine(4.8f, 4.8f, 13.2f, 13.2f, paint)
-                    canvas.drawLine(13.2f, 4.8f, 4.8f, 13.2f, paint)
+            canvas.withTranslation(bounds.left.toFloat(), bounds.top.toFloat()) {
+                scale(s, s)
+                paint.strokeWidth = 1.55f
+                when (icon) {
+                    MenuIcon.Ai -> {
+                        drawLine(9f, 2.5f, 9f, 15.5f, paint)
+                        drawLine(2.5f, 9f, 15.5f, 9f, paint)
+                        drawLine(4.8f, 4.8f, 13.2f, 13.2f, paint)
+                        drawLine(13.2f, 4.8f, 4.8f, 13.2f, paint)
+                    }
+                    MenuIcon.Preset -> {
+                        drawLine(3.5f, 6f, 14.5f, 6f, paint)
+                        drawLine(3.5f, 12f, 14.5f, 12f, paint)
+                        drawCircle(6.5f, 6f, 1.8f, paint)
+                        drawCircle(11.5f, 12f, 1.8f, paint)
+                    }
+                    MenuIcon.Language -> {
+                        drawCircle(9f, 9f, 6.2f, paint)
+                        box.set(6.2f, 2.8f, 11.8f, 15.2f)
+                        drawOval(box, paint)
+                        drawLine(3f, 9f, 15f, 9f, paint)
+                    }
+                    MenuIcon.Translate -> {
+                        drawLine(3.5f, 6f, 13.5f, 6f, paint)
+                        drawLine(11f, 3.5f, 13.5f, 6f, paint)
+                        drawLine(11f, 8.5f, 13.5f, 6f, paint)
+                        drawLine(14.5f, 12f, 4.5f, 12f, paint)
+                        drawLine(7f, 9.5f, 4.5f, 12f, paint)
+                        drawLine(7f, 14.5f, 4.5f, 12f, paint)
+                    }
+                    MenuIcon.Feedback -> {
+                        box.set(3.5f, 5f, 14.5f, 13f)
+                        drawRoundRect(box, 2.2f, 2.2f, paint)
+                        drawLine(6.5f, 9f, 11.5f, 9f, paint)
+                    }
+                    MenuIcon.EditPad -> {
+                        box.set(3.2f, 3.2f, 14.8f, 14.8f)
+                        drawRoundRect(box, 2.4f, 2.4f, paint)
+                        drawLine(9f, 5.5f, 9f, 12.5f, paint)
+                        drawLine(5.5f, 9f, 12.5f, 9f, paint)
+                    }
+                    MenuIcon.Clipboard -> {
+                        box.set(4.2f, 4.2f, 13.8f, 15.2f)
+                        drawRoundRect(box, 1.8f, 1.8f, paint)
+                        box.set(6.6f, 2.6f, 11.4f, 5.2f)
+                        drawRoundRect(box, 1.0f, 1.0f, paint)
+                        drawLine(6.5f, 8.5f, 11.5f, 8.5f, paint)
+                        drawLine(6.5f, 11.5f, 10.2f, 11.5f, paint)
+                    }
+                    MenuIcon.NextIme -> Unit
                 }
-                MenuIcon.Preset -> {
-                    canvas.drawLine(3.5f, 6f, 14.5f, 6f, paint)
-                    canvas.drawLine(3.5f, 12f, 14.5f, 12f, paint)
-                    canvas.drawCircle(6.5f, 6f, 1.8f, paint)
-                    canvas.drawCircle(11.5f, 12f, 1.8f, paint)
-                }
-                MenuIcon.Language -> {
-                    canvas.drawCircle(9f, 9f, 6.2f, paint)
-                    box.set(6.2f, 2.8f, 11.8f, 15.2f)
-                    canvas.drawOval(box, paint)
-                    canvas.drawLine(3f, 9f, 15f, 9f, paint)
-                }
-                MenuIcon.Translate -> {
-                    canvas.drawLine(3.5f, 6f, 13.5f, 6f, paint)
-                    canvas.drawLine(11f, 3.5f, 13.5f, 6f, paint)
-                    canvas.drawLine(11f, 8.5f, 13.5f, 6f, paint)
-                    canvas.drawLine(14.5f, 12f, 4.5f, 12f, paint)
-                    canvas.drawLine(7f, 9.5f, 4.5f, 12f, paint)
-                    canvas.drawLine(7f, 14.5f, 4.5f, 12f, paint)
-                }
-                MenuIcon.Feedback -> {
-                    box.set(3.5f, 5f, 14.5f, 13f)
-                    canvas.drawRoundRect(box, 2.2f, 2.2f, paint)
-                    canvas.drawLine(6.5f, 9f, 11.5f, 9f, paint)
-                }
-                MenuIcon.EditPad -> {
-                    box.set(3.2f, 3.2f, 14.8f, 14.8f)
-                    canvas.drawRoundRect(box, 2.4f, 2.4f, paint)
-                    canvas.drawLine(9f, 5.5f, 9f, 12.5f, paint)
-                    canvas.drawLine(5.5f, 9f, 12.5f, 9f, paint)
-                }
-                MenuIcon.Clipboard -> {
-                    box.set(4.2f, 4.2f, 13.8f, 15.2f)
-                    canvas.drawRoundRect(box, 1.8f, 1.8f, paint)
-                    box.set(6.6f, 2.6f, 11.4f, 5.2f)
-                    canvas.drawRoundRect(box, 1.0f, 1.0f, paint)
-                    canvas.drawLine(6.5f, 8.5f, 11.5f, 8.5f, paint)
-                    canvas.drawLine(6.5f, 11.5f, 10.2f, 11.5f, paint)
-                }
-                MenuIcon.NextIme -> Unit
             }
-            canvas.restore()
         }
 
         override fun setAlpha(alpha: Int) { paint.alpha = alpha }

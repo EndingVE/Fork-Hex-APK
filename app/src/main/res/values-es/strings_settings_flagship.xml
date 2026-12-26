@@ -1,10 +1,14 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Ajustes Flagship Wave 2 (Emojis, Sensaciones, Snippets, Portapapeles). -->
     <string name="flagship_entry_emojis_title">Emojis y paquetes</string>
     <string name="flagship_entry_sensory_title">Sensaciones y diseño</string>
     <string name="flagship_summary_number_row">Fila 1–0</string>
-    <string name="flagship_summary_emoji_cols">%1$s · %2$d cols · %3$d sp</string>
-    <string name="flagship_cols_pill">%1$d cols</string>
+    <string name="flagship_summary_emoji_cols">%1$s · %2$s · %3$d sp</string>
+    <plurals name="flagship_cols_pill">
+        <item quantity="one">%1$d col</item>
+        <item quantity="many">%1$d cols</item>
+        <item quantity="other">%1$d cols</item>
+    </plurals>
     <string name="flagship_sp_pill">%1$d sp</string>
 
     <!-- Snippets (;atajos) -->
@@ -26,7 +30,11 @@
     <string name="flagship_clipboard_clear_recents">Borrar recientes</string>
     <string name="flagship_clipboard_clear_pinned">Borrar fijados</string>
     <string name="flagship_clipboard_confirm_pinned_title">¿Borrar todos los clips fijados?</string>
-    <string name="flagship_clipboard_confirm_pinned_body">Se eliminarán los %1$d clips guardados de este dispositivo.</string>
+    <plurals name="flagship_clipboard_confirm_pinned_body">
+        <item quantity="one">Se eliminará %1$d clip guardado de este dispositivo.</item>
+        <item quantity="many">Se eliminarán los %1$d clips guardados de este dispositivo.</item>
+        <item quantity="other">Se eliminarán los %1$d clips guardados de este dispositivo.</item>
+    </plurals>
     <string name="flagship_clipboard_cancel">Cancelar</string>
     <string name="flagship_clipboard_recents_cleared">Recientes borrados</string>
     <string name="flagship_clipboard_pinned_cleared">Fijados borrados</string>
@@ -46,7 +54,6 @@
     <string name="flagship_emojis_download">Descargar</string>
     <string name="flagship_emojis_cancel">Cancelar</string>
     <string name="flagship_emojis_delete">Eliminar</string>
-    <string name="flagship_emojis_installed">Instalado</string>
     <string name="flagship_emojis_active">Activo</string>
     <string name="flagship_emojis_custom_title">Importar fuente .ttf / .otf propia</string>
     <string name="flagship_emojis_custom_note">Compatible con fuentes a color OpenType (COLR/CPAL, CBDT/CBLC o sbix)</string>
@@ -64,7 +71,7 @@
     <string name="emoji_pack_system_license">Sistema</string>
     <string name="emoji_pack_tossface_subtitle">Estilo limpio tipo iOS · 6 MB</string>
     <string name="emoji_pack_fluent_subtitle">Microsoft Fluent · 88 MB</string>
-    <string name="emoji_pack_noto_subtitle">Google COLRv1 · 25 MB</string>
+    <string name="emoji_pack_noto_subtitle" tools:ignore="Typos">Google COLRv1 · 25 MB</string>
     <string name="emoji_pack_twemoji_subtitle">Ligero y nítido · 1.5 MB</string>
     <string name="emoji_pack_custom_label">Fuente .ttf propia</string>
     <string name="emoji_pack_custom_subtitle">Importa AppleColorEmoji u otro .ttf</string>
@@ -130,4 +137,108 @@
     <string name="sensory_onehanded_off">Ancho completo</string>
     <string name="sensory_onehanded_left">Izquierda</string>
     <string name="sensory_onehanded_right">Derecha</string>
+
+    <!-- Wave C2: Modo de vista previa IA y sandbox -->
+    <string name="ai_preview_mode_title">Modo de vista previa IA</string>
+    <string name="ai_preview_mode_detail">Elige cuándo mostrar la barra de vista previa antes de reemplazar texto</string>
+    <string name="ai_preview_mode_smart">Inteligente</string>
+    <string name="ai_preview_mode_always">Siempre</string>
+    <string name="ai_preview_mode_direct">Directo</string>
+    <string name="ai_preview_mode_smart_summary">Previsualiza reescrituras grandes y aplica ajustes rápidos al instante</string>
+    <string name="ai_preview_mode_always_summary">Muestra siempre el texto propuesto antes de reemplazarlo</string>
+    <string name="ai_preview_mode_direct_summary">Aplica cada reescritura al instante con opción de Deshacer</string>
+    <string name="ai_sandbox_title">Sandbox de reescritura</string>
+    <string name="ai_sandbox_detail">Prueba tu API key guardada de OpenCode Go, modelo y preajuste en un texto</string>
+    <string name="ai_sandbox_placeholder">Escribe o pega texto dictado de prueba…</string>
+    <string name="ai_sandbox_default_sample">eh hola quería decir que la reunión es a las 3 mejor dicho a las 4 de la tarde mañana</string>
+    <string name="ai_sandbox_button">Probar reescritura</string>
+    <string name="ai_sandbox_running">Reescribiendo…</string>
+    <string name="ai_sandbox_missing_key">Guarda primero una API key de OpenCode Go arriba</string>
+    <string name="ai_sandbox_result_label">Resultado</string>
+    <string name="ai_sandbox_error_prefix">Falló la reescritura: %1$s</string>
+    <string name="ai_err_missing_key">Falta API key</string>
+    <string name="ai_err_auth_rejected">API key rechazada (401)</string>
+    <string name="ai_err_forbidden">Acceso denegado (403)</string>
+    <string name="ai_err_model_not_found">Modelo no encontrado (404)</string>
+    <string name="ai_err_rate_limited">Límite alcanzado (429)</string>
+    <string name="ai_err_timeout">Tiempo de espera agotado</string>
+    <string name="ai_err_server_error">Error del servidor</string>
+    <string name="ai_err_network_error">Error de red</string>
+    <string name="ai_err_invalid_response">Respuesta inválida</string>
+    <string name="ai_err_cancelled">Cancelado</string>
+
+    <!-- Wave C2: Teclado bilingüe, snippets, pistas, tarjeta IA, sincronización háptica -->
+    <string name="keyboard_secondary_lang_title">Idioma secundario (bilingüe)</string>
+    <string name="keyboard_secondary_lang_detail">Mezcla sugerencias y autocorrección entre dos idiomas</string>
+    <string name="keyboard_secondary_lang_auto">Auto</string>
+    <string name="keyboard_secondary_lang_en">Inglés</string>
+    <string name="keyboard_secondary_lang_es">Español</string>
+    <string name="keyboard_secondary_lang_none">No</string>
+    <string name="keyboard_secondary_lang_active_hint">Idioma secundario activo: %1$s</string>
+    <string name="keyboard_secondary_lang_inactive_hint">Auto activa ES+EN al usar la distribución en español</string>
+    <string name="keyboard_auto_expand_snippets_title">Autoexpandir snippets con espacio</string>
+    <string name="keyboard_auto_expand_snippets_detail">Expande atajos ;palabra automáticamente al pulsar espacio</string>
+    <string name="keyboard_show_key_hints_title">Mostrar pistas en teclas</string>
+    <string name="keyboard_show_key_hints_detail">Muestra símbolos y números secundarios en las esquinas</string>
+    <string name="keyboard_ai_assistant_title">Asistente IA de texto</string>
+    <string name="keyboard_ai_assistant_detail">Configura modelo OpenCode Go, vista previa y sandbox de reescritura</string>
+    <string name="keyboard_ai_status_key_missing">Falta clave</string>
+    <string name="keyboard_quick_data_label_hint">Etiqueta</string>
+    <string name="keyboard_sensory_haptics_muted_note">La vibración está silenciada en Teclado. Elegir un nivel aquí la reactiva.</string>
+
+    <!-- Wave C2: Aprendizaje alta rápida, palabras, respaldo SAF -->
+    <string name="learning_add_title">Agregar palabra o alias ASR</string>
+    <string name="learning_add_detail">Enseña nombres propios o corrige errores frecuentes de dictado</string>
+    <string name="learning_add_mode_word">Palabra</string>
+    <string name="learning_add_mode_alias">Alias ASR</string>
+    <string name="learning_add_lang_es">ES</string>
+    <string name="learning_add_lang_en">EN</string>
+    <string name="learning_add_word_hint">Palabra o nombre a aprender…</string>
+    <string name="learning_add_word_invalid">Ingresa una sola palabra válida (letras, sin URLs ni 4+ dígitos)</string>
+    <string name="learning_add_word_saved">Palabra agregada: “%1$s”</string>
+    <string name="learning_add_alias_from_hint">Se escucha como (frase errónea)…</string>
+    <string name="learning_add_alias_to_hint">Reemplazar por (frase correcta)…</string>
+    <string name="learning_add_alias_invalid">Ingresa dos frases válidas distintas (2–64 caracteres, sin URLs ni correos)</string>
+    <string name="learning_add_alias_saved">Alias guardado: “%1$s” → “%2$s”</string>
+    <string name="learning_words_title">Palabras aprendidas (%1$d)</string>
+    <string name="learning_words_detail">Busca y olvida términos personales y alias activos</string>
+    <string name="learning_words_search_hint">Buscar palabras aprendidas…</string>
+    <string name="learning_words_empty">Aún no hay palabras aprendidas en este idioma</string>
+    <string name="learning_words_no_matches">Sin coincidencias</string>
+    <string name="learning_words_badge_alias">Alias ASR</string>
+    <string name="learning_words_badge_word">Palabra</string>
+    <string name="learning_forget">Olvidar</string>
+    <string name="learning_backup_title">Respaldo (JSON)</string>
+    <string name="learning_backup_detail">Exporta o fusiona palabras, alias, correcciones y perfil de estilo</string>
+    <string name="learning_backup_export">Exportar JSON</string>
+    <string name="learning_backup_import">Importar JSON</string>
+    <string name="learning_backup_working">Procesando…</string>
+    <string name="learning_backup_export_ok">Respaldo exportado (%1$d KB)</string>
+    <string name="learning_backup_export_failed">Error al exportar: %1$s</string>
+    <plurals name="learning_backup_import_ok">
+        <item quantity="one">Se importó %1$d entrada</item>
+        <item quantity="many">Se importaron %1$d entradas</item>
+        <item quantity="other">Se importaron %1$d entradas</item>
+    </plurals>
+    <string name="learning_backup_import_failed">Error al importar: %1$s</string>
+    <string name="learning_backup_file_too_large">El archivo supera el límite de 2 MB</string>
+    <string name="learning_backup_err_open_dest">No se pudo abrir el archivo de destino</string>
+    <string name="learning_backup_err_open_source">No se pudo abrir el archivo seleccionado</string>
+    <string name="learning_backup_err_unknown">Error desconocido</string>
+    <string name="learning_skip_already_running">La consolidación ya está en curso</string>
+    <string name="learning_skip_no_pending">No hay correcciones pendientes</string>
+    <string name="learning_skip_threshold">Aún no hay suficientes correcciones nuevas</string>
+    <string name="learning_skip_no_samples">No hay muestras para consolidar</string>
+    <string name="learning_skip_prompt_full">Ninguna muestra cupo en el prompt de consolidación</string>
+    <string name="learning_err_malformed_output">Salida de consolidación inválida o vacía</string>
+    <string name="learning_err_unknown">Error desconocido</string>
+
+    <!-- Wave C2: Dictado bilingüe y VAD -->
+    <string name="dictation_bilingual_title">Dictado bilingüe (ES/EN)</string>
+    <string name="dictation_bilingual_detail">En modo local Whisper usa un prompt inicial bilingüe; la preservación completa ES/EN ocurre con reescritura IA</string>
+    <string name="dictation_vad_title">Detención por silencio (VAD)</string>
+    <string name="dictation_vad_detail">Finaliza el dictado automáticamente tras silencio continuo</string>
+    <string name="dictation_vad_off">No</string>
+    <string name="dictation_vad_seconds">%1$d s</string>
+    <string name="keyboard_gif_key_save_failed">No se pudo guardar la clave en Android Keystore. Desbloquea el dispositivo e inténtalo de nuevo.</string>
 </resources>

@@ -8,19 +8,23 @@ internal class EmojiLexicon private constructor(
     private val exact: HashMap<String, List<String>>,
     private val keywords: Array<String>,
 ) {
+    internal data class Match(val emojis: List<String>, val matchedByPrefix: Boolean)
+
     val size get() = keywords.size
 
     /** Emojis for an exact keyword, or for its completion when the folded token is at least four
      * letters and either matches one keyword or all matching keywords share the same primary emoji
      * (returning the shortest match's emojis). [token] must already be lowercase ASCII as produced
      * by [foldAscii]. */
-    fun lookupFolded(token: String): List<String>? {
-        exact[token]?.let { return it }
+    fun lookupFoldedMatch(token: String): Match? {
+        exact[token]?.let { return Match(it, matchedByPrefix = false) }
         if (token.length < 4 || keywords.isEmpty()) return null
         val at = lowerBound(token)
         if (at >= keywords.size || !keywords[at].startsWith(token)) return null
         val firstList = exact[keywords[at]] ?: return null
-        if (at + 1 >= keywords.size || !keywords[at + 1].startsWith(token)) return firstList
+        if (at + 1 >= keywords.size || !keywords[at + 1].startsWith(token)) {
+            return Match(firstList, matchedByPrefix = true)
+        }
         val primary = firstList.firstOrNull() ?: return null
         var shortestKey = keywords[at]
         var shortestList = firstList
@@ -35,8 +39,10 @@ internal class EmojiLexicon private constructor(
             }
             i++
         }
-        return shortestList
+        return Match(shortestList, matchedByPrefix = true)
     }
+
+    fun lookupFolded(token: String): List<String>? = lookupFoldedMatch(token)?.emojis
 
     /** Folding is the caller's one normalization step; after it, [lookupFolded] itself allocates no result. */
     fun lookup(token: String): List<String>? = foldAscii(token)?.let(::lookupFolded)

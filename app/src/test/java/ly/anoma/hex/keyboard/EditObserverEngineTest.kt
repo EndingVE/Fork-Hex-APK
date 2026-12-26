@@ -321,4 +321,60 @@ class EditObserverEngineTest {
         engine.leave()
         assertEquals("OpenCode", lm.asrAliasMap()["open code"])
     }
+
+    @Test fun editDistanceRejectsHighDistanceDespiteCommonPrefixOrSuffix() {
+        val lm = LearnedModel(File(temp.root, "dl_guard.dat"))
+        val observer = EditObserver(lm)
+
+        // testing -> terrible: common prefix "te" (>=2), but DL = 5 > maxDist(3) -> rejected
+        observer.onDeleteStarted("testing", "", "en", "s1")
+        observer.onWordCommitted("terrible", "en", "s1")
+        assertNull(lm.correctionSuggestion("en", "testing"))
+
+        // walking -> talkingpoint: common suffix/prefix, DL = 6 > maxDist(3) -> rejected
+        observer.onDeleteStarted("walking", "", "en", "s2")
+        observer.onWordCommitted("talkingpoint", "en", "s2")
+        assertNull(lm.correctionSuggestion("en", "walking"))
+
+        // walking -> barking: DL = 2 <= maxDist(3) -> accepted
+        observer.onDeleteStarted("walking", "", "en", "s3")
+        observer.onWordCommitted("barking", "en", "s3")
+        assertEquals("barking", lm.correctionSuggestion("en", "walking"))
+    }
+
+    @Test fun lcsAnchorsAreCaseInsensitiveAndPunctTrimIncludesTypographicChars() {
+        val lm = LearnedModel(File(temp.root, "case_punct.dat"))
+        val observer = EditObserver(lm)
+
+        // Capitalizing "hola" should not break anchor alignment; typographic punctuation trims cleanly.
+        observer.onDictationInserted(
+            anchorBefore = "",
+            hexOutput = "hola mundo bocalia… hoy",
+            rawAsr = "hola mundo bocalia hoy",
+            asrModelId = "m",
+            language = "es",
+            sessionId = "s1",
+        )
+        observer.resolveDictation("Hola mundo {Vocalia}- hoy’") { it in setOf("hola", "mundo", "hoy") }
+        assertEquals("Vocalia", lm.asrAliasMap()["bocalia"])
+        assertNull(lm.asrAliasMap()["hola"])
+    }
+
+    @Test fun resolveDictationUsesAnchorAfterTiebreakerWhenAnchorBeforeRepeats() {
+        val lm = LearnedModel(File(temp.root, "tiebreak.dat"))
+        val observer = EditObserver(lm)
+
+        observer.onDictationInserted(
+            anchorBefore = "ok ",
+            hexOutput = "la bocalia hoy",
+            rawAsr = "la bocalia hoy",
+            asrModelId = "m",
+            language = "es",
+            sessionId = "s1",
+            anchorAfter = " fin.",
+        )
+        // "ok " repeats later with no " fin." after it; anchorAfter selects the first occurrence.
+        observer.resolveDictation("ok la Vocalia hoy fin. ok otro texto") { it in setOf("la", "hoy") }
+        assertEquals("Vocalia", lm.asrAliasMap()["bocalia"])
+    }
 }
