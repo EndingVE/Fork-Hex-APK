@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Typeface
 import android.widget.TextView
+import androidx.core.content.edit
 import java.util.concurrent.ConcurrentHashMap
 import ly.anoma.hex.R
 
@@ -112,14 +113,14 @@ class SensoryPreferences(private val prefs: SharedPreferences) {
         get() = cachedHapticIntensity
         set(value) {
             cachedHapticIntensity = value
-            prefs.edit().putString(KEY_HAPTIC_INTENSITY, value.id).apply()
+            prefs.edit { putString(KEY_HAPTIC_INTENSITY, value.id) }
         }
 
     var soundProfile: SoundProfile
         get() = cachedSoundProfile
         set(value) {
             cachedSoundProfile = value
-            prefs.edit().putString(KEY_SOUND_PROFILE, value.id).apply()
+            prefs.edit { putString(KEY_SOUND_PROFILE, value.id) }
         }
 
     var soundVolume: Float
@@ -127,42 +128,42 @@ class SensoryPreferences(private val prefs: SharedPreferences) {
         set(value) {
             val sanitized = sanitizeVolume(value)
             cachedSoundVolume = sanitized
-            prefs.edit().putFloat(KEY_SOUND_VOLUME, sanitized).apply()
+            prefs.edit { putFloat(KEY_SOUND_VOLUME, sanitized) }
         }
 
     var liquidGlassEnabled: Boolean
         get() = cachedLiquidGlassEnabled
         set(value) {
             cachedLiquidGlassEnabled = value
-            prefs.edit().putBoolean(KEY_LIQUID_GLASS, value).apply()
+            prefs.edit { putBoolean(KEY_LIQUID_GLASS, value) }
         }
 
     var keySpringEnabled: Boolean
         get() = cachedKeySpringEnabled
         set(value) {
             cachedKeySpringEnabled = value
-            prefs.edit().putBoolean(KEY_KEY_SPRING, value).apply()
+            prefs.edit { putBoolean(KEY_KEY_SPRING, value) }
         }
 
     var keyFont: KeyFont
         get() = cachedKeyFont
         set(value) {
             cachedKeyFont = value
-            prefs.edit().putString(KEY_KEY_FONT, value.id).apply()
+            prefs.edit { putString(KEY_KEY_FONT, value.id) }
         }
 
     var numberRowEnabled: Boolean
         get() = cachedNumberRowEnabled
         set(value) {
             cachedNumberRowEnabled = value
-            prefs.edit().putBoolean(KEY_NUMBER_ROW, value).apply()
+            prefs.edit { putBoolean(KEY_NUMBER_ROW, value) }
         }
 
     var oneHandedMode: OneHandedMode
         get() = cachedOneHandedMode
         set(value) {
             cachedOneHandedMode = value
-            prefs.edit().putString(KEY_ONE_HANDED_MODE, value.id).apply()
+            prefs.edit { putString(KEY_ONE_HANDED_MODE, value.id) }
         }
 
     /** Captures only visual and layout-affecting preferences for efficient IME view invalidation. */

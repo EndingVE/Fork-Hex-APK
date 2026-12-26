@@ -2,6 +2,7 @@ package ly.anoma.hex.emoji
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -30,25 +31,25 @@ internal class EmojiPreferences internal constructor(
     var selectedPack: EmojiPack
         get() = EmojiPack.fromId(prefs.getString(KEY_SELECTED_PACK, null)) ?: EmojiPack.System
         set(value) {
-            prefs.edit().putString(KEY_SELECTED_PACK, value.id).apply()
+            prefs.edit { putString(KEY_SELECTED_PACK, value.id) }
         }
 
     var gridColumns: Int
         get() = snapColumns(prefs.getInt(KEY_GRID_COLUMNS, DEFAULT_GRID_COLUMNS))
         set(value) {
-            prefs.edit().putInt(KEY_GRID_COLUMNS, snapColumns(value)).apply()
+            prefs.edit { putInt(KEY_GRID_COLUMNS, snapColumns(value)) }
         }
 
     var emojiSizeSp: Float
         get() = sanitizeSize(prefs.getFloat(KEY_EMOJI_SIZE_SP, DEFAULT_EMOJI_SIZE_SP))
         set(value) {
-            prefs.edit().putFloat(KEY_EMOJI_SIZE_SP, sanitizeSize(value)).apply()
+            prefs.edit { putFloat(KEY_EMOJI_SIZE_SP, sanitizeSize(value)) }
         }
 
     var kitchenEnabled: Boolean
         get() = prefs.getBoolean(KEY_KITCHEN_ENABLED, true)
         set(value) {
-            prefs.edit().putBoolean(KEY_KITCHEN_ENABLED, value).apply()
+            prefs.edit { putBoolean(KEY_KITCHEN_ENABLED, value) }
         }
 
     fun preferredSkinTone(baseEmoji: String): String? {
@@ -64,7 +65,7 @@ internal class EmojiPreferences internal constructor(
             "${encode(k)}=${encode(v)}"
         }
         cachedSkinTones = null
-        prefs.edit().putString(KEY_SKIN_TONES, encoded).apply()
+        prefs.edit { putString(KEY_SKIN_TONES, encoded) }
     }
 
     val favorites: List<String>
@@ -93,7 +94,7 @@ internal class EmojiPreferences internal constructor(
             (listOf(emoji) + current).take(MAX_FAVORITES)
         }
         val encoded = updated.joinToString("\n") { encode(it) }
-        prefs.edit().putString(KEY_FAVORITES, encoded).apply()
+        prefs.edit { putString(KEY_FAVORITES, encoded) }
         return nowFavorite
     }
 

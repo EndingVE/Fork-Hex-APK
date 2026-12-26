@@ -32,8 +32,8 @@ class AutocorrectCaseTest {
             if ((mask and InputType.TYPE_TEXT_FLAG_CAP_SENTENCES) == 0) return 0
             return if (TypingWord.startsSentence(text)) InputType.TYPE_TEXT_FLAG_CAP_SENTENCES else 0
         }
-        override fun commit(value: String): Boolean {
-            text += value
+        override fun commit(text: String): Boolean {
+            this.text += text
             return true
         }
         override fun deleteBefore(length: Int): Boolean {

@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
+import androidx.core.graphics.scale
 import java.io.File
 import java.io.IOException
 import kotlin.math.max
@@ -63,7 +64,7 @@ internal object ThemeImage {
     }
 
     private fun luminanceOf(bitmap: Bitmap): Float {
-        val small = Bitmap.createScaledBitmap(bitmap, SAMPLE, SAMPLE, true)
+        val small = bitmap.scale(SAMPLE, SAMPLE)
         try {
             val pixels = IntArray(SAMPLE * SAMPLE)
             small.getPixels(pixels, 0, SAMPLE, 0, 0, SAMPLE, SAMPLE)

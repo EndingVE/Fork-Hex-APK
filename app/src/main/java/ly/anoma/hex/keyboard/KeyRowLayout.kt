@@ -11,12 +11,12 @@ import kotlin.math.roundToInt
  * place inside its target. Add keys left to right. */
 internal class KeyRowLayout(context: Context, private val cells: Float, private val side: Float,
                             private val gap: Float, private val insetTop: Int, private val insetBottom: Int) : ViewGroup(context) {
-    private class Span(val start: Float, val width: Float) : LayoutParams(MATCH_PARENT, MATCH_PARENT)
+    private class Span(val start: Float, val spanWidth: Float) : LayoutParams(MATCH_PARENT, MATCH_PARENT)
 
     fun add(view: View, start: Float, width: Float) = addView(view, Span(start, width))
 
     private fun capLeft(i: Int, cell: Float): Int = (getChildAt(i).layoutParams as Span).let { (side + it.start * cell + gap / 2).roundToInt() }
-    private fun capRight(i: Int, cell: Float): Int = (getChildAt(i).layoutParams as Span).let { (side + (it.start + it.width) * cell - gap / 2).roundToInt() }
+    private fun capRight(i: Int, cell: Float): Int = (getChildAt(i).layoutParams as Span).let { (side + (it.start + it.spanWidth) * cell - gap / 2).roundToInt() }
     private fun hitLeft(i: Int, cell: Float) = if (i == 0) 0 else (capRight(i - 1, cell) + capLeft(i, cell)) / 2
     private fun hitRight(i: Int, cell: Float, width: Int) = if (i == childCount - 1) width else (capRight(i, cell) + capLeft(i + 1, cell)) / 2
     private fun cell(width: Int) = (width - 2 * side) / cells

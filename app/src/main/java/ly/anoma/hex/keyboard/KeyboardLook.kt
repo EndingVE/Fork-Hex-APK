@@ -10,12 +10,13 @@ import android.graphics.ColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PixelFormat
-import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
 import android.widget.TextView
+import androidx.core.graphics.drawable.toDrawable
+import androidx.core.graphics.withClip
 import java.util.concurrent.Executors
 import ly.anoma.hex.R
 import kotlin.math.max
@@ -194,7 +195,7 @@ internal class KeyboardLook(
             val bgDrawable: Drawable = if (cached != null) {
                 CoverDrawable(cached, palette.background)
             } else {
-                ColorDrawable(palette.background)
+                palette.background.toDrawable()
             }
 
             val style = palette.keyStyle
@@ -314,7 +315,7 @@ internal class KeyboardLook(
             return KeyboardLook(
                 keyStyle = KeyStyle.SoftKeycap,
                 isClassic = true,
-                background = ColorDrawable(c(R.color.keyboard)),
+                background = c(R.color.keyboard).toDrawable(),
                 letter = c(R.color.ink),
                 active = c(R.color.ink),
                 accent = c(R.color.ink),
@@ -372,10 +373,9 @@ internal class CoverDrawable(private val bitmap: Bitmap, private val layer: Int)
     }
 
     override fun draw(canvas: Canvas) {
-        canvas.save()
-        canvas.clipRect(bounds)
-        canvas.drawBitmap(bitmap, matrix, paint)
-        canvas.restore()
+        canvas.withClip(bounds) {
+            drawBitmap(bitmap, this@CoverDrawable.matrix, paint)
+        }
         canvas.drawRect(bounds, layerPaint)
     }
 

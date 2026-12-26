@@ -92,9 +92,9 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
     // there is no in-memory copy of the word list.
     private val shallow = java.util.concurrent.ConcurrentHashMap<Int, IntArray>()
     private val cacheLock = Any()
-    override fun child(lo: Int, hi: Int, depth: Int, c: Int): Long {
+    override fun child(lo: Int, hi: Int, depth: Int, code: Int): Long {
         val a: Int; val b: Int
-        if (hi - lo == 1) return if (byte(lo, depth) == c) (lo.toLong() shl 32) or hi.toLong() else 0
+        if (hi - lo == 1) return if (byte(lo, depth) == code) (lo.toLong() shl 32) or hi.toLong() else 0
         if (depth < 3 && hi - lo > 8) {
             val bounds = shallow.getOrPut(lo * 3 + depth) {
                 val result = IntArray(alphabet + 2)
@@ -102,11 +102,11 @@ internal class TypingModel private constructor(private val data: ByteBuffer, val
                 for (i in 1..alphabet + 1) { at = bound(at, hi, depth, i); result[i] = at }
                 result
             }
-            a = bounds[c]; b = bounds[c + 1]
+            a = bounds[code]; b = bounds[code + 1]
         } else {
-            a = bound(lo, hi, depth, c)
-            if (a == hi || byte(a, depth) != c) return 0
-            b = bound(a + 1, hi, depth, c + 1)
+            a = bound(lo, hi, depth, code)
+            if (a == hi || byte(a, depth) != code) return 0
+            b = bound(a + 1, hi, depth, code + 1)
         }
         return if (a < b) (a.toLong() shl 32) or b.toLong() else 0
     }

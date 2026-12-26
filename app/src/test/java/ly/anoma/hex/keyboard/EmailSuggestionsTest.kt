@@ -29,7 +29,7 @@ class EmailSuggestionsTest {
         override fun after(length: Int): String { afterCalls++; return "" }
         override fun selected() = ""
         override fun capsMode(mask: Int) = 0
-        override fun commit(value: String): Boolean { text += value; return true }
+        override fun commit(text: String): Boolean { this.text += text; return true }
         override fun deleteBefore(length: Int): Boolean { text = text.dropLast(length); return true }
         override fun deleteCodePointsBefore(count: Int): Boolean { text = text.dropLast(count); return true }
         override fun beginBatch() {}

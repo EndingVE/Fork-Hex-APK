@@ -83,7 +83,7 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
         writeChecked(key)
     }
 
-    @SuppressLint("ApplySharedPref") // Synchronous commit is required to report persistence success/failure.
+    @SuppressLint("ApplySharedPref", "UseKtx") // Synchronous .commit(): Boolean required to report persistence success/failure.
     override fun writeChecked(key: String?): Boolean {
         synchronized(storeLock) {
             invalidateCachedPlaintext()
@@ -114,7 +114,7 @@ internal class AndroidApiKeyStore(context: Context) : ApiKeyStore {
     override fun maskedPreview(): String? =
         if (hasKey()) prefs.getString(PREF_MASK, null)?.takeIf { it.isNotEmpty() } ?: "••••" else null
 
-    @SuppressLint("ApplySharedPref") // Synchronous commit is required to verify keystore write persisted.
+    @SuppressLint("ApplySharedPref", "UseKtx") // Synchronous .commit(): Boolean required to verify keystore write persisted.
     private fun encryptAndSave(plain: ByteArray, preview: String, regenerate: Boolean): Boolean {
         if (regenerate) resetAlias()
         val secretKey = loadOrCreateKey() ?: error("Keystore unavailable")

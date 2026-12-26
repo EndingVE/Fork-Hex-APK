@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.view.View
+import androidx.core.graphics.withScale
 import kotlin.math.max
 
 /**
@@ -70,9 +71,9 @@ internal class WaveView(context: Context, private val look: KeyboardLook, privat
             updateGlowShader(width, height)
         }
         glow.alpha = (strength * 255f).toInt().coerceIn(0, 255)
-        canvas.save(); canvas.scale(1f, h / w * 2.2f, w / 2f, cy)
-        canvas.drawCircle(w / 2f, cy, w * 0.5f, glow)
-        canvas.restore()
+        canvas.withScale(1f, h / w * 2.2f, w / 2f, cy) {
+            drawCircle(w / 2f, cy, w * 0.5f, glow)
+        }
 
         val edgeColour = if (look.shadow != 0) look.shadow else 0
         for (pass in 0..(if (edgeColour != 0) 1 else 0)) {
