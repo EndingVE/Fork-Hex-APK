@@ -142,10 +142,12 @@
     <!-- Wave C1 tira, post-dictado, instrucción IA y ergonomía -->
     <plurals name="strip_undo_words">
         <item quantity="one">Deshacer (%1$d palabra)</item>
+        <item quantity="many">Deshacer (%1$d palabras)</item>
         <item quantity="other">Deshacer (%1$d palabras)</item>
     </plurals>
     <plurals name="strip_delete_slide">
         <item quantity="one">Borrar: %1$d palabra</item>
+        <item quantity="many">Borrar: %1$d palabras</item>
         <item quantity="other">Borrar: %1$d palabras</item>
     </plurals>
     <string name="strip_cursor_mode">‹ Cursor ›</string>

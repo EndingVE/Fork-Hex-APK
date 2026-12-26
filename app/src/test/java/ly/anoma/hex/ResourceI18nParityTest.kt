@@ -137,9 +137,11 @@ class ResourceI18nParityTest {
 
         val quantityMismatches = ArrayList<String>()
         val placeholderMismatches = ArrayList<String>()
+        val expectedEnQuantities = setOf("one", "other")
+        val expectedEsQuantities = setOf("one", "many", "other")
         for ((key, enQuantities) in en) {
             val esQuantities = es.getValue(key)
-            if (enQuantities.keys != esQuantities.keys) {
+            if (enQuantities.keys != expectedEnQuantities || esQuantities.keys != expectedEsQuantities) {
                 quantityMismatches.add("$key: en=${enQuantities.keys} es=${esQuantities.keys}")
                 continue
             }
@@ -150,6 +152,11 @@ class ResourceI18nParityTest {
                 if (enPh != esPh) {
                     placeholderMismatches.add("$key[$qty]: en=$enPh es=$esPh")
                 }
+            }
+            val enOtherPh = extractPlaceholders(enQuantities.getValue("other"))
+            val esManyPh = extractPlaceholders(esQuantities.getValue("many"))
+            if (enOtherPh != esManyPh) {
+                placeholderMismatches.add("$key[many]: en[other]=$enOtherPh es[many]=$esManyPh")
             }
         }
         assertEquals("Plural quantity mismatches between values and values-es", emptyList<String>(), quantityMismatches)

@@ -6,6 +6,7 @@
     <string name="flagship_summary_emoji_cols">%1$s · %2$s · %3$d sp</string>
     <plurals name="flagship_cols_pill">
         <item quantity="one">%1$d col</item>
+        <item quantity="many">%1$d cols</item>
         <item quantity="other">%1$d cols</item>
     </plurals>
     <string name="flagship_sp_pill">%1$d sp</string>
@@ -31,6 +32,7 @@
     <string name="flagship_clipboard_confirm_pinned_title">¿Borrar todos los clips fijados?</string>
     <plurals name="flagship_clipboard_confirm_pinned_body">
         <item quantity="one">Se eliminará %1$d clip guardado de este dispositivo.</item>
+        <item quantity="many">Se eliminarán los %1$d clips guardados de este dispositivo.</item>
         <item quantity="other">Se eliminarán los %1$d clips guardados de este dispositivo.</item>
     </plurals>
     <string name="flagship_clipboard_cancel">Cancelar</string>
@@ -215,6 +217,7 @@
     <string name="learning_backup_export_failed">Error al exportar: %1$s</string>
     <plurals name="learning_backup_import_ok">
         <item quantity="one">Se importó %1$d entrada</item>
+        <item quantity="many">Se importaron %1$d entradas</item>
         <item quantity="other">Se importaron %1$d entradas</item>
     </plurals>
     <string name="learning_backup_import_failed">Error al importar: %1$s</string>

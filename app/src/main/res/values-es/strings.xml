@@ -74,6 +74,7 @@
     <!-- Ajustes: Inicio -->
     <plurals name="home_setup_pending">
         <item quantity="one">Terminar configuración · %1$d paso</item>
+        <item quantity="many">Terminar configuración · %1$d pasos</item>
         <item quantity="other">Terminar configuración · %1$d pasos</item>
     </plurals>
     <string name="home_dictate">Dictar</string>
@@ -141,6 +142,7 @@
     <string name="ai_custom_instructions_title">Instrucciones personalizadas (opcional)</string>
     <plurals name="ai_custom_instructions_detail">
         <item quantity="one">Máximo %1$d carácter</item>
+        <item quantity="many">Máximo %1$d caracteres</item>
         <item quantity="other">Máximo %1$d caracteres</item>
     </plurals>
     <string name="ai_custom_instructions_hint">ej. español conciso, tono directo</string>
@@ -182,10 +184,12 @@
     <string name="keyboard_quick_data_preset_phone">Teléfono</string>
     <plurals name="keyboard_learning_rules_count">
         <item quantity="one">%1$d regla</item>
+        <item quantity="many">%1$d reglas</item>
         <item quantity="other">%1$d reglas</item>
     </plurals>
     <plurals name="keyboard_learning_pending_count">
         <item quantity="one">%1$d pendiente</item>
+        <item quantity="many">%1$d pendientes</item>
         <item quantity="other">%1$d pendientes</item>
     </plurals>
     <string name="keyboard_learning_summary_pair">%1$s · %2$s</string>
@@ -237,6 +241,7 @@
     <string name="theme_hue_slider_desc">Matiz</string>
     <plurals name="theme_hue_slider_state">
         <item quantity="one">%1$d grado</item>
+        <item quantity="many">%1$d grados</item>
         <item quantity="other">%1$d grados</item>
     </plurals>
     <string name="theme_swatch_white">Blanco</string>
@@ -271,6 +276,7 @@
     <string name="learning_consolidating">Consolidando…</string>
     <plurals name="learning_consolidated">
         <item quantity="one">%1$d regla consolidada</item>
+        <item quantity="many">%1$d reglas consolidadas</item>
         <item quantity="other">%1$d reglas consolidadas</item>
     </plurals>
     <string name="learning_style_title">Perfil de estilo</string>

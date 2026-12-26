@@ -30,6 +30,7 @@
     <string name="ai_bar_undo_count">Deshacer (%1$d)</string>
     <plurals name="ai_bar_writing_words">
         <item quantity="one">Escribiendo… %1$d palabra</item>
+        <item quantity="many">Escribiendo… %1$d palabras</item>
         <item quantity="other">Escribiendo… %1$d palabras</item>
     </plurals>
     <string name="ai_bar_err_selection_unreadable">No se pudo leer la selección</string>
