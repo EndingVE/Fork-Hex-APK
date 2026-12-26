@@ -1298,7 +1298,8 @@ internal class KeyboardEngine(
                 }
             }
             prefix = b.dropLast(typed.length).takeLast(40); word?.restored(typed, prefix, undone = true)
-            if (expectedCaret >= 0) expectedCaret += last.original.length - last.replacement.length - last.trailing.length
+            if (selStart >= 0 && selStart == selEnd) expectedCaret = selStart
+            else if (expectedCaret >= 0) expectedCaret = (expectedCaret + last.original.length - last.replacement.length - last.trailing.length).coerceAtLeast(0)
             surface?.suggestions(listOf(Suggestion(typed, Suggestion.Kind.Typed))); return
         }
         if (snippetUndoArmed) {

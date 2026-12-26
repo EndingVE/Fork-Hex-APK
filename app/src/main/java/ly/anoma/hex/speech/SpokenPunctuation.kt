@@ -602,7 +602,7 @@ internal object SpokenPunctuation {
                 Family.Colon to "más menos importantes clave principales",
                 Family.Slash to "de libre lateral superior inferior fija",
                 Family.Dash to "de horizontal vertical diplomática",
-                Family.At to "tecla signo símbolo simbolo",
+                Family.At to "tecla signo símbolo simbolo carácter caracter letra",
             ),
             starters = "yo tú ella nosotros nosotras ellos ellas usted ustedes y pero o entonces porque también gracias " +
                 "por nos te me se que qué como cómo cuando donde hola sí si no vale bueno oye saludos espero ya pues " +
@@ -807,6 +807,9 @@ internal object SpokenPunctuation {
             prepositions = "em com por para sem entre sobre",
             familyBlockers = mapOf(
                 Family.At to "símbolo simbolo sinal tecla caractere letra",
+            ),
+            familyFollowers = mapOf(
+                Family.At to "tecla sinal símbolo simbolo caractere letra",
             ),
             followers = "de do da dos das era são foi principal importante chave central fraco forte crucial em morto " +
                 "alto baixo",

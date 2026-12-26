@@ -149,12 +149,12 @@ internal object EmojiFontStore {
             }
         }, "Hex emoji download (${pack.id})")
         synchronized(stateLock) {
+            if (!canStartDownload(pack)) return
             val existing = packFile(app, pack)
             if (existing != null && existing.isFile && existing.length() > 0L) {
                 updateState(pack, State.Installed(existing, existing.length()))
                 return
             }
-            if (!canStartDownload(pack)) return
             if (activeJobs.putIfAbsent(pack, job) != null) return
             job.thread = worker
             updateState(pack, State.Downloading(0f))
@@ -506,6 +506,7 @@ internal object EmojiFontStore {
     }
 
     private fun connect(initialUrl: String, job: DownloadJob): HttpsURLConnection {
+        check(initialUrl.none { it.code <= 0x1F || it.code == 0x7F })
         var target = URL(initialUrl)
         repeat(MAX_REDIRECTS) {
             if (job.cancelled.get()) throw IOException("Download cancelled")
@@ -514,6 +515,7 @@ internal object EmojiFontStore {
             val strictHost = host.isNotEmpty() &&
                 host.length <= 253 &&
                 STRICT_ASCII_HOST_REGEX.matches(host) &&
+                target.toExternalForm().none { it.code <= 0x1F || it.code == 0x7F } &&
                 target.authority != null &&
                 target.authority.lowercase(Locale.ROOT) == expectedAuthority
             check(
@@ -542,6 +544,7 @@ internal object EmojiFontStore {
                         val location = checkNotNull(http.getHeaderField("Location")) {
                             "Redirección sin cabecera Location"
                         }
+                        check(location.none { it.code <= 0x1F || it.code == 0x7F })
                         target = URL(target, location)
                     }
                     else -> error("Host de fuentes no disponible (HTTP ${http.responseCode})")

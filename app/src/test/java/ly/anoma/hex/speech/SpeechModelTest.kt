@@ -427,6 +427,10 @@ class SpeechModelTest {
         assertFalse(ModelStore.isAllowedUrl(URL("https://huggingface.co\u202e/model.bin")))
         assertFalse(ModelStore.isAllowedUrl(URL("https://.cdn.hf.co/model.bin")))
         assertFalse(ModelStore.isAllowedUrl(URL("https://foo..cdn.hf.co/model.bin")))
+        assertFalse(ModelStore.isAllowedUrl(URL("https://huggingface.co/model.bin\r\nX-Inject: 1")))
+        // java.net.URL trims trailing chars <= 0x20 before construction (raw strings are checked in connect()).
+        assertFalse(ModelStore.isAllowedUrl(URL("https://huggingface.co/model\u0000.bin")))
+        assertFalse(ModelStore.isAllowedUrl(URL("https://huggingface.co/model\t.bin")))
     }
 
     @Test fun coldStartCacheReturnsNullAndBlocksPrewarmUntilRefreshed() {

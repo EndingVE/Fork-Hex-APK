@@ -58,16 +58,23 @@ internal object GifUrlValidator {
     private val STRICT_ASCII_HOST_REGEX =
         Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
 
+    internal fun containsAsciiControl(value: String): Boolean =
+        value.any { it.code <= 0x1F || it.code == 0x7F }
+
+    private fun hasBackslashInAuthority(raw: String): Boolean {
+        val schemeEnd = raw.indexOf("://")
+        if (schemeEnd < 0) return false
+        val authorityStart = schemeEnd + 3
+        val authorityEnd = raw.indexOfAny(charArrayOf('/', '?', '#'), startIndex = authorityStart)
+            .let { if (it == -1) raw.length else it }
+        return '\\' in raw.substring(authorityStart, authorityEnd)
+    }
+
     internal fun hasStrictAuthority(rawUrl: String?, parsed: URL, host: String): Boolean {
+        val external = parsed.toExternalForm()
+        if (containsAsciiControl(external) || hasBackslashInAuthority(external)) return false
         if (rawUrl != null) {
-            if (rawUrl.any { it.code <= 0x1F || it.code == 0x7F }) return false
-            val schemeEnd = rawUrl.indexOf("://")
-            if (schemeEnd >= 0) {
-                val authorityStart = schemeEnd + 3
-                val authorityEnd = rawUrl.indexOfAny(charArrayOf('/', '?', '#'), startIndex = authorityStart)
-                    .let { if (it == -1) rawUrl.length else it }
-                if ('\\' in rawUrl.substring(authorityStart, authorityEnd)) return false
-            }
+            if (rawUrl != rawUrl.trim() || containsAsciiControl(rawUrl) || hasBackslashInAuthority(rawUrl)) return false
         }
         if (host.isEmpty() || host.length > 253 || !STRICT_ASCII_HOST_REGEX.matches(host)) return false
         val expectedAuthority = if (parsed.port == -1) host else "$host:${parsed.port}"

@@ -188,6 +188,7 @@ internal object ModelStore {
     }
 
     internal fun isAllowedUrl(target: URL): Boolean {
+        if (target.toExternalForm().any { it.code <= 0x1F || it.code == 0x7F }) return false
         val host = target.host.lowercase(Locale.ROOT)
         if (host.isEmpty() || host.length > 253 || !STRICT_ASCII_HOST_REGEX.matches(host)) return false
         val expectedAuthority = if (target.port == -1) host else "$host:${target.port}"
@@ -546,6 +547,7 @@ internal object ModelStore {
     private fun digestHex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 
     private fun connect(initialUrl: String, job: DownloadJob): HttpsURLConnection {
+        check(initialUrl.none { it.code <= 0x1F || it.code == 0x7F })
         var target = URL(initialUrl)
         repeat(6) {
             if (job.cancelled.get()) throw IOException("Download cancelled")
@@ -567,7 +569,9 @@ internal object ModelStore {
                     }
                     301, 302, 303, 307, 308 -> {
                         if (job.cancelled.get()) throw IOException("Download cancelled")
-                        target = URL(target, checkNotNull(http.getHeaderField("Location")))
+                        val location = checkNotNull(http.getHeaderField("Location"))
+                        check(location.none { it.code <= 0x1F || it.code == 0x7F })
+                        target = URL(target, location)
                     }
                     else -> error("Model host unavailable")
                 }

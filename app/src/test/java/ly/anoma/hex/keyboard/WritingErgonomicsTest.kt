@@ -1204,4 +1204,41 @@ class WritingErgonomicsTest {
         capEngine.type("¿")
         assertTrue("Expected auto-caps after newline + '¿'", capEngine.uppercase)
     }
+
+    @Test fun undoAutocorrectPreservesExpectedCaretAcrossAsyncSelectionCallbacks() {
+        val target = BufferTarget()
+        val config = TrackConfig()
+        val engine = KeyboardEngine(
+            target = target,
+            feedback = config,
+            layoutLanguage = { Spoken.Spanish },
+            loadDecoder = { SpatialDecoder(model(it)) },
+            clock = { 1000L },
+        )
+        engine.surface = object : KeyboardSurface {
+            override fun showPage(page: KeyboardPage) {}
+            override fun suggestions(slots: List<Suggestion>) {}
+        }
+        engine.startInput(EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            initialSelStart = 0
+            initialSelEnd = 0
+        })
+        engine.configureTyping()
+
+        val grid = EmailSuggestionsTest.grid("es")
+        tapWord(engine, grid, "tambien")
+        engine.space()
+        assertEquals("también ", target.buf.toString())
+
+        engine.updateSelection(7, 7, 8, 8)
+
+        engine.delete()
+        assertEquals("tambien", target.buf.toString())
+
+        engine.updateSelection(8, 8, 7, 7)
+
+        engine.space()
+        assertEquals("tambien ", target.buf.toString())
+    }
 }

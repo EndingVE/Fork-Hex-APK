@@ -78,10 +78,30 @@ class SpokenPunctuationEsTest {
         }
         assertEquals("usuario juan@hex", SpokenPunctuation.format("usuario juan arroba hex", "es"))
 
-        assertEquals("Punkt ist wichtig", SpokenPunctuation.format("Punkt ist wichtig", "de"))
-        assertEquals("Punkt zehn Uhr", SpokenPunctuation.format("Punkt zehn Uhr", "de"))
-        assertEquals("ponto de vista", SpokenPunctuation.format("ponto de vista", "pt"))
-        assertEquals("ponto principal", SpokenPunctuation.format("ponto principal", "pt"))
+        assertEquals("Wir treffen uns punkt zehn Uhr", SpokenPunctuation.format("Wir treffen uns punkt zehn Uhr", "de"))
+        assertEquals("Das war punkt ist wichtig", SpokenPunctuation.format("Das war punkt ist wichtig", "de"))
+        assertEquals("Ich komme morgen. Bis bald", SpokenPunctuation.format("Ich komme morgen punkt Bis bald", "de"))
+        assertEquals("Falei ponto Principal", SpokenPunctuation.format("Falei ponto Principal", "pt"))
+        assertEquals("Cheguei ponto Alto", SpokenPunctuation.format("Cheguei ponto Alto", "pt"))
+        assertEquals("Falei ponto De vista", SpokenPunctuation.format("Falei ponto De vista", "pt"))
+        assertEquals("Eu chego amanhã. Obrigado", SpokenPunctuation.format("Eu chego amanhã ponto Obrigado", "pt"))
+
+        for (prose in listOf(
+            "escribe arroba tecla",
+            "escribe arroba símbolo",
+            "escribe arroba carácter",
+            "escribe arroba letra",
+        )) {
+            assertEquals(prose, SpokenPunctuation.format(prose, "es"))
+        }
+        for (prose in listOf(
+            "escreve arroba símbolo",
+            "digita arroba tecla",
+            "use arroba sinal",
+            "escreve arroba caractere",
+        )) {
+            assertEquals(prose, SpokenPunctuation.format(prose, "pt"))
+        }
         assertEquals("símbolo arroba de", SpokenPunctuation.format("símbolo arroba de", "pt"))
         assertEquals("usuario joao@hex", SpokenPunctuation.format("usuario joao arroba hex", "pt"))
     }
